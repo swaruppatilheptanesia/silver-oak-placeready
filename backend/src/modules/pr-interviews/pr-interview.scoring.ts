@@ -1,0 +1,165 @@
+import OpenAI from 'openai';
+import Anthropic from '@anthropic-ai/sdk';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../../config/database';
+import { env } from '../../config/env';
+import { logger } from '../../config/logger';
+import { BusinessRuleError, NotFoundError } from '../../shared/errors';
+import { getAiModel, DEFAULT_AI_MODEL } from '../../shared/ai-models';
+import { recomputeStudentReadiness } from '../pr-readiness/pr-readiness.service';
+import { buildScoringPrompt, type SnapshotBankQuestion } from './pr-interview.prompt';
+import type { TranscriptTurn } from './pr-interview.schema';
+
+interface ScoreBreakdown {
+  communication: number;
+  technical_accuracy: number;
+  confidence: number;
+  relevance: number;
+  overall: number;
+  summary: string;
+  strengths: string[];
+  improvements: string[];
+  note?: string;
+}
+
+function clampPct(v: unknown): number {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : 0;
+}
+
+/** Pull the first JSON object out of an LLM reply (tolerates markdown fences / prose around it). */
+function extractJson(text: string): Record<string, unknown> {
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start === -1 || end <= start) throw new Error('No JSON object in model reply');
+  return JSON.parse(text.slice(start, end + 1)) as Record<string, unknown>;
+}
+
+async function callScoringModel(modelId: string, prompt: string): Promise<string> {
+  const model = getAiModel(modelId) ?? getAiModel(DEFAULT_AI_MODEL)!;
+  if (model.provider === 'anthropic') {
+    if (!env.anthropicApiKey) throw new BusinessRuleError('ANTHROPIC_API_KEY is not configured', 'PR_AI_NOT_CONFIGURED');
+    const client = new Anthropic({ apiKey: env.anthropicApiKey });
+    const res = await client.messages.create({
+      model: model.id,
+      max_tokens: 1024,
+      messages: [{ role: 'user', content: prompt }],
+    });
+    return res.content.map((b) => ('text' in b ? b.text : '')).join('');
+  }
+  if (!env.openaiApiKey) throw new BusinessRuleError('OPENAI_API_KEY is not configured', 'PR_AI_NOT_CONFIGURED');
+  const client = new OpenAI({ apiKey: env.openaiApiKey });
+  const res = await client.chat.completions.create({
+    model: model.id,
+    response_format: { type: 'json_object' },
+    messages: [{ role: 'user', content: prompt }],
+  });
+  return res.choices[0]?.message?.content ?? '';
+}
+
+/**
+ * Score a completed/expired interview session from its stored transcript, then write the drive
+ * stage result (gate modules pass/fail by gate_threshold; non-gate complete) and refresh readiness.
+ * Idempotent — rescoring overwrites the previous score. Throws on provider/config failure; callers
+ * on the agent path catch + log so the session stays `completed` and staff can rescore later.
+ */
+export async function scoreInterviewSession(sessionId: string): Promise<{ score: number }> {
+  const session = await prisma.prInterviewSession.findUnique({ where: { id: sessionId } });
+  if (!session) throw new NotFoundError('Interview session', 'PR_INTERVIEW_NOT_FOUND');
+
+  const snapshot = (session.config_snapshot ?? {}) as {
+    model?: string;
+    admin_prompt?: string | null;
+    bank_questions?: SnapshotBankQuestion[];
+    reference_excerpt?: string;
+  };
+  const transcript = (session.transcript ?? []) as unknown as TranscriptTurn[];
+  const candidateTurns = transcript.filter((t) => t.role === 'candidate' && t.text.trim());
+
+  let breakdown: ScoreBreakdown;
+  if (!candidateTurns.length) {
+    // Nothing to grade (never spoke / instant disconnect) — deterministic zero, no LLM call.
+    breakdown = {
+      communication: 0,
+      technical_accuracy: 0,
+      confidence: 0,
+      relevance: 0,
+      overall: 0,
+      summary: 'No substantive answers were given in this interview.',
+      strengths: [],
+      improvements: ['Attempt the interview and answer the questions asked.'],
+      note: 'auto-zero: empty transcript',
+    };
+  } else {
+    const transcriptText = transcript
+      .map((t) => `${t.role === 'interviewer' ? 'Interviewer' : 'Candidate'}: ${t.text}`)
+      .join('\n');
+    const prompt = buildScoringPrompt({
+      moduleKey: session.module_key,
+      adminPrompt: snapshot.admin_prompt ?? null,
+      bankQuestions: snapshot.bank_questions ?? [],
+      referenceExcerpt: snapshot.reference_excerpt ?? '',
+      transcriptText,
+    });
+    const raw = await callScoringModel(snapshot.model ?? DEFAULT_AI_MODEL, prompt);
+    const parsed = extractJson(raw);
+    breakdown = {
+      communication: clampPct(parsed.communication),
+      technical_accuracy: clampPct(parsed.technical_accuracy),
+      confidence: clampPct(parsed.confidence),
+      relevance: clampPct(parsed.relevance),
+      overall: clampPct(parsed.overall),
+      summary: typeof parsed.summary === 'string' ? parsed.summary : '',
+      strengths: Array.isArray(parsed.strengths) ? parsed.strengths.map(String).slice(0, 5) : [],
+      improvements: Array.isArray(parsed.improvements) ? parsed.improvements.map(String).slice(0, 5) : [],
+    };
+  }
+
+  const score = breakdown.overall;
+
+  // Resolve the module for gate semantics (loose key join, same as the rest of the drive domain).
+  const module = await prisma.prDriveModule.findFirst({
+    where: { drive_id: session.drive_id, key: session.module_key },
+  });
+  const stageStatus = module?.is_gate ? (score >= (module.gate_threshold ?? 60) ? 'passed' : 'failed') : 'completed';
+
+  await prisma.$transaction([
+    prisma.prInterviewSession.update({
+      where: { id: session.id },
+      data: {
+        score,
+        score_breakdown: breakdown as unknown as Prisma.InputJsonValue,
+        scored_at: new Date(),
+        model_used: snapshot.model ?? DEFAULT_AI_MODEL,
+        status: 'scored',
+      },
+    }),
+    prisma.prStageResult.upsert({
+      where: {
+        drive_id_student_id_stage_key: {
+          drive_id: session.drive_id,
+          student_id: session.student_id,
+          stage_key: session.module_key,
+        },
+      },
+      create: {
+        tenant_id: session.tenant_id,
+        drive_id: session.drive_id,
+        student_id: session.student_id,
+        stage_key: session.module_key,
+        status: stageStatus,
+        score,
+      },
+      update: { status: stageStatus, score },
+    }),
+  ]);
+
+  // Best-effort readiness refresh (mirrors submitAttempt — a readiness failure must never break scoring).
+  try {
+    await recomputeStudentReadiness(session.tenant_id, session.student_id);
+  } catch (err) {
+    logger.warn({ err, sessionId }, 'pr-interview readiness recompute failed');
+  }
+
+  return { score };
+}

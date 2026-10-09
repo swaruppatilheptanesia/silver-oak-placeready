@@ -1,0 +1,826 @@
+// PlaceReady standalone database.
+//
+// These are the same pr_ models that live in the SOU backend's schema, moved into their own DB.
+// ADAPTATION: `tenant_id` is a plain scalar (no `tenant Tenant @relation`) because PlaceReady has
+// no Tenant model — tenant scoping is enforced in app-layer code. All SOU references
+// (sou_event_id, company_id, student_id) are likewise scalar ids, NOT Prisma relations. Relations
+// AMONG the pr_ models themselves are kept intact.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model PrTestType {
+  id                String   @id @default(uuid())
+  tenant_id         String
+  name              String   @db.VarChar(120)
+  label             String   @db.VarChar(120)
+  description       String?  @db.Text
+  is_standard       Boolean  @default(false)
+  is_active         Boolean  @default(true)
+  is_ai             Boolean  @default(false)
+  evaluation        String   @default("auto") @db.VarChar(10) // auto | ai | manual — drives the module kind
+  ai_prompt         String?  @db.Text
+  ai_reference_docs String[] @default([]) // legacy, unused — superseded by PrAiDoc rows
+  ai_model          String?  @db.VarChar(60) // ai only — model registry id (src/shared/ai-models.ts)
+  ai_source_bank_id String? // ai only — pr_question_banks id used as the question source
+  created_by        String?
+  created_at        DateTime @default(now())
+  updated_at        DateTime @updatedAt
+
+  question_banks PrQuestionBank[]
+  ai_docs        PrAiDoc[]
+
+  @@unique([tenant_id, name])
+  @@index([tenant_id, is_active])
+  @@map("pr_test_types")
+}
+
+// A reference PDF attached to an AI test type. Text is extracted once at upload (pdf-parse)
+// and fed into the interview prompt scaffold; the file itself is served only to staff.
+model PrAiDoc {
+  id             String   @id @default(uuid())
+  tenant_id      String
+  test_type_id   String
+  name           String   @db.VarChar(200) // original filename
+  file_url       String // /api/pr/test-types/:id/docs/:docId/file (authenticated)
+  size_bytes     Int      @default(0)
+  extracted_text String   @db.Text
+  created_at     DateTime @default(now())
+
+  test_type PrTestType @relation(fields: [test_type_id], references: [id], onDelete: Cascade)
+
+  @@index([test_type_id])
+  @@index([tenant_id])
+  @@map("pr_ai_docs")
+}
+
+// A named collection of questions, typed by a test type.
+model PrQuestionBank {
+  id           String   @id @default(uuid())
+  tenant_id    String
+  name         String   @db.VarChar(200)
+  test_type_id String
+  tags         String[] @default([])
+  created_by   String?
+  created_at   DateTime @default(now())
+  updated_at   DateTime @updatedAt
+
+  test_type PrTestType   @relation(fields: [test_type_id], references: [id], onDelete: Restrict)
+  questions PrQuestion[]
+
+  @@index([tenant_id])
+  @@index([test_type_id])
+  @@map("pr_question_banks")
+}
+
+// A single question. `question_type_key` is validated against the code catalog
+// (question-type-catalog.ts). options = [{ text, correct }]; correct = index | number[] | null.
+model PrQuestion {
+  id                String   @id @default(uuid())
+  tenant_id         String
+  bank_id           String
+  text              String   @db.Text
+  question_type_key String   @db.VarChar(60)
+  difficulty        String   @db.VarChar(20)
+  options           Json     @default("[]")
+  correct           Json?
+  marks             Int      @default(1)
+  reference_answer  String?  @db.Text
+  sort_order        Int      @default(0)
+  created_at        DateTime @default(now())
+  updated_at        DateTime @updatedAt
+
+  bank PrQuestionBank @relation(fields: [bank_id], references: [id], onDelete: Cascade)
+
+  @@index([tenant_id])
+  @@index([bank_id])
+  @@map("pr_questions")
+}
+
+// General Practice Videos taxonomy: Category → Sub-category → Video.
+model PrVideoCategory {
+  id         String   @id @default(uuid())
+  tenant_id  String
+  name       String   @db.VarChar(120)
+  sort_order Int      @default(0)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  subcategories PrVideoSubCategory[]
+  videos        PrPracticeVideo[]
+
+  @@unique([tenant_id, name])
+  @@index([tenant_id])
+  @@map("pr_video_categories")
+}
+
+model PrVideoSubCategory {
+  id          String   @id @default(uuid())
+  tenant_id   String
+  category_id String
+  name        String   @db.VarChar(120)
+  sort_order  Int      @default(0)
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  category PrVideoCategory   @relation(fields: [category_id], references: [id], onDelete: Cascade)
+  videos   PrPracticeVideo[]
+
+  @@unique([category_id, name])
+  @@index([tenant_id])
+  @@index([category_id])
+  @@map("pr_video_subcategories")
+}
+
+model PrPracticeVideo {
+  id              String   @id @default(uuid())
+  tenant_id       String
+  title           String   @db.VarChar(300)
+  url             String   @db.Text
+  source          String   @default("youtube") @db.VarChar(40)
+  duration        String?  @db.VarChar(40)
+  category_id     String?
+  sub_category_id String?
+  note            String?  @db.Text
+  is_active       Boolean  @default(true)
+  created_by      String?
+  created_at      DateTime @default(now())
+  updated_at      DateTime @updatedAt
+
+  category     PrVideoCategory?    @relation(fields: [category_id], references: [id], onDelete: SetNull)
+  sub_category PrVideoSubCategory? @relation(fields: [sub_category_id], references: [id], onDelete: SetNull)
+
+  @@index([tenant_id, is_active])
+  @@index([category_id])
+  @@map("pr_practice_videos")
+}
+
+// ============================================================================
+// PlaceReady — Phase 2: Drive-tests + Assessments/Scoring.
+// Convention notes (deliberate):
+//  - String-typed "enums" (type/status/kind/family/…) per the codebase's master/string
+//    preference, avoiding enum-alter migrations.
+//  - `tenant_id` is a scalar (no Tenant relation) and SOU references (sou_event_id, company_id,
+//    student_id) are scalar ids — NOT Prisma relations — so PlaceReady stays decoupled from the
+//    SOU portal models. App-layer code enforces tenant scoping + referential use; SOU master data
+//    is read via existing SOU APIs.
+// ============================================================================
+
+// A graded or practice readiness drive. Links (by id) to an SOU campus-drive Event + Company.
+model PrDrive {
+  id               String    @id @default(uuid())
+  tenant_id        String
+  name             String    @db.VarChar(200)
+  company          String    @db.VarChar(200) // derived from the linked campus drive (never free-typed)
+  company_id       String? // SOU Company id (optional reference)
+  sou_event_id     String? // SOU Event id = the linked campus drive (audience source)
+  type             String    @default("Graded") @db.VarChar(20) // Graded | Practice
+  status           String    @default("Draft") @db.VarChar(30) // Draft | Registration open | Published | Closed
+  cgpa_min         Float     @default(0)
+  threshold        Int       @default(0) // final readiness cut-off %; 0 = none
+  eligible         String    @default("") @db.VarChar(300) // human eligibility expression
+  eligible_count   Int       @default(0) // snapshot of eligible pool size at build time
+  close_date       DateTime? // registration/window close
+  publish_from     DateTime? // visibility window start
+  visibility_ends  DateTime? // visibility window end
+  overall_time_on  Boolean   @default(false)
+  overall_time_min Int?
+  jd               Json      @default("{}") // { company, role, skills, eligibility, ctc, location, competencies }
+  jd_attached      Boolean   @default(false)
+  created_by       String?
+  created_at       DateTime  @default(now())
+  updated_at       DateTime  @updatedAt
+
+  modules       PrDriveModule[]
+  registrations PrDriveRegistration[]
+  videos        PrDriveVideo[]
+
+  @@index([tenant_id, status])
+  @@index([tenant_id, type])
+  @@map("pr_drives")
+}
+
+// One configured stage/module within a drive (ordered). kind = auto | ai | manual.
+model PrDriveModule {
+  id             String  @id @default(uuid())
+  tenant_id      String
+  drive_id       String
+  key            String  @db.VarChar(60) // module/stage name (e.g. Aptitude)
+  kind           String  @db.VarChar(10) // auto | ai | manual
+  enabled        Boolean @default(true)
+  is_gate        Boolean @default(false)
+  gate_threshold Int     @default(60) // pass % when is_gate
+  num_questions  Int? // auto only
+  time_min       Int? // per-section timer
+  bank_id        String? // pr_question_banks id (auto only)
+  attempts       Int? // 1 | 2 | 3 | 5 | 99 (99 = Unlimited)
+  test_type_id   String? // pr_test_types id — resolves AI config robustly (key==label breaks on rename)
+  mix_easy       Int? // difficulty mix %, must sum to 100 (auto only)
+  mix_medium     Int?
+  mix_hard       Int?
+  auto_only      Boolean @default(true) // objective-only vs includes written-for-review
+  sort_order     Int     @default(0)
+
+  drive PrDrive @relation(fields: [drive_id], references: [id], onDelete: Cascade)
+
+  @@index([drive_id])
+  @@index([tenant_id])
+  @@map("pr_drive_modules")
+}
+
+// A student in a drive's audience. excluded=true means removed during audience review.
+model PrDriveRegistration {
+  id         String   @id @default(uuid())
+  tenant_id  String
+  drive_id   String
+  student_id String // SOU Student id
+  excluded   Boolean  @default(false)
+  confirmed  Boolean  @default(false)
+  created_at DateTime @default(now())
+
+  drive PrDrive @relation(fields: [drive_id], references: [id], onDelete: Cascade)
+
+  @@unique([drive_id, student_id])
+  @@index([drive_id])
+  @@index([tenant_id])
+  @@map("pr_drive_registrations")
+}
+
+// A practice video attached to a drive (references pr_practice_videos). Holds engagement analytics.
+model PrDriveVideo {
+  id         String   @id @default(uuid())
+  tenant_id  String
+  drive_id   String
+  video_id   String // pr_practice_videos id
+  clicks     Int      @default(0)
+  watched    Int      @default(0)
+  sort_order Int      @default(0)
+  created_at DateTime @default(now())
+
+  drive PrDrive @relation(fields: [drive_id], references: [id], onDelete: Cascade)
+
+  @@unique([drive_id, video_id])
+  @@index([drive_id])
+  @@map("pr_drive_videos")
+}
+
+// Gate-override grant for a student on a drive (bulk-grantable, revocable). Audited.
+model PrGateOverride {
+  id         String   @id @default(uuid())
+  tenant_id  String
+  drive_id   String
+  student_id String
+  reason     String   @db.VarChar(300)
+  granted_by String?
+  created_at DateTime @default(now())
+
+  @@unique([drive_id, student_id])
+  @@index([tenant_id, drive_id])
+  @@map("pr_gate_overrides")
+}
+
+// Eligibility/approval decision per student per drive (Eligibility & Approvals tab).
+model PrEligibilityDecision {
+  id         String   @id @default(uuid())
+  tenant_id  String
+  drive_id   String
+  student_id String
+  action     String   @db.VarChar(20) // approved | hold | reeval | rejected
+  decided_by String?
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@unique([drive_id, student_id])
+  @@index([tenant_id, drive_id])
+  @@map("pr_eligibility_decisions")
+}
+
+// Group-Discussion rubric scores per student (manual panel scoring).
+model PrGdScore {
+  id         String   @id @default(uuid())
+  tenant_id  String
+  drive_id   String
+  student_id String
+  scores     Json     @default("{}") // { dimension: 1..5 }
+  absent     Boolean  @default(false)
+  notes      String?  @db.Text
+  scored_by  String?
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@unique([drive_id, student_id])
+  @@index([tenant_id, drive_id])
+  @@map("pr_gd_scores")
+}
+
+// Manual grading submission for a student's written answers in a drive stage (module).
+model PrGradeSubmission {
+  id         String   @id @default(uuid())
+  tenant_id  String
+  drive_id   String
+  student_id String
+  module_key String   @db.VarChar(60)
+  scores     Json     @default("{}") // { questionId: score }
+  done       Boolean  @default(false) // submitted/locked
+  released   Boolean  @default(false) // released to student
+  graded_by  String?
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@unique([drive_id, student_id, module_key])
+  @@index([tenant_id, drive_id])
+  @@map("pr_grade_submissions")
+}
+
+// An assessment definition (a stage's test). Optionally bound to a drive + module.
+model PrAssessment {
+  id           String   @id @default(uuid())
+  tenant_id    String
+  name         String   @db.VarChar(200)
+  drive_id     String? // optional link to a drive
+  module_key   String?  @db.VarChar(60) // which drive stage this backs
+  duration_min Int      @default(20)
+  cutoff       Int      @default(60) // pass % cut-off
+  created_by   String?
+  created_at   DateTime @default(now())
+  updated_at   DateTime @updatedAt
+
+  sections PrAssessmentSection[]
+  attempts PrAttempt[]
+
+  @@index([tenant_id])
+  @@index([drive_id])
+  @@map("pr_assessments")
+}
+
+model PrAssessmentSection {
+  id            String @id @default(uuid())
+  tenant_id     String
+  assessment_id String
+  name          String @db.VarChar(120)
+  sort_order    Int    @default(0)
+
+  assessment PrAssessment           @relation(fields: [assessment_id], references: [id], onDelete: Cascade)
+  questions  PrAssessmentQuestion[]
+
+  @@index([assessment_id])
+  @@map("pr_assessment_sections")
+}
+
+// A multi-format assessment question. `family` is one of the 15 QFamily values; family-specific
+// fields live in `config` (options/correct/answerKey/left/right/orderItems/lang/regions/…).
+model PrAssessmentQuestion {
+  id                 String  @id @default(uuid())
+  tenant_id          String
+  assessment_id      String
+  section_id         String
+  source_question_id String? // pr_questions id when drawn from a bank
+  family             String  @db.VarChar(20) // single|multi|short|long|match|order|code|sql|upload|record|dragdrop|hotspot|matrix|rating|passage
+  eval               String  @default("auto") @db.VarChar(10) // auto | ai | manual
+  prompt             String  @db.Text
+  marks              Int     @default(1)
+  config             Json    @default("{}") // family-specific fields
+  sort_order         Int     @default(0)
+
+  section PrAssessmentSection @relation(fields: [section_id], references: [id], onDelete: Cascade)
+
+  @@index([assessment_id])
+  @@index([section_id])
+  @@map("pr_assessment_questions")
+}
+
+// A student's attempt at an assessment. Scored on submit (marks-weighted over auto-scored items).
+model PrAttempt {
+  id                String    @id @default(uuid())
+  tenant_id         String
+  assessment_id     String
+  student_id        String
+  drive_id          String?
+  status            String    @default("in_progress") @db.VarChar(20) // in_progress | submitted | graded
+  started_at        DateTime  @default(now())
+  submitted_at      DateTime?
+  earned            Int? // auto-scored marks earned
+  possible          Int? // auto-scorable marks
+  pct               Int? // marks-weighted % over auto-scored
+  band              String?   @db.VarChar(40) // 5-tier band label
+  passed            Boolean?
+  ai_pending        Int       @default(0)
+  review_pending    Int       @default(0)
+  section_breakdown Json      @default("{}") // { section: { earned, possible } }
+
+  assessment PrAssessment @relation(fields: [assessment_id], references: [id], onDelete: Cascade)
+  answers    PrAnswer[]
+
+  @@index([assessment_id])
+  @@index([tenant_id, student_id])
+  @@map("pr_attempts")
+}
+
+model PrAnswer {
+  id          String   @id @default(uuid())
+  tenant_id   String
+  attempt_id  String
+  question_id String
+  response    Json     @default("{}") // answer-capture map (v/multi/match/order/matrix/assign/spot/…)
+  auto_frac   Float? // 0..1 for auto-scored
+  awarded     Int? // marks awarded (auto or after manual grading)
+  graded      Boolean  @default(false)
+  created_at  DateTime @default(now())
+
+  attempt PrAttempt @relation(fields: [attempt_id], references: [id], onDelete: Cascade)
+
+  @@unique([attempt_id, question_id])
+  @@index([attempt_id])
+  @@map("pr_answers")
+}
+
+// Per-student per-stage result — powers the TPO student matrix, the funnel, and the mobile funnel.
+model PrStageResult {
+  id         String   @id @default(uuid())
+  tenant_id  String
+  drive_id   String
+  student_id String
+  stage_key  String   @db.VarChar(60)
+  status     String   @db.VarChar(20) // passed|completed|failed|active|locked|notStarted|dropped|readonly
+  score      Int?
+  attempt_id String?
+  updated_at DateTime @updatedAt
+  created_at DateTime @default(now())
+
+  @@unique([drive_id, student_id, stage_key])
+  @@index([tenant_id, drive_id])
+  @@index([tenant_id, student_id])
+  @@map("pr_stage_results")
+}
+
+// Materialized, global-per-student readiness score (weighted pillars). Recomputed from PrStageResult on
+// every assessment submit and lazily on dashboard read. `pillars` = { "<pillar label>": { score, weight, count } }.
+model PrReadiness {
+  id           String   @id @default(uuid())
+  tenant_id    String
+  student_id   String // SOU Student.id
+  overall      Int // 0..100 weighted
+  band         String   @db.VarChar(40)
+  pillars      Json     @default("{}")
+  stages_total Int      @default(0)
+  drives_total Int      @default(0)
+  computed_at  DateTime @default(now())
+
+  @@unique([tenant_id, student_id])
+  @@index([tenant_id])
+  @@map("pr_readiness")
+}
+
+// An in-app nudge composed by staff to a targeted student cohort. Recipients are materialized at send time.
+model PrNudge {
+  id              String   @id @default(uuid())
+  tenant_id       String
+  title           String?  @db.VarChar(160)
+  message         String   @db.Text
+  audience_kind   String   @db.VarChar(20) // cohort | institute | drive
+  audience_ref    String?  @db.VarChar(120) // at_risk|gate_pending|all | institute name | drive_id
+  audience_branch String?  @db.VarChar(120)
+  audience_label  String   @db.VarChar(200)
+  recipient_count Int      @default(0)
+  created_by      String?
+  created_at      DateTime @default(now())
+
+  recipients PrNudgeRecipient[]
+
+  @@index([tenant_id])
+  @@map("pr_nudges")
+}
+
+// One student's receipt of a nudge (in-app inbox row + read state).
+model PrNudgeRecipient {
+  id         String    @id @default(uuid())
+  tenant_id  String
+  nudge_id   String
+  student_id String // SOU Student.id
+  read       Boolean   @default(false)
+  read_at    DateTime?
+  created_at DateTime  @default(now())
+
+  nudge PrNudge @relation(fields: [nudge_id], references: [id], onDelete: Cascade)
+
+  @@unique([nudge_id, student_id])
+  @@index([tenant_id, student_id, read])
+  @@map("pr_nudge_recipients")
+}
+
+// ---------------------------------------------------------------------------
+// Mock Interviews (Phase 6) — a staff-authored practice interview that students
+// answer by recording one video/audio clip per question; staff review each clip
+// with comments + an overall rating. A reviewed, drive-linked session writes a
+// PrStageResult (stage_key feeds the Communication readiness pillar).
+// ---------------------------------------------------------------------------
+
+model PrMockInterview {
+  id             String   @id @default(uuid())
+  tenant_id      String
+  name           String   @db.VarChar(200)
+  drive_id       String? // optional link to a drive — required for the result to feed readiness
+  sou_event_id   String?
+  module_key     String   @default("Mock Interview") @db.VarChar(60) // PrStageResult.stage_key (→ Communication pillar)
+  bank_id        String? // question bank the prompts were snapshotted from
+  time_limit_sec Int      @default(120) // per-question recording cap
+  status         String   @default("Draft") @db.VarChar(20) // Draft | Published | Closed
+  created_by     String?
+  created_at     DateTime @default(now())
+  updated_at     DateTime @updatedAt
+
+  questions PrMockQuestion[]
+  sessions  PrMockSession[]
+
+  @@index([tenant_id])
+  @@index([drive_id])
+  @@map("pr_mock_interviews")
+}
+
+model PrMockQuestion {
+  id           String @id @default(uuid())
+  tenant_id    String
+  interview_id String
+  prompt       String @db.Text
+  sort_order   Int    @default(0)
+
+  interview PrMockInterview @relation(fields: [interview_id], references: [id], onDelete: Cascade)
+  answers   PrMockAnswer[]
+
+  @@index([interview_id])
+  @@map("pr_mock_questions")
+}
+
+model PrMockSession {
+  id               String    @id @default(uuid())
+  tenant_id        String
+  interview_id     String
+  student_id       String // SOU Student.id
+  status           String    @default("in_progress") @db.VarChar(20) // in_progress | submitted | reviewed
+  started_at       DateTime  @default(now())
+  submitted_at     DateTime?
+  reviewed_at      DateTime?
+  reviewed_by      String?
+  reviewed_by_name String?   @db.VarChar(160)
+  overall_score    Int? // 0..100 rating given at review time
+
+  interview PrMockInterview @relation(fields: [interview_id], references: [id], onDelete: Cascade)
+  answers   PrMockAnswer[]
+  comments  PrMockComment[]
+
+  @@unique([interview_id, student_id])
+  @@index([tenant_id, interview_id])
+  @@index([tenant_id, student_id])
+  @@map("pr_mock_sessions")
+}
+
+model PrMockAnswer {
+  id           String   @id @default(uuid())
+  tenant_id    String
+  session_id   String
+  question_id  String
+  media_url    String?  @db.Text // /api/pr/media/<uuid.ext>
+  media_kind   String   @default("video") @db.VarChar(10) // video | audio
+  duration_sec Int?
+  created_at   DateTime @default(now())
+
+  session  PrMockSession  @relation(fields: [session_id], references: [id], onDelete: Cascade)
+  question PrMockQuestion @relation(fields: [question_id], references: [id], onDelete: Cascade)
+
+  @@unique([session_id, question_id])
+  @@index([session_id])
+  @@map("pr_mock_answers")
+}
+
+model PrMockComment {
+  id          String   @id @default(uuid())
+  tenant_id   String
+  session_id  String
+  answer_id   String? // null = a session-level comment
+  body        String   @db.Text
+  author_id   String?
+  author_name String?  @db.VarChar(160)
+  created_at  DateTime @default(now())
+
+  session PrMockSession @relation(fields: [session_id], references: [id], onDelete: Cascade)
+
+  @@index([session_id])
+  @@map("pr_mock_comments")
+}
+
+// ---------------------------------------------------------------------------
+// Admin governance (Phase 7) — system config, immutable audit log, data-deletion requests.
+// ---------------------------------------------------------------------------
+
+// Key/value tenant settings. Feature flags live under key 'feature_flags' (value = { <flag>: bool }).
+model PrSetting {
+  id         String   @id @default(uuid())
+  tenant_id  String
+  key        String   @db.VarChar(80)
+  value      Json     @default("{}")
+  updated_by String?
+  updated_at DateTime @updatedAt
+
+  @@unique([tenant_id, key])
+  @@index([tenant_id])
+  @@map("pr_settings")
+}
+
+// Append-only audit trail. NEVER exposed via an update/delete endpoint.
+model PrAuditLog {
+  id          String   @id @default(uuid())
+  tenant_id   String
+  actor_id    String?
+  actor_email String?  @db.VarChar(200)
+  actor_role  String?  @db.VarChar(40)
+  action      String   @db.VarChar(80) // e.g. config.update | deletion.request | deletion.approve | deletion.execute
+  target      String? // the affected id (student_id, request id, …)
+  target_type String?  @db.VarChar(40)
+  reason      String?  @db.Text
+  tier        String   @default("standard") @db.VarChar(16) // standard | privileged
+  meta        Json     @default("{}")
+  created_at  DateTime @default(now())
+
+  @@index([tenant_id, created_at])
+  @@map("pr_audit_logs")
+}
+
+// A student's data-deletion request: requested → approved (TPO Head) → executed (super admin) | rejected.
+model PrDeletionRequest {
+  id               String    @id @default(uuid())
+  tenant_id        String
+  student_id       String // SOU Student.id
+  student_label    String?   @db.VarChar(200) // snapshot of name/roll for display after erasure
+  reason           String    @db.Text
+  status           String    @default("requested") @db.VarChar(16) // requested | approved | rejected | executed
+  requested_by     String?
+  requested_at     DateTime  @default(now())
+  reviewed_by      String?
+  reviewed_by_name String?   @db.VarChar(200)
+  reviewed_at      DateTime?
+  review_note      String?   @db.Text
+  executed_by      String?
+  executed_at      DateTime?
+
+  @@index([tenant_id, status])
+  @@index([tenant_id, student_id])
+  @@map("pr_deletion_requests")
+}
+
+// ============================================================================
+// PlaceReady identity — independent auth (own JWTs, own users/students).
+// These are REAL Prisma relations (Tenant ↔ User ↔ RefreshToken ↔ Student), unlike the pr_ models
+// above which keep tenant_id/SOU ids as opaque scalars. Role stays a plain String (matches
+// shared/permissions.ts); permissions are code-defined (no RolePermission table).
+// ============================================================================
+
+model Tenant {
+  id         String   @id @default(uuid())
+  slug       String   @unique @db.VarChar(50)
+  name       String   @db.VarChar(200)
+  short_name String?  @db.VarChar(100)
+  logo_url   String?
+  is_active  Boolean  @default(true)
+  config     Json     @default("{}")
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  users User[]
+
+  @@map("pr_tenants")
+}
+
+model User {
+  id                String    @id @default(uuid())
+  tenant_id         String
+  email             String    @db.VarChar(255)
+  password_hash     String    @db.VarChar(255)
+  role              String    @db.VarChar(30)
+  name              String    @db.VarChar(200)
+  phone             String?   @db.VarChar(20)
+  department        String?   @db.VarChar(200)
+  designation       String?   @db.VarChar(100)
+  crm_employee_code String?   @db.VarChar(50)
+  institutes        String[]  @default([])
+  courses           String[]  @default([])
+  branches          String[]  @default([])
+  is_active         Boolean   @default(true)
+  last_login_at     DateTime?
+  created_at        DateTime  @default(now())
+  updated_at        DateTime  @updatedAt
+
+  tenant         Tenant         @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  student        Student?
+  refresh_tokens RefreshToken[]
+
+  @@unique([tenant_id, email])
+  @@index([tenant_id, role])
+  @@map("pr_users")
+}
+
+model RefreshToken {
+  id         String   @id @default(uuid())
+  user_id    String
+  token      String   @unique @db.VarChar(500)
+  expires_at DateTime
+  revoked    Boolean  @default(false)
+  created_at DateTime @default(now())
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
+  @@index([token])
+  @@map("pr_refresh_tokens")
+}
+
+model Student {
+  id                     String    @id @default(uuid())
+  tenant_id              String
+  user_id                String    @unique
+  enrollment_number      String    @db.VarChar(50)
+  roll_number            String?
+  temporary_enrolment_no String?
+  full_name              String    @db.VarChar(200)
+  email                  String?
+  mobile                 String?
+  date_of_birth          DateTime?
+  gender                 String?
+  category               String?
+  aadhaar_number         String?
+  department             String?
+  batch                  String?
+  course                 String?
+  branch                 String?
+  institute              String?
+  parent_name            String?
+  parent_contact_no      String?
+  blood_group            String?
+  program_name           String?
+  admission_year         Int?
+  current_semester       String?
+  current_semester_spi   Float?
+  current_semester_cpi   Float?
+  current_semester_cgpa  Float?
+  exam_form_status       String?
+
+  overall_attendance_percentage Float?
+  board10                       String?
+  passing_year10                Int?
+  board12_or_diploma            String?
+  passing_year12_or_diploma     Int?
+  pass_out_date                 String?
+  residential_address           String?  @db.Text
+  permanent_address             String?  @db.Text
+  profile_photo_url             String?
+  skills                        String[] @default([])
+  verification_status           String   @default("pending") @db.VarChar(16)
+  created_at                    DateTime @default(now())
+  updated_at                    DateTime @updatedAt
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([tenant_id, enrollment_number])
+  @@index([tenant_id])
+  @@map("pr_students")
+}
+
+// One AI voice-interview attempt by a student for a drive's AI module.
+// `config_snapshot` freezes the full agent contract (model, system prompt, bank questions, rubric,
+// time budget) at session start, so later test-type edits never change a running/graded interview.
+// `ends_at` is THE server-side time-limit anchor (token TTL, agent hard-stop, sweeper expiry).
+// NOTE: migration SQL additionally carries a hand-written partial unique index
+//   ON pr_interview_sessions (drive_id, module_key, student_id) WHERE status IN ('created','active')
+// so a student can never hold two live sessions for the same stage (Prisma can't express it).
+model PrInterviewSession {
+  id              String    @id @default(uuid())
+  tenant_id       String
+  drive_id        String
+  module_key      String    @db.VarChar(60) // == PrDriveModule.key == PrStageResult.stage_key
+  student_id      String // SOU Student.id (same id space as PrStageResult.student_id)
+  test_type_id    String? // informational — config actually lives in config_snapshot
+  attempt_no      Int       @default(1)
+  status          String    @default("created") @db.VarChar(12) // created | active | completed | scored | expired | failed
+  room_name       String    @db.VarChar(80) // LiveKit room ("pr-int-<id>")
+  config_snapshot Json // { model, system_prompt, rubric, max_turns, time_min, bank_questions[] }
+  started_at      DateTime? // set when the student joins (attempt consumed from here)
+  ends_at         DateTime
+  ended_at        DateTime?
+  transcript      Json      @default("[]") // [{ role: 'interviewer'|'candidate', text, ts }]
+  duration_sec    Int?
+  model_used      String?   @db.VarChar(60)
+  score           Int?
+  score_breakdown Json? // rubric JSON from the scoring call
+  scored_at       DateTime?
+  created_at      DateTime  @default(now())
+  updated_at      DateTime  @updatedAt
+
+  @@index([tenant_id, drive_id, module_key, student_id])
+  @@index([tenant_id, status])
+  @@map("pr_interview_sessions")
+}

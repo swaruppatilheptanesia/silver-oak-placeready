@@ -1,0 +1,958 @@
+import 'package:dio/dio.dart';
+
+import '../mock/assessment_fixtures.dart';
+
+/// Typed client for the PlaceReady service (/pr/*), layered over the shared PR [Dio] from
+/// `AuthController.prApi.dio`. Maps JSON into the app's existing assessment models so the player
+/// renders live definitions, and into lightweight DTOs for drives/funnel/results/videos.
+///
+/// Scoring is server-side now: the player submits captured answers and renders the returned
+/// [AttemptResultDto] instead of grading locally.
+class PrService {
+  final Dio _dio;
+  PrService(this._dio);
+
+  // -------------------------------------------------------------------------
+  // Drives (student-scoped)
+  // -------------------------------------------------------------------------
+
+  /// The student's registered drives + per-stage progress. `GET /pr/drives/mine`.
+  Future<List<StudentDriveDto>> myDrives() async {
+    final res = await _dio.get('/pr/drives/mine');
+    _ensureOk(res);
+    final list = (res.data['data'] as List?) ?? const [];
+    return list.map((e) => StudentDriveDto.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+  }
+
+  /// One drive scoped to the student (stages + assessment ids + gate state + videos). `GET /pr/drives/:id/mine`.
+  Future<StudentDriveDto> myDrive(String id) async {
+    final res = await _dio.get('/pr/drives/$id/mine');
+    _ensureOk(res);
+    return StudentDriveDto.fromJson(Map<String, dynamic>.from(res.data as Map));
+  }
+
+  /// The student's own Group Discussion feedback for a drive (read-only). `GET /pr/drives/:id/gd/mine`.
+  Future<GdFeedbackDto> myGdFeedback(String driveId) async {
+    final res = await _dio.get('/pr/drives/$driveId/gd/mine');
+    _ensureOk(res);
+    return GdFeedbackDto.fromJson(Map<String, dynamic>.from(res.data as Map));
+  }
+
+  // -------------------------------------------------------------------------
+  // AI voice interviews
+  // -------------------------------------------------------------------------
+
+  /// Start (or resume) an AI voice interview for a drive's AI module. The backend enforces the
+  /// attempt budget + gate locks + time limit; this returns the LiveKit join credentials.
+  /// `POST /pr/interviews/start`.
+  Future<InterviewStartDto> startInterview(String driveId, String moduleKey) async {
+    final res = await _dio.post('/pr/interviews/start', data: {'drive_id': driveId, 'module_key': moduleKey});
+    _ensureOk(res);
+    return InterviewStartDto.fromJson(Map<String, dynamic>.from(res.data as Map));
+  }
+
+  /// One of the caller's own interview sessions — polled for the score after the interview ends.
+  /// `GET /pr/interviews/sessions/:id`.
+  Future<InterviewSessionDto> interviewSession(String id) async {
+    final res = await _dio.get('/pr/interviews/sessions/$id');
+    _ensureOk(res);
+    return InterviewSessionDto.fromJson(Map<String, dynamic>.from(res.data as Map));
+  }
+
+  // -------------------------------------------------------------------------
+  // Assessments (take + score)
+  // -------------------------------------------------------------------------
+
+  /// Student-facing assessment definition (answer keys already stripped). `GET /pr/assessments/:id`.
+  Future<AsmMetaX> assessmentDefinition(String id) async {
+    final res = await _dio.get('/pr/assessments/$id');
+    _ensureOk(res);
+    return _asmFromJson(Map<String, dynamic>.from(res.data as Map));
+  }
+
+  /// Start an attempt; returns the attempt id. `POST /pr/assessments/:id/attempts`.
+  Future<String> startAttempt(String assessmentId) async {
+    final res = await _dio.post('/pr/assessments/$assessmentId/attempts');
+    _ensureOk(res);
+    return res.data['attempt_id'] as String;
+  }
+
+  /// Submit captured answers and get the server-scored result.
+  /// `responses` is the player's `_resp` map ({ qid: captureMap }); int-keyed capture maps
+  /// (match/assign/matrix) are normalized to string keys here so JSON encoding never throws.
+  Future<AttemptResultDto> submitAttempt(
+    String assessmentId,
+    String attemptId,
+    Map<String, Map<String, dynamic>> responses,
+  ) async {
+    final normalized = responses.map((qid, cap) => MapEntry(qid, _normalizeCapture(cap)));
+    final res = await _dio.post(
+      '/pr/assessments/$assessmentId/attempts/$attemptId/submit',
+      data: {'responses': normalized},
+    );
+    _ensureOk(res);
+    return AttemptResultDto.fromJson(Map<String, dynamic>.from(res.data as Map));
+  }
+
+  // -------------------------------------------------------------------------
+  // Practice & progress (student self-serve)
+  // -------------------------------------------------------------------------
+
+  /// Standalone practice tests available to the student (not tied to a drive, grouped by category).
+  /// `GET /pr/assessments/practice`.
+  Future<List<PracticeTestDto>> practiceAssessments() async {
+    final res = await _dio.get('/pr/assessments/practice');
+    _ensureOk(res);
+    final list = (res.data['data'] as List?) ?? const [];
+    return list.map((e) => PracticeTestDto.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+  }
+
+  /// The student's completed practice attempts, newest first. `GET /pr/assessments/attempts/mine`.
+  Future<List<PracticeAttemptDto>> myPracticeHistory() async {
+    final res = await _dio.get('/pr/assessments/attempts/mine');
+    _ensureOk(res);
+    final list = (res.data['data'] as List?) ?? const [];
+    return list.map((e) => PracticeAttemptDto.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+  }
+
+  /// The student's own readiness (overall + band + weighted pillars). `GET /pr/readiness/mine`.
+  /// Practice attempts are excluded by design — only drive-graded stages feed this.
+  Future<ReadinessDto> myReadiness() async {
+    final res = await _dio.get('/pr/readiness/mine');
+    _ensureOk(res);
+    return ReadinessDto.fromJson(Map<String, dynamic>.from(res.data as Map));
+  }
+
+  // -------------------------------------------------------------------------
+  // Practice videos
+  // -------------------------------------------------------------------------
+
+  /// Practice video library. `GET /pr/videos`.
+  Future<List<PrVideoDto>> videos({String? search}) async {
+    final res = await _dio.get('/pr/videos', queryParameters: {if (search != null && search.isNotEmpty) 'search': search});
+    _ensureOk(res);
+    final list = (res.data['data'] as List?) ?? const [];
+    return list.map((e) => PrVideoDto.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+  }
+
+  /// One page of active practice videos, filtered by category/subcategory/search.
+  /// `GET /pr/videos?active=true&page&limit&category_id&sub_category_id&search`.
+  Future<PrVideoPage> videosPaged({
+    String? search,
+    String? categoryId,
+    String? subCategoryId,
+    int page = 1,
+    int limit = 10,
+  }) async {
+    final res = await _dio.get('/pr/videos', queryParameters: {
+      'active': 'true',
+      'page': page,
+      'limit': limit,
+      if (search != null && search.isNotEmpty) 'search': search,
+      if (categoryId != null && categoryId.isNotEmpty) 'category_id': categoryId,
+      if (subCategoryId != null && subCategoryId.isNotEmpty) 'sub_category_id': subCategoryId,
+    });
+    _ensureOk(res);
+    return PrVideoPage.fromJson(Map<String, dynamic>.from(res.data as Map));
+  }
+
+  /// Practice video categories (+ subcategories). `GET /pr/videos/categories`.
+  Future<List<PrVideoCategoryDto>> videoCategories() async {
+    final res = await _dio.get('/pr/videos/categories');
+    _ensureOk(res);
+    final list = (res.data['data'] as List?) ?? const [];
+    return list.map((e) => PrVideoCategoryDto.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+  }
+
+  // -------------------------------------------------------------------------
+  // Nudges (student inbox)
+  // -------------------------------------------------------------------------
+
+  /// The student's in-app nudges, newest first. `GET /pr/nudges/mine`.
+  Future<List<StudentNudgeDto>> myNudges() async {
+    final res = await _dio.get('/pr/nudges/mine');
+    _ensureOk(res);
+    final list = (res.data['data'] as List?) ?? const [];
+    return list.map((e) => StudentNudgeDto.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+  }
+
+  /// Mark one nudge receipt read. `POST /pr/nudges/mine/:id/read`.
+  Future<void> markNudgeRead(String recipientId) async {
+    final res = await _dio.post('/pr/nudges/mine/$recipientId/read');
+    _ensureOk(res);
+  }
+
+  // -------------------------------------------------------------------------
+  // Mock interviews (record one clip per question → submit → staff review)
+  // -------------------------------------------------------------------------
+
+  /// Published mock interviews available to the student (+ the caller's session status).
+  /// `GET /pr/mock-interviews/mine`.
+  Future<List<MockInterviewDto>> mockInterviews() async {
+    final res = await _dio.get('/pr/mock-interviews/mine');
+    _ensureOk(res);
+    final list = (res.data['data'] as List?) ?? const [];
+    return list.map((e) => MockInterviewDto.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+  }
+
+  /// Start (or resume) a session; returns the ordered questions + the per-question time limit.
+  /// `POST /pr/mock-interviews/:id/sessions`.
+  Future<MockSessionStartDto> startMockSession(String interviewId) async {
+    final res = await _dio.post('/pr/mock-interviews/$interviewId/sessions');
+    _ensureOk(res);
+    return MockSessionStartDto.fromJson(Map<String, dynamic>.from(res.data as Map));
+  }
+
+  /// Upload one question's recording (multipart). `POST /pr/mock-interviews/sessions/:sid/answers`.
+  Future<void> uploadMockAnswer(
+    String sessionId,
+    String questionId,
+    String filePath, {
+    int? durationSec,
+  }) async {
+    final form = FormData.fromMap({
+      'question_id': questionId,
+      'duration_sec': ?durationSec,
+      'file': await MultipartFile.fromFile(filePath),
+    });
+    final res = await _dio.post('/pr/mock-interviews/sessions/$sessionId/answers', data: form);
+    _ensureOk(res);
+  }
+
+  /// Finalize a session once all answers are recorded. `POST /pr/mock-interviews/sessions/:sid/submit`.
+  Future<void> submitMockSession(String sessionId) async {
+    final res = await _dio.post('/pr/mock-interviews/sessions/$sessionId/submit');
+    _ensureOk(res);
+  }
+
+  // -------------------------------------------------------------------------
+  // Data deletion (student-initiated; TPO approves, admin executes)
+  // -------------------------------------------------------------------------
+
+  /// Request erasure of the student's own PlaceReady data. `POST /pr/admin/deletion-requests`.
+  Future<DeletionRequestDto> requestDataDeletion(String reason) async {
+    final res = await _dio.post('/pr/admin/deletion-requests', data: {'reason': reason});
+    _ensureOk(res);
+    return DeletionRequestDto.fromJson(Map<String, dynamic>.from(res.data as Map));
+  }
+
+  /// The student's own deletion requests, newest first. `GET /pr/admin/deletion-requests/mine`.
+  Future<List<DeletionRequestDto>> myDeletionRequests() async {
+    final res = await _dio.get('/pr/admin/deletion-requests/mine');
+    _ensureOk(res);
+    final list = (res.data['data'] as List?) ?? const [];
+    return list.map((e) => DeletionRequestDto.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+  }
+
+  // -------------------------------------------------------------------------
+  // Helpers
+  // -------------------------------------------------------------------------
+
+  /// Throw a [PrApiException] on any non-2xx (the Dio client resolves 4xx rather than throwing).
+  void _ensureOk(Response res) {
+    final code = res.statusCode ?? 0;
+    if (code >= 200 && code < 300) return;
+    throw PrApiException(_extractError(res.data) ?? 'Request failed ($code)', code);
+  }
+
+  String? _extractError(dynamic body) {
+    if (body is Map) {
+      final err = body['error'];
+      if (err is Map && err['message'] is String) return err['message'] as String;
+      if (body['message'] is String) return body['message'] as String;
+    }
+    return null;
+  }
+
+  /// Convert int-keyed capture sub-maps (match/assign/matrix) to string keys for JSON encoding.
+  Map<String, dynamic> _normalizeCapture(Map<String, dynamic> cap) {
+    final out = <String, dynamic>{};
+    cap.forEach((k, v) {
+      if (v is Map) {
+        out[k] = v.map((mk, mv) => MapEntry(mk.toString(), mv));
+      } else {
+        out[k] = v;
+      }
+    });
+    return out;
+  }
+
+  AsmMetaX _asmFromJson(Map<String, dynamic> json) {
+    final sections = (json['sections'] as List?) ?? const [];
+    return AsmMetaX(
+      name: (json['name'] as String?) ?? 'Assessment',
+      durationMin: (json['duration_min'] as num?)?.toInt() ?? 20,
+      cutoff: (json['cutoff'] as num?)?.toInt() ?? 60,
+      sections: sections.map((s) {
+        final sm = Map<String, dynamic>.from(s as Map);
+        final name = (sm['name'] as String?) ?? 'Section';
+        final qs = (sm['questions'] as List?) ?? const [];
+        return AsmSection(name, qs.map((q) => _aitemFromJson(Map<String, dynamic>.from(q as Map), name)).toList());
+      }).toList(),
+    );
+  }
+
+  AItem _aitemFromJson(Map<String, dynamic> q, String section) {
+    final cfg = Map<String, dynamic>.from((q['config'] as Map?) ?? const {});
+    final regions = (cfg['regions'] as List?)
+            ?.map((r) {
+              final rm = Map<String, dynamic>.from(r as Map);
+              return HotRegion(
+                (rm['x'] as num?)?.toDouble() ?? 0,
+                (rm['y'] as num?)?.toDouble() ?? 0,
+                (rm['w'] as num?)?.toDouble() ?? 0,
+                (rm['h'] as num?)?.toDouble() ?? 0,
+                (rm['label'] as String?) ?? '',
+              );
+            })
+            .toList() ??
+        const <HotRegion>[];
+    return AItem(
+      qid: (q['id'] as String?) ?? 'q',
+      section: section,
+      fam: _famFromStr((q['family'] as String?) ?? 'short'),
+      ev: _evFromStr((q['eval'] as String?) ?? 'manual'),
+      prompt: (q['prompt'] as String?) ?? '',
+      marks: (q['marks'] as num?)?.toInt() ?? 1,
+      options: _strList(cfg['options']),
+      dropdown: cfg['dropdown'] == true,
+      placeholder: cfg['placeholder'] as String?,
+      snippet: cfg['snippet'] as String?,
+      blank: cfg['blank'] as String?,
+      suffix: cfg['suffix'] as String?,
+      scenario: cfg['scenario'] as String?,
+      figure: cfg['figure'] as String?,
+      left: _strList(cfg['left']),
+      right: _strList(cfg['right']),
+      orderItems: _strList(cfg['orderItems']),
+      lang: (cfg['lang'] as String?) ?? 'Code',
+      tests: (cfg['tests'] as num?)?.toInt() ?? 0,
+      starter: (cfg['starter'] as String?) ?? '',
+      uploadKind: (cfg['uploadKind'] as String?) ?? 'file',
+      uploadHint: (cfg['uploadHint'] as String?) ?? '',
+      uploadSample: cfg['uploadSample'] as String?,
+      recordLimit: (cfg['recordLimit'] as String?) ?? '2 min',
+      ddLabels: _strList(cfg['ddLabels']),
+      ddTargets: _strList(cfg['ddTargets']),
+      regions: regions,
+      matrixRows: _strList(cfg['matrixRows']),
+      matrixScale: (cfg['matrixScale'] as num?)?.toInt() ?? 5,
+      ratingMax: (cfg['ratingMax'] as num?)?.toInt() ?? 5,
+      passage: cfg['passage'] as String?,
+      passageAudio: cfg['passageAudio'] == true,
+      sub: cfg['sub'] as String?,
+      subOptions: _strList(cfg['subOptions']),
+      // answer keys (correct/correctMulti/answerKey/hotspotCorrect/subCorrect) are intentionally
+      // absent — stripped server-side; the player no longer grades locally.
+    );
+  }
+
+  List<String> _strList(dynamic v) => v is List ? v.map((e) => e.toString()).toList() : const [];
+  QFamily _famFromStr(String s) => QFamily.values.firstWhere((f) => f.name == s, orElse: () => QFamily.short);
+  QEval _evFromStr(String s) => QEval.values.firstWhere((e) => e.name == s, orElse: () => QEval.manual);
+}
+
+/// A failed PlaceReady request (non-2xx), carrying a human-readable message + HTTP status.
+class PrApiException implements Exception {
+  final String message;
+  final int status;
+  PrApiException(this.message, this.status);
+  @override
+  String toString() => message;
+}
+
+// ---------------------------------------------------------------------------
+// DTOs
+// ---------------------------------------------------------------------------
+
+/// One stage in a student's drive funnel.
+class PrStageDto {
+  final String key;
+  final String kind; // auto | ai | manual
+  final String status; // passed | completed | failed | active | locked | notStarted | dropped | readonly
+  final bool isGate;
+  final bool locked;
+  final int gateThreshold;
+  final int? score;
+  final String? assessmentId;
+  final PrStageInterviewDto? interview; // present on kind=='ai' stages (detail read)
+
+  PrStageDto({
+    required this.key,
+    required this.kind,
+    required this.status,
+    required this.isGate,
+    required this.locked,
+    required this.gateThreshold,
+    this.score,
+    this.assessmentId,
+    this.interview,
+  });
+
+  bool get cleared => status == 'passed' || status == 'completed';
+  bool get failed => status == 'failed' || status == 'dropped';
+
+  factory PrStageDto.fromJson(Map<String, dynamic> j) => PrStageDto(
+        key: (j['key'] as String?) ?? '',
+        kind: (j['kind'] as String?) ?? 'auto',
+        status: (j['status'] as String?) ?? 'notStarted',
+        isGate: j['is_gate'] == true,
+        locked: j['locked'] == true,
+        gateThreshold: (j['gate_threshold'] as num?)?.toInt() ?? 0,
+        score: (j['score'] as num?)?.toInt(),
+        assessmentId: j['assessment_id'] as String?,
+        interview: j['interview'] is Map
+            ? PrStageInterviewDto.fromJson(Map<String, dynamic>.from(j['interview'] as Map))
+            : null,
+      );
+}
+
+/// AI voice-interview launch info on an `ai` stage: attempts budget + any live session to resume.
+class PrStageInterviewDto {
+  final int timeMin;
+  final int? attemptsAllowed; // null = unlimited
+  final int attemptsUsed;
+  final String? activeSessionId;
+
+  PrStageInterviewDto({
+    required this.timeMin,
+    required this.attemptsAllowed,
+    required this.attemptsUsed,
+    this.activeSessionId,
+  });
+
+  bool get exhausted => attemptsAllowed != null && attemptsUsed >= attemptsAllowed!;
+
+  factory PrStageInterviewDto.fromJson(Map<String, dynamic> j) => PrStageInterviewDto(
+        timeMin: (j['time_min'] as num?)?.toInt() ?? 15,
+        attemptsAllowed: (j['attempts_allowed'] as num?)?.toInt(),
+        attemptsUsed: (j['attempts_used'] as num?)?.toInt() ?? 0,
+        activeSessionId: j['active_session_id'] as String?,
+      );
+}
+
+/// Credentials to join (or resume) a live AI interview room.
+class InterviewStartDto {
+  final String sessionId;
+  final String token;
+  final String wsUrl;
+  final String roomName;
+  final DateTime endsAt;
+  final int timeMin;
+  final bool resumed;
+
+  InterviewStartDto({
+    required this.sessionId,
+    required this.token,
+    required this.wsUrl,
+    required this.roomName,
+    required this.endsAt,
+    required this.timeMin,
+    required this.resumed,
+  });
+
+  factory InterviewStartDto.fromJson(Map<String, dynamic> j) => InterviewStartDto(
+        sessionId: (j['session_id'] as String?) ?? '',
+        token: (j['token'] as String?) ?? '',
+        wsUrl: (j['ws_url'] as String?) ?? '',
+        roomName: (j['room_name'] as String?) ?? '',
+        endsAt: DateTime.tryParse((j['ends_at'] as String?) ?? '') ?? DateTime.now(),
+        timeMin: (j['time_min'] as num?)?.toInt() ?? 15,
+        resumed: j['resumed'] == true,
+      );
+}
+
+/// A student's own interview session (polled for the score after the interview ends).
+class InterviewSessionDto {
+  final String id;
+  final String status; // created | active | completed | scored | expired | failed
+  final int? score;
+  final Map<String, dynamic>? breakdown;
+
+  InterviewSessionDto({required this.id, required this.status, this.score, this.breakdown});
+
+  factory InterviewSessionDto.fromJson(Map<String, dynamic> j) => InterviewSessionDto(
+        id: (j['id'] as String?) ?? '',
+        status: (j['status'] as String?) ?? 'created',
+        score: (j['score'] as num?)?.toInt(),
+        breakdown: j['score_breakdown'] is Map ? Map<String, dynamic>.from(j['score_breakdown'] as Map) : null,
+      );
+}
+
+/// A drive as seen by the student (list row or detail — assessment ids are null in the list).
+class StudentDriveDto {
+  final String id;
+  final String name;
+  final String company;
+  final String type; // Graded | Practice
+  final String status;
+  final String eligible;
+  final int threshold;
+  final int clearedCount;
+  final int totalStages;
+  final bool gateCleared;
+  final List<PrStageDto> stages;
+  final List<DriveVideoDto> videos;
+
+  StudentDriveDto({
+    required this.id,
+    required this.name,
+    required this.company,
+    required this.type,
+    required this.status,
+    required this.eligible,
+    required this.threshold,
+    required this.clearedCount,
+    required this.totalStages,
+    required this.gateCleared,
+    required this.stages,
+    required this.videos,
+  });
+
+  factory StudentDriveDto.fromJson(Map<String, dynamic> j) => StudentDriveDto(
+        id: (j['id'] as String?) ?? '',
+        name: (j['name'] as String?) ?? 'Drive',
+        company: (j['company'] as String?) ?? '',
+        type: (j['type'] as String?) ?? 'Graded',
+        status: (j['status'] as String?) ?? 'Draft',
+        eligible: (j['eligible'] as String?) ?? '',
+        threshold: (j['threshold'] as num?)?.toInt() ?? 0,
+        clearedCount: (j['cleared_count'] as num?)?.toInt() ?? 0,
+        totalStages: (j['total_stages'] as num?)?.toInt() ?? 0,
+        gateCleared: j['gate_cleared'] == true,
+        stages: ((j['stages'] as List?) ?? const [])
+            .map((s) => PrStageDto.fromJson(Map<String, dynamic>.from(s as Map)))
+            .toList(),
+        videos: ((j['videos'] as List?) ?? const [])
+            .map((v) => DriveVideoDto.fromJson(Map<String, dynamic>.from(v as Map)))
+            .toList(),
+      );
+}
+
+/// A practice video attached to a drive ("Train for this drive").
+class DriveVideoDto {
+  final String id;
+  final String title;
+  final String url;
+  final String source;
+  final String? duration;
+  final String? note;
+
+  DriveVideoDto({required this.id, required this.title, required this.url, required this.source, this.duration, this.note});
+
+  factory DriveVideoDto.fromJson(Map<String, dynamic> j) => DriveVideoDto(
+        id: (j['id'] as String?) ?? '',
+        title: (j['title'] as String?) ?? 'Video',
+        url: (j['url'] as String?) ?? '',
+        source: (j['source'] as String?) ?? '',
+        duration: j['duration'] as String?,
+        note: j['note'] as String?,
+      );
+}
+
+/// One Group Discussion rubric dimension + the student's 1–5 score.
+class GdDimensionDto {
+  final String label;
+  final int score;
+  GdDimensionDto({required this.label, required this.score});
+  factory GdDimensionDto.fromJson(Map<String, dynamic> j) =>
+      GdDimensionDto(label: (j['label'] as String?) ?? '', score: (j['score'] as num?)?.toInt() ?? 0);
+}
+
+/// The student's own Group Discussion feedback (read-only; GD does not affect readiness).
+class GdFeedbackDto {
+  final bool scored;
+  final List<GdDimensionDto> dimensions;
+  final double? overall;
+  final String? notes;
+  final bool absent;
+
+  GdFeedbackDto({required this.scored, required this.dimensions, this.overall, this.notes, required this.absent});
+
+  factory GdFeedbackDto.fromJson(Map<String, dynamic> j) => GdFeedbackDto(
+        scored: j['scored'] == true,
+        dimensions: ((j['dimensions'] as List?) ?? const [])
+            .map((d) => GdDimensionDto.fromJson(Map<String, dynamic>.from(d as Map)))
+            .toList(),
+        overall: (j['overall'] as num?)?.toDouble(),
+        notes: j['notes'] as String?,
+        absent: j['absent'] == true,
+      );
+}
+
+/// Per-section slice of a scored attempt.
+class SectionResultDto {
+  final String name;
+  final int earned;
+  final int possible;
+  final int pct;
+  SectionResultDto({required this.name, required this.earned, required this.possible, required this.pct});
+  factory SectionResultDto.fromJson(Map<String, dynamic> j) => SectionResultDto(
+        name: (j['name'] as String?) ?? '',
+        earned: (j['earned'] as num?)?.toInt() ?? 0,
+        possible: (j['possible'] as num?)?.toInt() ?? 0,
+        pct: (j['pct'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// Server-scored result of a submitted attempt.
+class AttemptResultDto {
+  final String attemptId;
+  final int earned;
+  final int possible;
+  final int pct;
+  final String band;
+  final bool passed;
+  final int cutoff;
+  final int autoN;
+  final int correctN;
+  final int aiN;
+  final int reviewN;
+  final bool hasPending;
+  final List<SectionResultDto> sections;
+
+  AttemptResultDto({
+    required this.attemptId,
+    required this.earned,
+    required this.possible,
+    required this.pct,
+    required this.band,
+    required this.passed,
+    required this.cutoff,
+    required this.autoN,
+    required this.correctN,
+    required this.aiN,
+    required this.reviewN,
+    required this.hasPending,
+    required this.sections,
+  });
+
+  factory AttemptResultDto.fromJson(Map<String, dynamic> j) => AttemptResultDto(
+        attemptId: (j['attempt_id'] as String?) ?? '',
+        earned: (j['earned'] as num?)?.toInt() ?? 0,
+        possible: (j['possible'] as num?)?.toInt() ?? 0,
+        pct: (j['pct'] as num?)?.toInt() ?? 0,
+        band: (j['band'] as String?) ?? '',
+        passed: j['passed'] == true,
+        cutoff: (j['cutoff'] as num?)?.toInt() ?? 0,
+        autoN: (j['auto_n'] as num?)?.toInt() ?? 0,
+        correctN: (j['correct_n'] as num?)?.toInt() ?? 0,
+        aiN: (j['ai_n'] as num?)?.toInt() ?? 0,
+        reviewN: (j['review_n'] as num?)?.toInt() ?? 0,
+        hasPending: j['has_pending'] == true,
+        sections: ((j['sections'] as List?) ?? const [])
+            .map((s) => SectionResultDto.fromJson(Map<String, dynamic>.from(s as Map)))
+            .toList(),
+      );
+}
+
+/// A practice video.
+class PrVideoDto {
+  final String id;
+  final String title;
+  final String url;
+  final String source;
+  final String? duration;
+  final String? note;
+  final String? categoryName;
+  final String? subCategoryName;
+
+  PrVideoDto({
+    required this.id,
+    required this.title,
+    required this.url,
+    required this.source,
+    this.duration,
+    this.note,
+    this.categoryName,
+    this.subCategoryName,
+  });
+
+  factory PrVideoDto.fromJson(Map<String, dynamic> j) {
+    final cat = j['category'] as Map?;
+    final sub = j['sub_category'] as Map?;
+    return PrVideoDto(
+      id: (j['id'] as String?) ?? '',
+      title: (j['title'] as String?) ?? 'Video',
+      url: (j['url'] as String?) ?? '',
+      source: (j['source'] as String?) ?? '',
+      duration: j['duration'] as String?,
+      note: j['note'] as String?,
+      categoryName: cat?['name'] as String?,
+      subCategoryName: sub?['name'] as String?,
+    );
+  }
+}
+
+/// One in-app nudge in the student's inbox.
+class StudentNudgeDto {
+  final String id; // recipient row id (used to mark read)
+  final String? title;
+  final String message;
+  final bool read;
+  final String? createdAt;
+
+  StudentNudgeDto({required this.id, this.title, required this.message, required this.read, this.createdAt});
+
+  factory StudentNudgeDto.fromJson(Map<String, dynamic> j) => StudentNudgeDto(
+        id: (j['id'] as String?) ?? '',
+        title: j['title'] as String?,
+        message: (j['message'] as String?) ?? '',
+        read: j['read'] == true,
+        createdAt: j['created_at'] as String?,
+      );
+}
+
+/// A student's data-deletion request + its lifecycle status.
+class DeletionRequestDto {
+  final String id;
+  final String status; // requested | approved | rejected | executed
+  final String reason;
+  final String? requestedAt;
+
+  DeletionRequestDto({required this.id, required this.status, required this.reason, this.requestedAt});
+
+  factory DeletionRequestDto.fromJson(Map<String, dynamic> j) => DeletionRequestDto(
+        id: (j['id'] as String?) ?? '',
+        status: (j['status'] as String?) ?? 'requested',
+        reason: (j['reason'] as String?) ?? '',
+        requestedAt: j['requested_at'] as String?,
+      );
+
+  bool get isOpen => status == 'requested' || status == 'approved';
+}
+
+/// A published mock interview as seen by a student.
+class MockInterviewDto {
+  final String id;
+  final String name;
+  final String? driveId;
+  final int questionCount;
+  final int timeLimitSec;
+  final String? sessionId;
+  final String? sessionStatus; // in_progress | submitted | reviewed (null = not started)
+  final int? overallScore;
+
+  MockInterviewDto({
+    required this.id,
+    required this.name,
+    this.driveId,
+    required this.questionCount,
+    required this.timeLimitSec,
+    this.sessionId,
+    this.sessionStatus,
+    this.overallScore,
+  });
+
+  factory MockInterviewDto.fromJson(Map<String, dynamic> j) {
+    final s = j['session'] as Map?;
+    return MockInterviewDto(
+      id: (j['id'] as String?) ?? '',
+      name: (j['name'] as String?) ?? 'Mock interview',
+      driveId: j['drive_id'] as String?,
+      questionCount: (j['question_count'] as num?)?.toInt() ?? 0,
+      timeLimitSec: (j['time_limit_sec'] as num?)?.toInt() ?? 120,
+      sessionId: s?['id'] as String?,
+      sessionStatus: s?['status'] as String?,
+      overallScore: (s?['overall_score'] as num?)?.toInt(),
+    );
+  }
+}
+
+/// One question in a mock interview.
+class MockQuestionDto {
+  final String id;
+  final String prompt;
+  MockQuestionDto({required this.id, required this.prompt});
+  factory MockQuestionDto.fromJson(Map<String, dynamic> j) =>
+      MockQuestionDto(id: (j['id'] as String?) ?? '', prompt: (j['prompt'] as String?) ?? '');
+}
+
+/// The payload returned when a student starts a mock-interview session.
+class MockSessionStartDto {
+  final String sessionId;
+  final String status;
+  final int timeLimitSec;
+  final List<MockQuestionDto> questions;
+  MockSessionStartDto({required this.sessionId, required this.status, required this.timeLimitSec, required this.questions});
+  factory MockSessionStartDto.fromJson(Map<String, dynamic> j) => MockSessionStartDto(
+        sessionId: (j['session_id'] as String?) ?? '',
+        status: (j['status'] as String?) ?? 'in_progress',
+        timeLimitSec: (j['time_limit_sec'] as num?)?.toInt() ?? 120,
+        questions: ((j['questions'] as List?) ?? const [])
+            .map((q) => MockQuestionDto.fromJson(Map<String, dynamic>.from(q as Map)))
+            .toList(),
+      );
+}
+
+/// A standalone practice test in the student practice hub.
+class PracticeTestDto {
+  final String id;
+  final String name;
+  final String category;
+  final int durationMin;
+  final int cutoff;
+  final int questionCount;
+
+  PracticeTestDto({
+    required this.id,
+    required this.name,
+    required this.category,
+    required this.durationMin,
+    required this.cutoff,
+    required this.questionCount,
+  });
+
+  factory PracticeTestDto.fromJson(Map<String, dynamic> j) => PracticeTestDto(
+        id: (j['id'] as String?) ?? '',
+        name: (j['name'] as String?) ?? 'Practice test',
+        category: (j['category'] as String?) ?? 'General Practice',
+        durationMin: (j['duration_min'] as num?)?.toInt() ?? 0,
+        cutoff: (j['cutoff'] as num?)?.toInt() ?? 0,
+        questionCount: (j['question_count'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// One of the student's completed practice attempts.
+class PracticeAttemptDto {
+  final String attemptId;
+  final String assessmentId;
+  final String name;
+  final String category;
+  final int pct;
+  final String? band;
+  final bool passed;
+  final String? submittedAt;
+
+  PracticeAttemptDto({
+    required this.attemptId,
+    required this.assessmentId,
+    required this.name,
+    required this.category,
+    required this.pct,
+    this.band,
+    required this.passed,
+    this.submittedAt,
+  });
+
+  factory PracticeAttemptDto.fromJson(Map<String, dynamic> j) => PracticeAttemptDto(
+        attemptId: (j['attempt_id'] as String?) ?? '',
+        assessmentId: (j['assessment_id'] as String?) ?? '',
+        name: (j['name'] as String?) ?? 'Practice test',
+        category: (j['category'] as String?) ?? 'General Practice',
+        pct: (j['pct'] as num?)?.toInt() ?? 0,
+        band: j['band'] as String?,
+        passed: j['passed'] == true,
+        submittedAt: j['submitted_at'] as String?,
+      );
+}
+
+/// One weighted readiness pillar.
+class ReadinessPillarDto {
+  final String label;
+  final int score;
+  final int weight;
+  final int count;
+  ReadinessPillarDto({required this.label, required this.score, required this.weight, required this.count});
+  factory ReadinessPillarDto.fromJson(Map<String, dynamic> j) => ReadinessPillarDto(
+        label: (j['label'] as String?) ?? '',
+        score: (j['score'] as num?)?.toInt() ?? 0,
+        weight: (j['weight'] as num?)?.toInt() ?? 0,
+        count: (j['count'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// The student's own readiness snapshot (drive-graded only — practice is excluded).
+class ReadinessDto {
+  final int overall;
+  final String band;
+  final int stagesTotal;
+  final int drivesTotal;
+  final List<ReadinessPillarDto> pillars;
+
+  ReadinessDto({
+    required this.overall,
+    required this.band,
+    required this.stagesTotal,
+    required this.drivesTotal,
+    required this.pillars,
+  });
+
+  factory ReadinessDto.fromJson(Map<String, dynamic> j) => ReadinessDto(
+        overall: (j['overall'] as num?)?.toInt() ?? 0,
+        band: (j['band'] as String?) ?? '',
+        stagesTotal: (j['stages_total'] as num?)?.toInt() ?? 0,
+        drivesTotal: (j['drives_total'] as num?)?.toInt() ?? 0,
+        pillars: ((j['pillars'] as List?) ?? const [])
+            .map((p) => ReadinessPillarDto.fromJson(Map<String, dynamic>.from(p as Map)))
+            .toList(),
+      );
+}
+
+/// A practice-video sub-category (id + name), nested under a category.
+class PrVideoSubCategoryDto {
+  final String id;
+  final String name;
+
+  PrVideoSubCategoryDto({required this.id, required this.name});
+
+  factory PrVideoSubCategoryDto.fromJson(Map<String, dynamic> j) => PrVideoSubCategoryDto(
+        id: (j['id'] as String?) ?? '',
+        name: (j['name'] as String?) ?? '',
+      );
+}
+
+/// A practice-video category (+ subcategories + video count).
+class PrVideoCategoryDto {
+  final String id;
+  final String name;
+  final int videoCount;
+  final List<PrVideoSubCategoryDto> subcategories;
+
+  PrVideoCategoryDto({required this.id, required this.name, required this.videoCount, required this.subcategories});
+
+  factory PrVideoCategoryDto.fromJson(Map<String, dynamic> j) => PrVideoCategoryDto(
+        id: (j['id'] as String?) ?? '',
+        name: (j['name'] as String?) ?? '',
+        videoCount: ((j['_count'] as Map?)?['videos'] as num?)?.toInt() ?? 0,
+        subcategories: ((j['subcategories'] as List?) ?? const [])
+            .map((s) => PrVideoSubCategoryDto.fromJson(Map<String, dynamic>.from(s as Map)))
+            .where((s) => s.id.isNotEmpty && s.name.isNotEmpty)
+            .toList(),
+      );
+}
+
+/// A page of practice videos + its pagination envelope (`GET /pr/videos?page&limit`).
+class PrVideoPage {
+  final List<PrVideoDto> items;
+  final int page;
+  final int limit;
+  final int total;
+  final int totalPages;
+  final bool hasNext;
+  final bool hasPrev;
+
+  PrVideoPage({
+    required this.items,
+    required this.page,
+    required this.limit,
+    required this.total,
+    required this.totalPages,
+    required this.hasNext,
+    required this.hasPrev,
+  });
+
+  factory PrVideoPage.fromJson(Map<String, dynamic> j) {
+    final list = (j['data'] as List?) ?? const [];
+    final p = (j['pagination'] as Map?) ?? const {};
+    return PrVideoPage(
+      items: list.map((e) => PrVideoDto.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+      page: (p['page'] as num?)?.toInt() ?? 1,
+      limit: (p['limit'] as num?)?.toInt() ?? list.length,
+      total: (p['total'] as num?)?.toInt() ?? list.length,
+      totalPages: (p['total_pages'] as num?)?.toInt() ?? 1,
+      hasNext: p['has_next'] == true,
+      hasPrev: p['has_prev'] == true,
+    );
+  }
+}

@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env
+*.log
+
+# Uploaded media (mock-interview recordings)
+uploads/

@@ -1,0 +1,345 @@
+import { prisma } from '../../config/database';
+import { NotFoundError, BusinessRuleError } from '../../shared/errors';
+import { fetchAllStudents, attrsOf, recomputeStudentReadiness } from '../pr-readiness/pr-readiness.service';
+import type { CreateInterviewInput, UpdateInterviewInput, CommentInput, ReviewInput } from './pr-mock-interview.schema';
+
+// ---------------------------------------------------------------------------
+// Staff: authoring
+// ---------------------------------------------------------------------------
+
+/** List all mock interviews for the tenant with assigned/submitted/reviewed counts. */
+export async function listInterviews(tenantId: string) {
+  const rows = await prisma.prMockInterview.findMany({
+    where: { tenant_id: tenantId },
+    orderBy: { created_at: 'desc' },
+    include: {
+      _count: { select: { questions: true, sessions: true } },
+      sessions: { select: { status: true } },
+    },
+  });
+  return rows.map((r) => {
+    const submitted = r.sessions.filter((s) => s.status === 'submitted').length;
+    const reviewed = r.sessions.filter((s) => s.status === 'reviewed').length;
+    return {
+      id: r.id,
+      name: r.name,
+      drive_id: r.drive_id,
+      module_key: r.module_key,
+      time_limit_sec: r.time_limit_sec,
+      status: r.status,
+      question_count: r._count.questions,
+      session_count: r._count.sessions,
+      submitted_count: submitted,
+      reviewed_count: reviewed,
+      created_at: r.created_at,
+    };
+  });
+}
+
+/** Create a mock interview, snapshotting its question prompts (explicit list OR drawn from a bank). */
+export async function createInterview(tenantId: string, userId: string, data: CreateInterviewInput) {
+  let prompts: string[] = [];
+  if (data.questions && data.questions.length > 0) {
+    prompts = data.questions;
+  } else if (data.bank_id && data.num_questions) {
+    const bank = await prisma.prQuestionBank.findFirst({ where: { id: data.bank_id, tenant_id: tenantId }, select: { id: true } });
+    if (!bank) throw new NotFoundError('Question bank', 'PR_BANK_NOT_FOUND');
+    const qs = await prisma.prQuestion.findMany({
+      where: { bank_id: data.bank_id, tenant_id: tenantId },
+      orderBy: { sort_order: 'asc' },
+      take: data.num_questions,
+      select: { text: true },
+    });
+    prompts = qs.map((q) => q.text);
+  }
+  if (prompts.length === 0) throw new BusinessRuleError('No questions available to build this interview', 'PR_MOCK_NO_QUESTIONS');
+
+  const interview = await prisma.prMockInterview.create({
+    data: {
+      tenant_id: tenantId,
+      name: data.name,
+      drive_id: data.drive_id ?? null,
+      sou_event_id: data.sou_event_id ?? null,
+      module_key: data.module_key?.trim() || 'Mock Interview',
+      bank_id: data.bank_id ?? null,
+      time_limit_sec: data.time_limit_sec ?? 120,
+      status: 'Draft',
+      created_by: userId,
+      questions: { create: prompts.map((prompt, i) => ({ tenant_id: tenantId, prompt, sort_order: i })) },
+    },
+    select: { id: true },
+  });
+  return { id: interview.id };
+}
+
+/** Update an interview (rename / publish / close / retime). */
+export async function updateInterview(tenantId: string, id: string, data: UpdateInterviewInput) {
+  const existing = await prisma.prMockInterview.findFirst({ where: { id, tenant_id: tenantId }, select: { id: true } });
+  if (!existing) throw new NotFoundError('Mock interview', 'PR_MOCK_NOT_FOUND');
+  await prisma.prMockInterview.update({
+    where: { id },
+    data: {
+      ...(data.name !== undefined ? { name: data.name } : {}),
+      ...(data.status !== undefined ? { status: data.status } : {}),
+      ...(data.time_limit_sec !== undefined ? { time_limit_sec: data.time_limit_sec } : {}),
+      ...(data.module_key !== undefined ? { module_key: data.module_key } : {}),
+    },
+  });
+  return { id };
+}
+
+// ---------------------------------------------------------------------------
+// Staff: review
+// ---------------------------------------------------------------------------
+
+/** Sessions for one interview, enriched with the student's SOU name/roll. */
+export async function listSessions(tenantId: string, token: string, interviewId: string) {
+  const interview = await prisma.prMockInterview.findFirst({ where: { id: interviewId, tenant_id: tenantId }, select: { id: true, name: true } });
+  if (!interview) throw new NotFoundError('Mock interview', 'PR_MOCK_NOT_FOUND');
+  const sessions = await prisma.prMockSession.findMany({
+    where: { tenant_id: tenantId, interview_id: interviewId },
+    orderBy: [{ submitted_at: 'desc' }, { started_at: 'desc' }],
+    include: { _count: { select: { answers: true } } },
+  });
+  const students = await fetchAllStudents(tenantId).catch(() => new Map());
+  return {
+    interview: { id: interview.id, name: interview.name },
+    data: sessions.map((s) => {
+      const at = attrsOf(students.get(s.student_id));
+      return {
+        id: s.id,
+        student_id: s.student_id,
+        student_name: at.name,
+        student_roll: at.roll,
+        status: s.status,
+        answer_count: s._count.answers,
+        overall_score: s.overall_score,
+        submitted_at: s.submitted_at,
+        reviewed_at: s.reviewed_at,
+        reviewed_by_name: s.reviewed_by_name,
+      };
+    }),
+  };
+}
+
+/** One session with its answers (media + comments) + question prompts + the student's SOU identity. */
+export async function getSession(tenantId: string, token: string, sessionId: string) {
+  const session = await prisma.prMockSession.findFirst({
+    where: { id: sessionId, tenant_id: tenantId },
+    include: {
+      interview: { select: { id: true, name: true, drive_id: true, time_limit_sec: true } },
+      answers: { include: { question: { select: { id: true, prompt: true, sort_order: true } } } },
+      comments: { orderBy: { created_at: 'asc' } },
+    },
+  });
+  if (!session) throw new NotFoundError('Session', 'PR_MOCK_SESSION_NOT_FOUND');
+  const students = await fetchAllStudents(tenantId).catch(() => new Map());
+  const at = attrsOf(students.get(session.student_id));
+  const commentsByAnswer = new Map<string, typeof session.comments>();
+  for (const c of session.comments) {
+    const key = c.answer_id ?? '__session__';
+    if (!commentsByAnswer.has(key)) commentsByAnswer.set(key, []);
+    commentsByAnswer.get(key)!.push(c);
+  }
+  const answers = session.answers
+    .slice()
+    .sort((a, b) => (a.question?.sort_order ?? 0) - (b.question?.sort_order ?? 0))
+    .map((a) => ({
+      id: a.id,
+      question_id: a.question_id,
+      prompt: a.question?.prompt ?? '',
+      media_url: a.media_url,
+      media_kind: a.media_kind,
+      duration_sec: a.duration_sec,
+      comments: (commentsByAnswer.get(a.id) ?? []).map((c) => ({ id: c.id, body: c.body, author_name: c.author_name, created_at: c.created_at })),
+    }));
+  return {
+    id: session.id,
+    interview: session.interview,
+    student: { id: session.student_id, name: at.name, roll: at.roll, institute: at.institute, course: at.course, branch: at.branch },
+    status: session.status,
+    overall_score: session.overall_score,
+    submitted_at: session.submitted_at,
+    reviewed_at: session.reviewed_at,
+    reviewed_by_name: session.reviewed_by_name,
+    answers,
+  };
+}
+
+/** Post a comment on an answer (or the session). Author label = the staff user's email (JWT has no name). */
+export async function addComment(tenantId: string, userId: string, authorName: string, sessionId: string, input: CommentInput) {
+  const session = await prisma.prMockSession.findFirst({ where: { id: sessionId, tenant_id: tenantId }, select: { id: true } });
+  if (!session) throw new NotFoundError('Session', 'PR_MOCK_SESSION_NOT_FOUND');
+  if (input.answer_id) {
+    const ans = await prisma.prMockAnswer.findFirst({ where: { id: input.answer_id, tenant_id: tenantId, session_id: sessionId }, select: { id: true } });
+    if (!ans) throw new NotFoundError('Answer', 'PR_MOCK_ANSWER_NOT_FOUND');
+  }
+  const comment = await prisma.prMockComment.create({
+    data: { tenant_id: tenantId, session_id: sessionId, answer_id: input.answer_id ?? null, body: input.body, author_id: userId, author_name: authorName },
+  });
+  return { id: comment.id, body: comment.body, author_name: comment.author_name, answer_id: comment.answer_id, created_at: comment.created_at };
+}
+
+/** Remove a comment. */
+export async function deleteComment(tenantId: string, sessionId: string, commentId: string) {
+  const comment = await prisma.prMockComment.findFirst({ where: { id: commentId, tenant_id: tenantId, session_id: sessionId }, select: { id: true } });
+  if (!comment) throw new NotFoundError('Comment', 'PR_MOCK_COMMENT_NOT_FOUND');
+  await prisma.prMockComment.delete({ where: { id: commentId } });
+  return { success: true };
+}
+
+/**
+ * Mark a session reviewed with an overall 0–100 rating. When the interview is drive-linked, write a
+ * PrStageResult (stage_key = module_key, which contains "interview" → Communication pillar) and refresh
+ * the student's readiness (best-effort).
+ */
+export async function reviewSession(tenantId: string, userId: string, reviewerName: string, sessionId: string, input: ReviewInput) {
+  const session = await prisma.prMockSession.findFirst({
+    where: { id: sessionId, tenant_id: tenantId },
+    include: { interview: { select: { drive_id: true, module_key: true } } },
+  });
+  if (!session) throw new NotFoundError('Session', 'PR_MOCK_SESSION_NOT_FOUND');
+
+  await prisma.prMockSession.update({
+    where: { id: sessionId },
+    data: { status: 'reviewed', overall_score: input.overall_score, reviewed_at: new Date(), reviewed_by: userId, reviewed_by_name: reviewerName },
+  });
+
+  const driveId = session.interview.drive_id;
+  const stageKey = session.interview.module_key;
+  if (driveId) {
+    await prisma.prStageResult.upsert({
+      where: { drive_id_student_id_stage_key: { drive_id: driveId, student_id: session.student_id, stage_key: stageKey } },
+      create: { tenant_id: tenantId, drive_id: driveId, student_id: session.student_id, stage_key: stageKey, status: 'completed', score: input.overall_score },
+      update: { status: 'completed', score: input.overall_score },
+    });
+    try {
+      await recomputeStudentReadiness(tenantId, session.student_id);
+    } catch {
+      /* best-effort — readiness failure must not break the review */
+    }
+  }
+  return { id: sessionId, overall_score: input.overall_score, readiness_updated: !!driveId };
+}
+
+// ---------------------------------------------------------------------------
+// Student
+// ---------------------------------------------------------------------------
+
+/** Published interviews available to a student, each with the caller's own session status (if any). */
+export async function listMine(tenantId: string, studentId: string) {
+  const interviews = await prisma.prMockInterview.findMany({
+    where: { tenant_id: tenantId, status: 'Published' },
+    orderBy: { created_at: 'desc' },
+    include: {
+      _count: { select: { questions: true } },
+      sessions: { where: { student_id: studentId }, select: { id: true, status: true, overall_score: true }, take: 1 },
+    },
+  });
+  return {
+    data: interviews.map((i) => ({
+      id: i.id,
+      name: i.name,
+      drive_id: i.drive_id,
+      question_count: i._count.questions,
+      time_limit_sec: i.time_limit_sec,
+      session: i.sessions[0] ? { id: i.sessions[0].id, status: i.sessions[0].status, overall_score: i.sessions[0].overall_score } : null,
+    })),
+  };
+}
+
+/** Start (or resume) a session for a published interview; returns the ordered question list. */
+export async function startSession(tenantId: string, studentId: string, interviewId: string) {
+  const interview = await prisma.prMockInterview.findFirst({
+    where: { id: interviewId, tenant_id: tenantId },
+    include: { questions: { orderBy: { sort_order: 'asc' }, select: { id: true, prompt: true, sort_order: true } } },
+  });
+  if (!interview) throw new NotFoundError('Mock interview', 'PR_MOCK_NOT_FOUND');
+  if (interview.status !== 'Published') throw new BusinessRuleError('This interview is not open', 'PR_MOCK_NOT_PUBLISHED');
+
+  const session = await prisma.prMockSession.upsert({
+    where: { interview_id_student_id: { interview_id: interviewId, student_id: studentId } },
+    create: { tenant_id: tenantId, interview_id: interviewId, student_id: studentId, status: 'in_progress' },
+    update: {},
+    select: { id: true, status: true },
+  });
+  return {
+    session_id: session.id,
+    status: session.status,
+    time_limit_sec: interview.time_limit_sec,
+    questions: interview.questions,
+  };
+}
+
+/** Save/replace one answer's recording. media_url is produced by the controller from the uploaded file. */
+export async function saveAnswer(
+  tenantId: string,
+  studentId: string,
+  sessionId: string,
+  input: { question_id: string; media_url: string; media_kind: string; duration_sec?: number },
+) {
+  const session = await prisma.prMockSession.findFirst({ where: { id: sessionId, tenant_id: tenantId, student_id: studentId }, select: { id: true, status: true } });
+  if (!session) throw new NotFoundError('Session', 'PR_MOCK_SESSION_NOT_FOUND');
+  if (session.status === 'reviewed') throw new BusinessRuleError('This session has been reviewed and is locked', 'PR_MOCK_SESSION_LOCKED');
+  const question = await prisma.prMockQuestion.findFirst({ where: { id: input.question_id, tenant_id: tenantId }, select: { id: true } });
+  if (!question) throw new NotFoundError('Question', 'PR_MOCK_QUESTION_NOT_FOUND');
+
+  const answer = await prisma.prMockAnswer.upsert({
+    where: { session_id_question_id: { session_id: sessionId, question_id: input.question_id } },
+    create: { tenant_id: tenantId, session_id: sessionId, question_id: input.question_id, media_url: input.media_url, media_kind: input.media_kind, duration_sec: input.duration_sec ?? null },
+    update: { media_url: input.media_url, media_kind: input.media_kind, duration_sec: input.duration_sec ?? null },
+    select: { id: true, media_url: true },
+  });
+  return { id: answer.id, media_url: answer.media_url };
+}
+
+/** Finalize a session (student is done recording). */
+export async function submitSession(tenantId: string, studentId: string, sessionId: string) {
+  const session = await prisma.prMockSession.findFirst({ where: { id: sessionId, tenant_id: tenantId, student_id: studentId }, select: { id: true, status: true } });
+  if (!session) throw new NotFoundError('Session', 'PR_MOCK_SESSION_NOT_FOUND');
+  if (session.status === 'reviewed') throw new BusinessRuleError('This session has been reviewed', 'PR_MOCK_SESSION_LOCKED');
+  await prisma.prMockSession.update({ where: { id: sessionId }, data: { status: 'submitted', submitted_at: new Date() } });
+  return { id: sessionId, status: 'submitted' };
+}
+
+/** A student's own session — answers always; reviewer comments only once reviewed. */
+export async function getMySession(tenantId: string, studentId: string, sessionId: string) {
+  const session = await prisma.prMockSession.findFirst({
+    where: { id: sessionId, tenant_id: tenantId, student_id: studentId },
+    include: {
+      interview: { select: { id: true, name: true, time_limit_sec: true } },
+      answers: { include: { question: { select: { id: true, prompt: true, sort_order: true } } } },
+      comments: { orderBy: { created_at: 'asc' } },
+    },
+  });
+  if (!session) throw new NotFoundError('Session', 'PR_MOCK_SESSION_NOT_FOUND');
+  const reviewed = session.status === 'reviewed';
+  const commentsByAnswer = new Map<string, typeof session.comments>();
+  if (reviewed) {
+    for (const c of session.comments) {
+      const key = c.answer_id ?? '__session__';
+      if (!commentsByAnswer.has(key)) commentsByAnswer.set(key, []);
+      commentsByAnswer.get(key)!.push(c);
+    }
+  }
+  const answers = session.answers
+    .slice()
+    .sort((a, b) => (a.question?.sort_order ?? 0) - (b.question?.sort_order ?? 0))
+    .map((a) => ({
+      id: a.id,
+      question_id: a.question_id,
+      prompt: a.question?.prompt ?? '',
+      media_url: a.media_url,
+      media_kind: a.media_kind,
+      duration_sec: a.duration_sec,
+      comments: (commentsByAnswer.get(a.id) ?? []).map((c) => ({ id: c.id, body: c.body, author_name: c.author_name, created_at: c.created_at })),
+    }));
+  return {
+    id: session.id,
+    interview: session.interview,
+    status: session.status,
+    overall_score: reviewed ? session.overall_score : null,
+    reviewed_at: session.reviewed_at,
+    answers,
+  };
+}

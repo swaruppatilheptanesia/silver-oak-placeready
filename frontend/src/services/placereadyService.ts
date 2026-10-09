@@ -1,0 +1,1036 @@
+// PlaceReady content/domain endpoints live on the standalone PlaceReady service (/pr/*).
+// `apiClient` targets the PlaceReady service. With independent PlaceReady auth, the campus-drive
+// picker + drive audience selector are now PlaceReady-owned (`/pr/sou/events` proxies SOU events via
+// the backend service-account; `/pr/sou/students` reads the local Student table) — see souSharedService.
+import { prApiClient as apiClient } from "./apiClient";
+import { unwrap, toQuery } from "./http";
+
+// ============================ Types ============================
+
+export interface TestType {
+  id: string;
+  name: string;
+  label: string;
+  description: string | null;
+  is_standard: boolean;
+  is_active: boolean;
+  is_ai: boolean;
+  /** Module evaluation mode this test type maps to in a drive: auto-graded | AI | manual (e.g. GD). */
+  evaluation: "auto" | "ai" | "manual";
+  ai_prompt: string | null;
+  ai_reference_docs: string[];
+  /** AI only — model registry id (see aiService.models) the voice interview + scoring will use. */
+  ai_model: string | null;
+  /** AI only — question bank the interviewer draws questions from. */
+  ai_source_bank_id: string | null;
+  /** AI only — uploaded reference PDFs (text-extracted server-side). */
+  docs: TestTypeDoc[];
+  banks_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TestTypeDoc {
+  id: string;
+  name: string;
+  file_url: string;
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface AiModelOption {
+  id: string;
+  label: string;
+  provider: "openai" | "anthropic";
+  tier: "economy" | "premium";
+  realtime: boolean;
+}
+
+export interface QuestionTypeDef {
+  key: string;
+  name: string;
+  category: string;
+  family: string;
+  evaluation: "auto" | "ai" | "manual";
+}
+
+export interface QuestionOption {
+  text: string;
+  is_correct?: boolean;
+}
+
+export interface Question {
+  id: string;
+  bank_id: string;
+  text: string;
+  question_type_key: string;
+  difficulty: string;
+  options: QuestionOption[];
+  correct: unknown;
+  marks: number;
+  reference_answer: string | null;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface QuestionBankListItem {
+  id: string;
+  name: string;
+  tags: string[];
+  test_type: { id: string; name: string; label: string };
+  questions_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface QuestionBankDetail extends Omit<QuestionBankListItem, "questions_count"> {
+  questions: Question[];
+}
+
+export interface VideoCategory {
+  id: string;
+  name: string;
+  sort_order: number;
+  subcategories: VideoSubCategory[];
+  _count: { videos: number };
+}
+
+export interface VideoSubCategory {
+  id: string;
+  category_id: string;
+  name: string;
+  sort_order: number;
+}
+
+export interface PracticeVideo {
+  id: string;
+  title: string;
+  url: string;
+  source: string;
+  duration: string | null;
+  category_id: string | null;
+  sub_category_id: string | null;
+  note: string | null;
+  is_active: boolean;
+  category: { id: string; name: string } | null;
+  sub_category: { id: string; name: string } | null;
+  created_at: string;
+}
+
+export interface QuestionInput {
+  text: string;
+  question_type_key: string;
+  difficulty: string;
+  options?: QuestionOption[];
+  correct?: unknown;
+  marks?: number;
+  reference_answer?: string | null;
+  sort_order?: number;
+}
+
+// ============================ Test Types ============================
+
+export const testTypeService = {
+  list: (params: { active?: string; search?: string } = {}) =>
+    apiClient.get<{ data: TestType[] }>(`/pr/test-types${toQuery(params)}`).then((r) => unwrap(r, "Failed to load test types").data),
+  create: (body: Partial<TestType>) =>
+    apiClient.post<TestType>("/pr/test-types", body).then((r) => unwrap(r, "Failed to create test type")),
+  update: (id: string, body: Partial<TestType>) =>
+    apiClient.put<TestType>(`/pr/test-types/${id}`, body).then((r) => unwrap(r, "Failed to update test type")),
+  setActive: (id: string, is_active: boolean) =>
+    apiClient.patch<TestType>(`/pr/test-types/${id}/active`, { is_active }).then((r) => unwrap(r, "Failed to update")),
+  remove: (id: string) =>
+    apiClient.delete<{ success: boolean }>(`/pr/test-types/${id}`).then((r) => unwrap(r, "Failed to delete test type")),
+  uploadDoc: (id: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return apiClient
+      .postMultipart<TestTypeDoc>(`/pr/test-types/${id}/docs`, form)
+      .then((r) => unwrap(r, "Failed to upload PDF"));
+  },
+  removeDoc: (id: string, docId: string) =>
+    apiClient.delete<{ success: boolean }>(`/pr/test-types/${id}/docs/${docId}`).then((r) => unwrap(r, "Failed to remove PDF")),
+};
+
+// ============================ AI models (admin dropdown) ============================
+
+export const aiService = {
+  models: () =>
+    apiClient.get<{ data: AiModelOption[] }>("/pr/ai/models").then((r) => unwrap(r, "Failed to load AI models").data),
+};
+
+// ============================ Question Banks ============================
+
+export const questionBankService = {
+  questionTypes: () =>
+    apiClient.get<{ data: QuestionTypeDef[] }>("/pr/question-types").then((r) => unwrap(r, "Failed to load question types").data),
+  listBanks: (params: { test_type_id?: string; search?: string } = {}) =>
+    apiClient.get<{ data: QuestionBankListItem[] }>(`/pr/question-banks${toQuery(params)}`).then((r) => unwrap(r, "Failed to load banks").data),
+  createBank: (body: { name: string; test_type_id: string; tags?: string[] }) =>
+    apiClient.post<QuestionBankListItem>("/pr/question-banks", body).then((r) => unwrap(r, "Failed to create bank")),
+  getBank: (id: string) =>
+    apiClient.get<QuestionBankDetail>(`/pr/question-banks/${id}`).then((r) => unwrap(r, "Failed to load bank")),
+  updateBank: (id: string, body: { name?: string; test_type_id?: string; tags?: string[] }) =>
+    apiClient.put<QuestionBankListItem>(`/pr/question-banks/${id}`, body).then((r) => unwrap(r, "Failed to update bank")),
+  deleteBank: (id: string) =>
+    apiClient.delete<{ success: boolean }>(`/pr/question-banks/${id}`).then((r) => unwrap(r, "Failed to delete bank")),
+  addQuestion: (bankId: string, body: QuestionInput) =>
+    apiClient.post<Question>(`/pr/question-banks/${bankId}/questions`, body).then((r) => unwrap(r, "Failed to add question")),
+  updateQuestion: (questionId: string, body: Partial<QuestionInput>) =>
+    apiClient.put<Question>(`/pr/questions/${questionId}`, body).then((r) => unwrap(r, "Failed to update question")),
+  deleteQuestion: (questionId: string) =>
+    apiClient.delete<{ success: boolean }>(`/pr/questions/${questionId}`).then((r) => unwrap(r, "Failed to delete question")),
+  bulkImport: (bankId: string, questions: QuestionInput[]) =>
+    apiClient.post<{ created: number }>(`/pr/question-banks/${bankId}/bulk-import`, { questions }).then((r) => unwrap(r, "Bulk import failed")),
+};
+
+// ============================ Practice Videos ============================
+
+export const videoService = {
+  listCategories: () =>
+    apiClient.get<{ data: VideoCategory[] }>("/pr/videos/categories").then((r) => unwrap(r, "Failed to load categories").data),
+  createCategory: (body: { name: string; sort_order?: number }) =>
+    apiClient.post<VideoCategory>("/pr/videos/categories", body).then((r) => unwrap(r, "Failed to create category")),
+  updateCategory: (id: string, body: { name?: string; sort_order?: number }) =>
+    apiClient.put<VideoCategory>(`/pr/videos/categories/${id}`, body).then((r) => unwrap(r, "Failed to update category")),
+  deleteCategory: (id: string) =>
+    apiClient.delete<{ success: boolean }>(`/pr/videos/categories/${id}`).then((r) => unwrap(r, "Failed to delete category")),
+  createSubCategory: (body: { category_id: string; name: string; sort_order?: number }) =>
+    apiClient.post<VideoSubCategory>("/pr/videos/subcategories", body).then((r) => unwrap(r, "Failed to create sub-category")),
+  updateSubCategory: (id: string, body: { name?: string; sort_order?: number }) =>
+    apiClient.put<VideoSubCategory>(`/pr/videos/subcategories/${id}`, body).then((r) => unwrap(r, "Failed to update sub-category")),
+  deleteSubCategory: (id: string) =>
+    apiClient.delete<{ success: boolean }>(`/pr/videos/subcategories/${id}`).then((r) => unwrap(r, "Failed to delete sub-category")),
+  listVideos: (params: { category_id?: string; sub_category_id?: string; search?: string; active?: string } = {}) =>
+    apiClient.get<{ data: PracticeVideo[] }>(`/pr/videos${toQuery(params)}`).then((r) => unwrap(r, "Failed to load videos").data),
+  createVideo: (body: Partial<PracticeVideo>) =>
+    apiClient.post<PracticeVideo>("/pr/videos", body).then((r) => unwrap(r, "Failed to add video")),
+  updateVideo: (id: string, body: Partial<PracticeVideo>) =>
+    apiClient.put<PracticeVideo>(`/pr/videos/${id}`, body).then((r) => unwrap(r, "Failed to update video")),
+  deleteVideo: (id: string) =>
+    apiClient.delete<{ success: boolean }>(`/pr/videos/${id}`).then((r) => unwrap(r, "Failed to delete video")),
+};
+
+// ============================ Drives ============================
+// All /pr/drives* endpoints live on the PlaceReady service. Student/event data referenced by a drive
+// (matrix/eligibility/grading rows, JD prefill) is hydrated server-side from SOU by the PlaceReady
+// backend, so these methods return already-joined rows.
+
+/** Paginated envelope returned by every PlaceReady list endpoint (snake_case wire fields). */
+export interface PrPagination {
+  page: number;
+  limit: number;
+  total: number;
+  total_pages: number;
+  has_next: boolean;
+  has_prev: boolean;
+}
+export interface PrPaginated<T> {
+  data: T[];
+  pagination: PrPagination;
+}
+
+/** The 7 JD fields snapshotted on a drive. */
+export interface JdFields {
+  company: string;
+  role: string;
+  skills: string;
+  eligibility: string;
+  ctc: string;
+  location: string;
+  competencies: string;
+}
+
+/** A persisted drive module (stage). */
+export interface DriveModule {
+  id: string;
+  tenant_id: string;
+  drive_id: string;
+  key: string;
+  kind: "auto" | "ai" | "manual";
+  enabled: boolean;
+  is_gate: boolean;
+  gate_threshold: number;
+  num_questions: number | null;
+  time_min: number | null;
+  bank_id: string | null;
+  attempts: number | null;
+  mix_easy: number | null;
+  mix_medium: number | null;
+  mix_hard: number | null;
+  auto_only: boolean;
+  sort_order: number;
+  /** Source test type (AI modules resolve their model/prompt/PDF config through it). */
+  test_type_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Drive list row (+ derived stages/gates/registered). */
+export interface DriveListItem {
+  id: string;
+  name: string;
+  company: string;
+  company_id: string | null;
+  sou_event_id: string | null;
+  type: "Graded" | "Practice";
+  status: string;
+  cgpa_min: number;
+  threshold: number;
+  eligible: string;
+  eligible_count: number;
+  registered: number;
+  close_date: string | null;
+  publish_from: string | null;
+  visibility_ends: string | null;
+  overall_time_on: boolean;
+  overall_time_min: number | null;
+  jd_attached: boolean;
+  stages: string[];
+  gates: Record<string, number>;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Full drive detail (list row + JD + ordered modules + attached video ids). */
+export interface DriveDetail extends DriveListItem {
+  jd: JdFields;
+  modules: DriveModule[];
+  video_ids: string[];
+}
+
+/** One builder module in a create/update payload. */
+export interface BuilderModulePayload {
+  key: string;
+  kind: "auto" | "ai" | "manual";
+  enabled?: boolean;
+  is_gate?: boolean;
+  gate_threshold?: number;
+  num_questions?: number | null;
+  time_min?: number | null;
+  bank_id?: string | null;
+  attempts?: number | null;
+  mix?: { easy: number; medium: number; hard: number } | null;
+  auto_only?: boolean;
+  sort_order?: number;
+  test_type_id?: string | null;
+}
+
+export interface CreateDrivePayload {
+  name: string;
+  sou_event_id?: string | null;
+  company?: string;
+  company_id?: string | null;
+  type?: "Graded" | "Practice";
+  cgpa_min?: number;
+  threshold?: number;
+  eligible?: string;
+  eligible_count?: number;
+  close_date?: string | null;
+  publish_from?: string | null;
+  visibility_ends?: string | null;
+  overall_time_on?: boolean;
+  overall_time_min?: number | null;
+  jd?: JdFields;
+  jd_attached?: boolean;
+  modules?: BuilderModulePayload[];
+  audience?: { student_ids: string[]; excluded_ids: string[]; confirmed: boolean };
+  video_ids?: string[];
+  publish?: boolean;
+}
+export type UpdateDrivePayload = Partial<Omit<CreateDrivePayload, "audience" | "video_ids" | "publish">>;
+
+export interface JdExtractResponse {
+  fields: JdFields;
+  confidence: Record<string, "High" | "Medium" | "Low">;
+  overall: number;
+}
+
+export interface FunnelStage {
+  key: string;
+  name: string;
+  count: number;
+  pct: number;
+}
+export interface FunnelResponse {
+  registered: number;
+  derived: boolean;
+  stages: FunnelStage[];
+}
+
+/** Drive detail overview — drive fields merged with the linked SOU posting (CTC / eligibility). */
+export interface DriveOverview {
+  sou_available: boolean;
+  company: string | null;
+  role: string | null;
+  type: string;
+  status: string;
+  ctc: string | null;
+  stipend: string | null;
+  duration: string | null;
+  bond_details: string | null;
+  min_cgpa: number | null;
+  max_backlogs: number | null;
+  threshold: number;
+  eligible_label: string | null;
+  eligible_branches: string[];
+  target_branches: string[];
+  target_courses: string[];
+  skill_requirements: string | null;
+  location: string | null;
+  registered: number;
+  eligible_count: number;
+}
+
+export interface MatrixCell {
+  stage: string;
+  gate: number | null;
+  state: string;
+  label: string;
+}
+export type MatrixBucket = "inprogress" | "cleared" | "dropped" | "notstarted";
+export interface MatrixRow {
+  student_id: string;
+  name: string;
+  roll: string;
+  branch: string;
+  cohort: string;
+  cells: MatrixCell[];
+  bucket: MatrixBucket;
+  depth: number;
+  cleared: string;
+  statusLabel: string;
+  granted: boolean;
+  grantReason: string | null;
+}
+export interface MatrixResponse extends PrPaginated<MatrixRow> {
+  bucket_counts: Record<string, number>;
+}
+
+export type EligBucket = "eligible" | "borderline" | "notEligible" | "decided";
+export type EligAction = "approved" | "hold" | "reeval" | "rejected";
+/** One module's score for a student in the eligibility breakdown. */
+export interface EligStageScore {
+  stage: string;
+  score: number | null;
+  status: string;
+  gate: number | null;
+}
+export interface EligibilityRow {
+  rank: number;
+  student_id: string;
+  name: string;
+  roll: string;
+  college: string;
+  stream: string;
+  batch: string;
+  readiness: number;
+  stage_scores: EligStageScore[];
+  bucket: EligBucket;
+  decision: EligAction | null;
+}
+export interface EligibilityResponse {
+  type: string;
+  threshold: number;
+  stages: string[];
+  gates: Record<string, number>;
+  rows: EligibilityRow[];
+  bucket_counts: Record<string, number>;
+}
+
+export interface GradingQuestion {
+  id: string;
+  prompt: string;
+  marks: number;
+  answer: unknown;
+  awarded: number | null;
+}
+export interface GradingModule {
+  module_key: string;
+  done: boolean;
+  released: boolean;
+  scores: Record<string, number>;
+  questions_available: boolean;
+  questions: GradingQuestion[];
+}
+export interface GradingRow {
+  student_id: string;
+  candidate_code: string;
+  name: string | null;
+  roll: string | null;
+  status: "pending" | "graded";
+  modules: GradingModule[];
+}
+export interface GradingResponse extends PrPaginated<GradingRow> {
+  progress: { done_count: number; total: number; pending: number };
+  note?: string;
+}
+
+export interface GdRosterRow {
+  student_id: string;
+  name: string;
+  roll: string;
+  branch: string;
+  scores: Record<string, number>;
+  absent: boolean;
+  notes: string | null;
+}
+
+export interface DriveVideoRow {
+  id: string;
+  video_id: string;
+  title: string | null;
+  duration: string | null;
+  url: string | null;
+  clicks: number;
+  watched: number;
+  pct: number;
+}
+export interface DriveVideosResponse {
+  data: DriveVideoRow[];
+  summary: { attached: number; opens: number; watch_throughs: number; avg_reach: number };
+}
+
+export const driveService = {
+  list: (params: { page?: number; limit?: number; search?: string; type?: string; status?: string } = {}) =>
+    apiClient.get<PrPaginated<DriveListItem>>(`/pr/drives${toQuery(params)}`).then((r) => unwrap(r, "Failed to load drives")),
+  get: (id: string) =>
+    apiClient.get<DriveDetail>(`/pr/drives/${id}`).then((r) => unwrap(r, "Failed to load drive")),
+  create: (body: CreateDrivePayload) =>
+    apiClient.post<DriveDetail>("/pr/drives", body).then((r) => unwrap(r, "Failed to create drive")),
+  update: (id: string, body: UpdateDrivePayload) =>
+    apiClient.put<DriveDetail>(`/pr/drives/${id}`, body).then((r) => unwrap(r, "Failed to update drive")),
+  duplicate: (id: string) =>
+    apiClient.post<DriveDetail>(`/pr/drives/${id}/duplicate`, {}).then((r) => unwrap(r, "Failed to duplicate drive")),
+  close: (id: string) =>
+    apiClient.post<DriveDetail>(`/pr/drives/${id}/close`, {}).then((r) => unwrap(r, "Failed to close drive")),
+  extractJd: (body: { text?: string; sou_event_id?: string }) =>
+    apiClient.post<JdExtractResponse>("/pr/drives/jd/extract", body).then((r) => unwrap(r, "Failed to extract JD")),
+  getFunnel: (id: string) =>
+    apiClient.get<FunnelResponse>(`/pr/drives/${id}/funnel`).then((r) => unwrap(r, "Failed to load funnel")),
+  getOverview: (id: string) =>
+    apiClient.get<DriveOverview>(`/pr/drives/${id}/overview`).then((r) => unwrap(r, "Failed to load drive overview")),
+  getStudentsMatrix: (id: string, params: { page?: number; limit?: number; search?: string; bucket?: string } = {}) =>
+    apiClient.get<MatrixResponse>(`/pr/drives/${id}/students${toQuery(params)}`).then((r) => unwrap(r, "Failed to load students")),
+  grantOverride: (id: string, body: { student_ids: string[]; reason: string }) =>
+    apiClient.post<{ granted: number }>(`/pr/drives/${id}/students/grant-override`, body).then((r) => unwrap(r, "Failed to grant override")),
+  revokeOverride: (id: string, studentId: string) =>
+    apiClient.delete<{ success: boolean }>(`/pr/drives/${id}/students/${studentId}/override`).then((r) => unwrap(r, "Failed to revoke override")),
+  getEligibility: (id: string, params: { bucket?: string } = {}) =>
+    apiClient.get<EligibilityResponse>(`/pr/drives/${id}/eligibility${toQuery(params)}`).then((r) => unwrap(r, "Failed to load eligibility")),
+  decideEligibility: (id: string, studentId: string, body: { action: EligAction }) =>
+    apiClient.put<unknown>(`/pr/drives/${id}/eligibility/${studentId}`, body).then((r) => unwrap(r, "Failed to record decision")),
+  getGrading: (
+    id: string,
+    params: { page?: number; limit?: number; search?: string; status?: string; module?: string; blind?: boolean } = {},
+  ) => {
+    // z.coerce.boolean() on the server treats any non-empty string as true, so send `blind` only when true.
+    const { blind, ...rest } = params;
+    return apiClient
+      .get<GradingResponse>(`/pr/drives/${id}/grading${toQuery({ ...rest, blind: blind ? "true" : undefined })}`)
+      .then((r) => unwrap(r, "Failed to load grading"));
+  },
+  submitGrading: (id: string, studentId: string, moduleKey: string, body: { scores: Record<string, number> }) =>
+    apiClient.post<unknown>(`/pr/drives/${id}/grading/${studentId}/${encodeURIComponent(moduleKey)}/submit`, body).then((r) => unwrap(r, "Failed to submit grading")),
+  reopenGrading: (id: string, studentId: string, moduleKey: string) =>
+    apiClient.post<unknown>(`/pr/drives/${id}/grading/${studentId}/${encodeURIComponent(moduleKey)}/reopen`, {}).then((r) => unwrap(r, "Failed to reopen grading")),
+  releaseGrading: (id: string) =>
+    apiClient.post<{ released: number }>(`/pr/drives/${id}/grading/release`, {}).then((r) => unwrap(r, "Failed to release scores")),
+  getGdRoster: (id: string) =>
+    apiClient.get<{ data: GdRosterRow[] }>(`/pr/drives/${id}/gd-roster`).then((r) => unwrap(r, "Failed to load GD roster").data),
+  upsertGdScore: (id: string, studentId: string, body: { scores: Record<string, number>; absent: boolean; notes?: string | null }) =>
+    apiClient.post<unknown>(`/pr/drives/${id}/gd/${studentId}`, body).then((r) => unwrap(r, "Failed to save GD score")),
+  getVideos: (id: string) =>
+    apiClient.get<DriveVideosResponse>(`/pr/drives/${id}/videos`).then((r) => unwrap(r, "Failed to load videos")),
+};
+
+// ============================ AI Voice Interviews ============================
+
+export interface InterviewSessionRow {
+  id: string;
+  drive_id: string;
+  module_key: string;
+  student_id: string;
+  student_name: string | null;
+  enrollment_number: string | null;
+  attempt_no: number;
+  status: "created" | "active" | "completed" | "scored" | "expired" | "failed";
+  model_used: string | null;
+  duration_sec: number | null;
+  score: number | null;
+  started_at: string | null;
+  created_at: string;
+}
+
+export interface InterviewTranscriptTurn {
+  role: "interviewer" | "candidate";
+  text: string;
+  ts?: number;
+}
+
+export interface InterviewScoreBreakdown {
+  communication: number;
+  technical_accuracy: number;
+  confidence: number;
+  relevance: number;
+  overall: number;
+  summary: string;
+  strengths: string[];
+  improvements: string[];
+}
+
+export interface InterviewSessionDetail {
+  id: string;
+  drive_id: string;
+  module_key: string;
+  student_id: string;
+  student_name: string | null;
+  enrollment_number: string | null;
+  attempt_no: number;
+  status: InterviewSessionRow["status"];
+  started_at: string | null;
+  ends_at: string;
+  ended_at: string | null;
+  duration_sec: number | null;
+  model_used: string | null;
+  score: number | null;
+  score_breakdown: InterviewScoreBreakdown | null;
+  scored_at: string | null;
+  transcript: InterviewTranscriptTurn[];
+  config: { model: string | null; time_min: number | null; max_turns: number | null; admin_prompt: string | null };
+}
+
+export const interviewService = {
+  list: (params: { drive_id?: string; module_key?: string; student_id?: string; status?: string; page?: number; limit?: number } = {}) =>
+    apiClient
+      .get<PrPaginated<InterviewSessionRow>>(`/pr/interviews${toQuery(params)}`)
+      .then((r) => unwrap(r, "Failed to load interview sessions")),
+  get: (id: string) =>
+    apiClient.get<InterviewSessionDetail>(`/pr/interviews/${id}`).then((r) => unwrap(r, "Failed to load interview session")),
+  rescore: (id: string) =>
+    apiClient
+      .post<{ success: boolean; score: number }>(`/pr/interviews/${id}/rescore`, {})
+      .then((r) => unwrap(r, "Failed to rescore interview")),
+};
+
+// ============================ Assessments ============================
+
+export interface AssessmentListItem {
+  id: string;
+  name: string;
+  drive_id: string | null;
+  module_key: string | null;
+  duration_min: number;
+  cutoff: number;
+  sections_count: number;
+  attempts_count: number;
+  created_at: string;
+  updated_at: string;
+}
+export interface AssessmentQuestionInput {
+  source_question_id?: string | null;
+  family: string;
+  eval?: "auto" | "ai" | "manual";
+  prompt: string;
+  marks?: number;
+  config?: Record<string, unknown>;
+  sort_order?: number;
+}
+export interface AssessmentSectionInput {
+  name: string;
+  sort_order?: number;
+  questions?: AssessmentQuestionInput[];
+}
+export interface CreateAssessmentPayload {
+  name: string;
+  drive_id?: string | null;
+  module_key?: string | null;
+  duration_min?: number;
+  cutoff?: number;
+  sections: AssessmentSectionInput[];
+}
+export interface AssessmentDefinition {
+  id: string;
+  name: string;
+  duration_min: number;
+  cutoff: number;
+  sections: {
+    name: string;
+    questions: { id: string; family: string; eval: string; prompt: string; marks: number; config: Record<string, unknown> }[];
+  }[];
+  total_marks: number;
+}
+export interface AttemptResult {
+  attempt_id: string;
+  earned: number;
+  possible: number;
+  pct: number;
+  band: string;
+  passed: boolean;
+  cutoff: number;
+  auto_n: number;
+  correct_n: number;
+  ai_n: number;
+  review_n: number;
+  has_pending: boolean;
+  sections: { name: string; earned: number; possible: number; pct: number }[];
+}
+
+export const assessmentService = {
+  list: (params: { drive_id?: string; module_key?: string } = {}) =>
+    apiClient.get<{ data: AssessmentListItem[] }>(`/pr/assessments${toQuery(params)}`).then((r) => unwrap(r, "Failed to load assessments").data),
+  create: (body: CreateAssessmentPayload) =>
+    apiClient.post<{ id: string; name: string }>("/pr/assessments", body).then((r) => unwrap(r, "Failed to create assessment")),
+  getDefinition: (id: string) =>
+    apiClient.get<AssessmentDefinition>(`/pr/assessments/${id}`).then((r) => unwrap(r, "Failed to load assessment")),
+  startAttempt: (id: string) =>
+    apiClient.post<{ attempt_id: string }>(`/pr/assessments/${id}/attempts`, {}).then((r) => unwrap(r, "Failed to start attempt")),
+  submitAttempt: (id: string, attemptId: string, body: { responses: Record<string, unknown> }) =>
+    apiClient.post<AttemptResult>(`/pr/assessments/${id}/attempts/${attemptId}/submit`, body).then((r) => unwrap(r, "Failed to submit attempt")),
+  getAttemptResult: (attemptId: string) =>
+    apiClient.get<AttemptResult>(`/pr/assessments/attempts/${attemptId}`).then((r) => unwrap(r, "Failed to load result")),
+};
+
+// ============================ SOU shared reads ============================
+// Campus-drive picker (SOU events) + drive audience selector (local students). Both are served by the
+// PlaceReady backend under /pr/sou/* and are staff-gated there (students 403).
+
+export interface SouEvent {
+  id: string;
+  title: string;
+  type: string;
+  date: string | null;
+  venue: string | null;
+  company: { id: string; name: string } | null;
+  posting: { id: string; title: string } | null;
+}
+export interface SouStudent {
+  student_id: string;
+  full_name: string;
+  enrollment_number: string;
+  roll_number?: string;
+  branch: string | null;
+  department: string | null;
+  institute_name: string | null;
+  course_name?: string | null;
+  batch_year: string | null;
+  academicProfile: { cgpa: number | null } | null;
+  verificationStatus?: string;
+}
+
+export const souSharedService = {
+  /** Campus-drive events — proxied from SOU by the PlaceReady backend (service-account). Paginated. */
+  listEvents: (params: { page?: number; limit?: number; search?: string; type?: string } = {}) =>
+    apiClient.get<PrPaginated<SouEvent>>(`/pr/sou/events${toQuery(params)}`).then((r) => unwrap(r, "Failed to load campus drives")),
+  /** Global SOU admin students roster. Paginated; supports search. */
+  listAdminStudents: (
+    params: { page?: number; limit?: number; search?: string; batch?: string; min_cgpa?: number; verification_status?: string } = {},
+  ) => apiClient.get<PrPaginated<SouStudent>>(`/pr/sou/students${toQuery(params)}`).then((r) => unwrap(r, "Failed to load students")),
+  /** Students ENROLLED to a specific SOU campus drive (event's assigned students). The drive audience pool. */
+  listEventStudents: (eventId: string) =>
+    apiClient.get<PrPaginated<SouStudent>>(`/pr/sou/events/${eventId}/students`).then((r) => unwrap(r, "Failed to load enrolled students")),
+};
+
+// ============================ Readiness (Phase 2) ============================
+
+export interface PillarScore {
+  score: number;
+  weight: number;
+  count: number;
+}
+export interface ReadinessCollege {
+  institute: string;
+  count: number;
+  avg: number;
+  band_mix: Record<string, number>;
+}
+export interface ReadinessOverview {
+  total_assessed: number;
+  avg_overall: number;
+  band_mix: Record<string, number>;
+  pillar_avg: { label: string; avg: number }[];
+  colleges: ReadinessCollege[];
+  branches: { branch: string; count: number; avg: number }[];
+}
+export interface ReadinessStudentRow {
+  student_id: string;
+  name: string;
+  roll: string;
+  institute: string;
+  course: string;
+  branch: string;
+  batch: string;
+  cgpa: number | null;
+  overall: number;
+  band: string;
+  pillars: Record<string, PillarScore>;
+}
+export interface ReadinessStudentDetail {
+  student: { name: string; roll: string; institute: string; course: string; branch: string; batch: string; cgpa: number | null };
+  overall: number;
+  band: string;
+  stages_total: number;
+  drives_total: number;
+  pillars: { label: string; score: number; weight: number; count: number }[];
+  stages: { stage_key: string; pillar: string; status: string; score: number | null; drive: string }[];
+}
+
+export const readinessService = {
+  /** Tenant readiness overview — band mix, pillar averages, cross-college comparison. */
+  getOverview: () =>
+    apiClient.get<ReadinessOverview>("/pr/readiness/overview").then((r) => unwrap(r, "Failed to load readiness overview")),
+  /** Readiness roster (paginated) with search + band/institute filters. */
+  getStudents: (params: { page?: number; limit?: number; search?: string; band?: string; institute?: string; course?: string; branch?: string } = {}) =>
+    apiClient
+      .get<PrPaginated<ReadinessStudentRow>>(`/pr/readiness/students${toQuery(params)}`)
+      .then((r) => unwrap(r, "Failed to load students")),
+  /** One student's readiness — weighted pillars + per-stage contributions. */
+  getStudent: (studentId: string) =>
+    apiClient.get<ReadinessStudentDetail>(`/pr/readiness/students/${studentId}`).then((r) => unwrap(r, "Failed to load student readiness")),
+};
+
+// ============================ Nudges (Phase 5) ============================
+
+export type NudgeCohort =
+  | "all"
+  | "at_risk"
+  | "placement_ready"
+  | "job_ready"
+  | "gate_pending"
+  | "failed_stage"
+  | "not_started";
+/** Composite audience: every field is an optional filter, combined by intersection (AND). */
+export interface NudgeAudience {
+  cohort: NudgeCohort;
+  institute?: string;
+  course?: string;
+  branch?: string;
+  drive_id?: string; // a SOU campus-drive (event) id
+}
+export interface NudgeAudienceResult {
+  count: number;
+  label: string;
+}
+/** A SOU campus drive (event) selectable as a nudge audience source. */
+export interface NudgeDrive {
+  id: string;
+  title: string;
+  company: string | null;
+}
+export interface SentNudge {
+  id: string;
+  title: string | null;
+  message: string;
+  audience_kind: string;
+  audience_label: string;
+  recipient_count: number;
+  read_count: number;
+  created_at: string;
+}
+
+export const nudgeService = {
+  /** Live reach preview for a candidate audience. */
+  getAudience: (params: NudgeAudience) =>
+    apiClient
+      .get<NudgeAudienceResult>(
+        `/pr/nudges/audience${toQuery({
+          cohort: params.cohort,
+          institute: params.institute,
+          course: params.course,
+          branch: params.branch,
+          drive_id: params.drive_id,
+        } as Record<string, string | undefined>)}`,
+      )
+      .then((r) => unwrap(r, "Failed to compute reach")),
+  /** SOU campus drives usable as an audience source. */
+  listDrives: () =>
+    apiClient.get<{ data: NudgeDrive[] }>("/pr/nudges/drives").then((r) => unwrap(r, "Failed to load drives").data),
+  /** Compose + send an in-app nudge. */
+  send: (body: { title?: string; message: string; audience: NudgeAudience }) =>
+    apiClient.post<{ id: string; recipient_count: number }>("/pr/nudges", body).then((r) => unwrap(r, "Failed to send nudge")),
+  /** Staff "Sent" list (paginated). */
+  listSent: (params: { page?: number; limit?: number } = {}) =>
+    apiClient.get<PrPaginated<SentNudge>>(`/pr/nudges${toQuery(params)}`).then((r) => unwrap(r, "Failed to load sent nudges")),
+};
+
+// ============================ CRM cascade (institute → course → branch) ============================
+
+export interface CrmOption {
+  id: number;
+  name: string;
+}
+
+export const crmService = {
+  getInstitutes: () =>
+    apiClient.get<{ data: CrmOption[] }>("/pr/crm/institutes").then((r) => unwrap(r, "Failed to load institutes").data),
+  getCourses: (instituteId: number | string) =>
+    apiClient.get<{ data: CrmOption[] }>(`/pr/crm/courses?institute_id=${encodeURIComponent(String(instituteId))}`).then((r) => unwrap(r, "Failed to load courses").data),
+  getBranches: (courseId: number | string) =>
+    apiClient.get<{ data: CrmOption[] }>(`/pr/crm/branches?course_id=${encodeURIComponent(String(courseId))}`).then((r) => unwrap(r, "Failed to load branches").data),
+};
+
+// ============================ Mock Interviews (Phase 6) ============================
+
+export interface MockInterview {
+  id: string;
+  name: string;
+  drive_id: string | null;
+  module_key: string;
+  time_limit_sec: number;
+  status: "Draft" | "Published" | "Closed";
+  question_count: number;
+  session_count: number;
+  submitted_count: number;
+  reviewed_count: number;
+  created_at: string;
+}
+export interface MockSessionComment {
+  id: string;
+  body: string;
+  author_name: string | null;
+  answer_id?: string | null;
+  created_at: string;
+}
+export interface MockSessionAnswer {
+  id: string;
+  question_id: string;
+  prompt: string;
+  media_url: string | null;
+  media_kind: string;
+  duration_sec: number | null;
+  comments: MockSessionComment[];
+}
+export interface MockSessionRow {
+  id: string;
+  student_id: string;
+  student_name: string;
+  student_roll: string;
+  status: string;
+  answer_count: number;
+  overall_score: number | null;
+  submitted_at: string | null;
+  reviewed_at: string | null;
+  reviewed_by_name: string | null;
+}
+export interface MockSessionList {
+  interview: { id: string; name: string };
+  data: MockSessionRow[];
+}
+export interface MockSessionDetail {
+  id: string;
+  interview: { id: string; name: string; drive_id: string | null; time_limit_sec: number };
+  student: { id: string; name: string; roll: string; institute: string; course: string; branch: string };
+  status: string;
+  overall_score: number | null;
+  submitted_at: string | null;
+  reviewed_at: string | null;
+  reviewed_by_name: string | null;
+  answers: MockSessionAnswer[];
+}
+
+/** Resolve a `/api/pr/media/...` path against the PlaceReady backend origin for use in <video src>. */
+export function prMediaSrc(u?: string | null): string | undefined {
+  if (!u) return undefined;
+  if (/^https?:\/\//i.test(u)) return u;
+  const base = (import.meta.env.VITE_PR_API_BASE_URL as string) || (import.meta.env.VITE_API_BASE_URL as string) || "";
+  try {
+    return new URL(base, window.location.origin).origin + u;
+  } catch {
+    return u;
+  }
+}
+
+// ============================ Admin Governance (Phase 7) ============================
+
+export interface FeatureFlags {
+  voice_practice_enabled: boolean;
+  ai_assessments_enabled: boolean;
+  auto_jd_extract_enabled: boolean;
+  notifications_send_enabled: boolean;
+}
+export interface SystemConfigData {
+  feature_flags: FeatureFlags;
+  retention: Record<string, string>;
+  hosting: string;
+}
+export interface AdminUserRow {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  is_active?: boolean;
+  designation?: string | null;
+  institutes?: string[];
+}
+export interface AuditRow {
+  id: string;
+  actor_email: string | null;
+  actor_role: string | null;
+  action: string;
+  target: string | null;
+  target_type: string | null;
+  reason: string | null;
+  tier: string;
+  meta: unknown;
+  created_at: string;
+}
+export interface DeletionRow {
+  id: string;
+  student_id: string;
+  student_label: string | null;
+  reason: string;
+  status: "requested" | "approved" | "rejected" | "executed";
+  requested_at: string;
+  reviewed_by_name: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+  executed_at: string | null;
+}
+export interface AdminDashboardData {
+  kpis: { platform_users: number; pending_deletions: number; audit_events: number; fixed_roles: number };
+  users_by_role: Record<string, number>;
+  health: { database: string; service: string };
+  recent_activity: AuditRow[];
+}
+
+export const configService = {
+  get: () => apiClient.get<SystemConfigData>("/pr/config").then((r) => unwrap(r, "Failed to load configuration")),
+  update: (feature_flags: Partial<FeatureFlags>) =>
+    apiClient.put<SystemConfigData>("/pr/config", { feature_flags }).then((r) => unwrap(r, "Failed to update configuration")),
+};
+
+export const adminService = {
+  getDashboard: () => apiClient.get<AdminDashboardData>("/pr/admin/dashboard").then((r) => unwrap(r, "Failed to load dashboard")),
+  getUsers: (params: { page?: number; limit?: number; role?: string; search?: string } = {}) =>
+    apiClient.get<{ data: AdminUserRow[]; pagination: PrPagination | null }>(`/pr/admin/users${toQuery(params)}`).then((r) => unwrap(r, "Failed to load users")),
+  getAudit: (params: { page?: number; limit?: number; search?: string; tier?: string } = {}) =>
+    apiClient.get<PrPaginated<AuditRow>>(`/pr/admin/audit${toQuery(params)}`).then((r) => unwrap(r, "Failed to load audit log")),
+  listDeletions: (params: { status?: string } = {}) =>
+    apiClient.get<{ data: DeletionRow[] }>(`/pr/admin/deletion-requests${toQuery(params)}`).then((r) => unwrap(r, "Failed to load deletion requests").data),
+  approveDeletion: (id: string, note?: string) =>
+    apiClient.post<{ id: string; status: string }>(`/pr/admin/deletion-requests/${id}/approve`, { note }).then((r) => unwrap(r, "Failed to approve request")),
+  rejectDeletion: (id: string, note?: string) =>
+    apiClient.post<{ id: string; status: string }>(`/pr/admin/deletion-requests/${id}/reject`, { note }).then((r) => unwrap(r, "Failed to reject request")),
+  executeDeletion: (id: string) =>
+    apiClient.post<{ id: string; status: string }>(`/pr/admin/deletion-requests/${id}/execute`, {}).then((r) => unwrap(r, "Failed to execute deletion")),
+};
+
+export const mockService = {
+  listInterviews: () =>
+    apiClient.get<{ data: MockInterview[] }>("/pr/mock-interviews").then((r) => unwrap(r, "Failed to load interviews").data),
+  createInterview: (body: { name: string; drive_id?: string; bank_id?: string; num_questions?: number; questions?: string[]; time_limit_sec?: number; module_key?: string }) =>
+    apiClient.post<{ id: string }>("/pr/mock-interviews", body).then((r) => unwrap(r, "Failed to create interview")),
+  updateInterview: (id: string, body: { name?: string; status?: "Draft" | "Published" | "Closed"; time_limit_sec?: number; module_key?: string }) =>
+    apiClient.put<{ id: string }>(`/pr/mock-interviews/${id}`, body).then((r) => unwrap(r, "Failed to update interview")),
+  listSessions: (interviewId: string) =>
+    apiClient.get<MockSessionList>(`/pr/mock-interviews/${interviewId}/sessions`).then((r) => unwrap(r, "Failed to load sessions")),
+  getSession: (sid: string) =>
+    apiClient.get<MockSessionDetail>(`/pr/mock-interviews/sessions/${sid}`).then((r) => unwrap(r, "Failed to load session")),
+  addComment: (sid: string, body: { answer_id?: string; body: string }) =>
+    apiClient.post<MockSessionComment>(`/pr/mock-interviews/sessions/${sid}/comments`, body).then((r) => unwrap(r, "Failed to post comment")),
+  deleteComment: (sid: string, cid: string) =>
+    apiClient.delete<{ success: boolean }>(`/pr/mock-interviews/sessions/${sid}/comments/${cid}`).then((r) => unwrap(r, "Failed to remove comment")),
+  reviewSession: (sid: string, body: { overall_score: number }) =>
+    apiClient.post<{ id: string; overall_score: number; readiness_updated: boolean }>(`/pr/mock-interviews/sessions/${sid}/review`, body).then((r) => unwrap(r, "Failed to submit review")),
+};

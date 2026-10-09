@@ -1,0 +1,37 @@
+import { z } from 'zod';
+
+export const createTestTypeSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  label: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(2000).optional().nullable(),
+  evaluation: z.enum(['auto', 'ai', 'manual']).optional().default('auto'),
+  is_ai: z.boolean().optional().default(false),
+  ai_prompt: z.string().trim().max(8000).optional().nullable(),
+  ai_reference_docs: z.array(z.string().trim().min(1)).optional().default([]),
+  ai_model: z.string().trim().max(60).optional().nullable(),
+  ai_source_bank_id: z.string().uuid().optional().nullable(),
+});
+
+export const updateTestTypeSchema = createTestTypeSchema.partial();
+
+export const toggleActiveSchema = z.object({
+  is_active: z.boolean(),
+});
+
+export const queryTestTypesSchema = z.object({
+  active: z.enum(['true', 'false']).optional(),
+  search: z.string().trim().max(200).optional(),
+});
+
+export const testTypeIdParamSchema = z.object({
+  id: z.string().uuid(),
+});
+
+export const testTypeDocParamSchema = z.object({
+  id: z.string().uuid(),
+  docId: z.string().uuid(),
+});
+
+export type CreateTestTypeInput = z.infer<typeof createTestTypeSchema>;
+export type UpdateTestTypeInput = z.infer<typeof updateTestTypeSchema>;
+export type QueryTestTypesInput = z.infer<typeof queryTestTypesSchema>;

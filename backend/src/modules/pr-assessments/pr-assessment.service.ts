@@ -1,0 +1,596 @@
+import { Prisma } from '@prisma/client';
+import { prisma } from '../../config/database';
+import { NotFoundError, BusinessRuleError } from '../../shared/errors';
+import { recomputeStudentReadiness } from '../pr-readiness/pr-readiness.service';
+import type {
+  CreateAssessmentInput,
+  QueryAssessmentsInput,
+  SubmitAttemptInput,
+  AnswerCapture,
+} from './pr-assessment.schema';
+
+// ---------------------------------------------------------------------------
+// Scoring engine (pure helpers) — mirrors the frontend `gradeAsmItem`.
+// All functions here are side-effect free and operate on plain values so the
+// scoring rules stay unit-testable and independent of Prisma/HTTP.
+// ---------------------------------------------------------------------------
+
+/** How a single question resolves at scoring time. `frac` is the 0..1 credit for auto items. */
+type GradeKind = 'auto' | 'ai' | 'review';
+interface AsmGrade {
+  kind: GradeKind;
+  frac: number;
+}
+
+/** Families that can be scored deterministically when an answer key is present. */
+const AUTO_FAMILIES = new Set(['single', 'multi', 'short', 'code', 'sql', 'hotspot', 'passage']);
+
+/** Clamp a number into the inclusive [lo, hi] range. */
+function clamp(n: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, n));
+}
+
+/** Case/space-insensitive text normalization for short-answer key matching. */
+function normalizeText(value: unknown): string {
+  return String(value ?? '')
+    .trim()
+    .toLowerCase();
+}
+
+/** Coerce a config/response scalar to a number (NaN when absent/non-numeric). */
+function toNum(value: unknown): number {
+  return typeof value === 'number' ? value : Number(value);
+}
+
+/**
+ * True when an auto-capable family actually carries the key it needs to be scored.
+ * Without a key the question is ungradeable and falls through to manual review
+ * (except code/sql, which use a length heuristic and never need a stored key).
+ */
+function hasAnswerKey(family: string, cfg: Record<string, unknown>): boolean {
+  switch (family) {
+    case 'single':
+      return typeof cfg.correct === 'number';
+    case 'multi':
+      return Array.isArray(cfg.correctMulti);
+    case 'hotspot':
+      return typeof cfg.hotspotCorrect === 'number';
+    case 'passage':
+      return typeof cfg.subCorrect === 'number';
+    case 'short':
+      return typeof cfg.answerKey === 'string' && cfg.answerKey.trim() !== '';
+    case 'code':
+    case 'sql':
+      return true; // placeholder heuristic, no stored key
+    default:
+      return false;
+  }
+}
+
+/**
+ * Deterministic 0..1 credit for an auto family. Assumes the family is auto-capable
+ * and (except code/sql) that a key exists — callers gate with hasAnswerKey first.
+ */
+function scoreAutoFrac(family: string, cfg: Record<string, unknown>, resp: AnswerCapture): number {
+  switch (family) {
+    case 'single':
+      // 1 iff the picked option index equals the correct index.
+      return toNum(resp.v) === cfg.correct ? 1 : 0;
+    case 'multi': {
+      // Marks-partial: (#correct picked − #wrong picked) / #wanted, clamped to 0..1.
+      const want = (cfg.correctMulti as number[]) ?? [];
+      const picked = resp.multi ?? [];
+      const wantSet = new Set(want);
+      const nCorrect = picked.filter((p) => wantSet.has(p)).length;
+      const nWrong = picked.filter((p) => !wantSet.has(p)).length;
+      const denom = want.length || 1;
+      return clamp((nCorrect - nWrong) / denom, 0, 1);
+    }
+    case 'hotspot':
+      // 1 iff the clicked region index equals the correct region index.
+      return toNum(resp.spot) === cfg.hotspotCorrect ? 1 : 0;
+    case 'passage':
+      // 1 iff the sub-question pick equals the correct index.
+      return toNum(resp.v) === cfg.subCorrect ? 1 : 0;
+    case 'short':
+      // 1 iff normalized free text equals the normalized answer key.
+      return normalizeText(resp.v) === normalizeText(cfg.answerKey) ? 1 : 0;
+    case 'code':
+    case 'sql':
+      // Placeholder heuristic (no real runner/DB here): any non-trivial (>8 char)
+      // submission earns full credit. Swap for a test/exec runner when available.
+      return typeof resp.v === 'string' && resp.v.trim().length > 8 ? 1 : 0;
+    default:
+      return 0;
+  }
+}
+
+/**
+ * Classify + score a single question. `ai` and `manual` eval modes always defer
+ * (frac 0, pending); otherwise auto-capable families with a key are scored,
+ * everything else falls to review.
+ */
+function gradeQuestion(
+  family: string,
+  evalMode: string,
+  cfg: Record<string, unknown>,
+  resp: AnswerCapture,
+): AsmGrade {
+  if (evalMode === 'ai') return { kind: 'ai', frac: 0 };
+  if (evalMode === 'manual') return { kind: 'review', frac: 0 };
+  if (AUTO_FAMILIES.has(family) && hasAnswerKey(family, cfg)) {
+    return { kind: 'auto', frac: scoreAutoFrac(family, cfg, resp) };
+  }
+  return { kind: 'review', frac: 0 };
+}
+
+/** 5-tier readiness band from the marks-weighted auto percentage. */
+function bandFor(pct: number): string {
+  if (pct >= 91) return 'Highly Recommended';
+  if (pct >= 76) return 'Placement Ready';
+  if (pct >= 61) return 'Job Ready';
+  if (pct >= 41) return 'Developing';
+  return 'Beginner';
+}
+
+/** Answer-key fields that must never be sent to a student in a question's config. */
+const ANSWER_KEY_FIELDS = ['correct', 'correctMulti', 'answerKey', 'hotspotCorrect', 'subCorrect'];
+
+/** Shallow-clone a question config with all correctness fields removed (student-safe view). */
+function stripAnswerKeys(config: Prisma.JsonValue): Record<string, unknown> {
+  const cfg = { ...((config ?? {}) as unknown as Record<string, unknown>) };
+  for (const field of ANSWER_KEY_FIELDS) delete cfg[field];
+  return cfg;
+}
+
+// ---------------------------------------------------------------------------
+// Assessments (definition CRUD-lite)
+// ---------------------------------------------------------------------------
+
+/** Load a tenant-scoped assessment or throw a 404. */
+async function requireAssessment(id: string, tenantId: string) {
+  const assessment = await prisma.prAssessment.findFirst({ where: { id, tenant_id: tenantId } });
+  if (!assessment) throw new NotFoundError('Assessment', 'PR_ASSESSMENT_NOT_FOUND');
+  return assessment;
+}
+
+/** List assessments for a tenant, optionally filtered by drive/module, with lightweight counts. */
+export async function listAssessments(tenantId: string, query: QueryAssessmentsInput) {
+  const where: Prisma.PrAssessmentWhereInput = { tenant_id: tenantId };
+  if (query.drive_id) where.drive_id = query.drive_id;
+  if (query.module_key) where.module_key = query.module_key;
+
+  const rows = await prisma.prAssessment.findMany({
+    where,
+    include: { _count: { select: { sections: true, attempts: true } } },
+    orderBy: { updated_at: 'desc' },
+  });
+  return {
+    data: rows.map((a) => ({
+      id: a.id,
+      name: a.name,
+      drive_id: a.drive_id,
+      module_key: a.module_key,
+      duration_min: a.duration_min,
+      cutoff: a.cutoff,
+      sections_count: a._count.sections,
+      attempts_count: a._count.attempts,
+      created_at: a.created_at,
+      updated_at: a.updated_at,
+    })),
+  };
+}
+
+/**
+ * Student practice catalog: standalone assessments (not tied to any drive).
+ * A `drive_id: null` assessment is self-serve practice — fully scored on submit but, by design,
+ * it never writes a `PrStageResult` so it stays out of the TPO/faculty readiness model.
+ * `module_key` doubles as the practice category label (set via the web builder's Category field).
+ */
+export async function listPracticeAssessments(tenantId: string) {
+  const rows = await prisma.prAssessment.findMany({
+    where: { tenant_id: tenantId, drive_id: null },
+    include: { _count: { select: { sections: true } }, sections: { select: { _count: { select: { questions: true } } } } },
+    orderBy: { updated_at: 'desc' },
+  });
+  return {
+    data: rows.map((a) => ({
+      id: a.id,
+      name: a.name,
+      category: a.module_key ?? 'General Practice',
+      duration_min: a.duration_min,
+      cutoff: a.cutoff,
+      sections_count: a._count.sections,
+      question_count: a.sections.reduce((n, s) => n + s._count.questions, 0),
+    })),
+  };
+}
+
+/** A student's own completed practice attempts (standalone — drive-linked attempts are excluded). */
+export async function listMyPracticeAttempts(tenantId: string, studentId: string) {
+  const attempts = await prisma.prAttempt.findMany({
+    where: { tenant_id: tenantId, student_id: studentId, drive_id: null, status: { in: ['submitted', 'graded'] } },
+    orderBy: { submitted_at: 'desc' },
+    select: { id: true, assessment_id: true, pct: true, band: true, passed: true, submitted_at: true },
+  });
+  const assessmentIds = [...new Set(attempts.map((a) => a.assessment_id))];
+  const assessments = assessmentIds.length
+    ? await prisma.prAssessment.findMany({ where: { id: { in: assessmentIds } }, select: { id: true, name: true, module_key: true } })
+    : [];
+  const meta = new Map(assessments.map((a) => [a.id, a]));
+  return {
+    data: attempts.map((a) => {
+      const m = meta.get(a.assessment_id);
+      return {
+        attempt_id: a.id,
+        assessment_id: a.assessment_id,
+        name: m?.name ?? 'Practice test',
+        category: m?.module_key ?? 'General Practice',
+        pct: a.pct ?? 0,
+        band: a.band ?? null,
+        passed: a.passed ?? false,
+        submitted_at: a.submitted_at,
+      };
+    }),
+  };
+}
+
+/**
+ * Create an assessment with its sections + questions in one interactive transaction.
+ * Questions carry a scalar `assessment_id` (no Prisma relation on that column), so the
+ * assessment must exist before its section ids are known — hence the sequential writes.
+ */
+export async function createAssessment(tenantId: string, userId: string, data: CreateAssessmentInput) {
+  return prisma.$transaction(async (tx) => {
+    const assessment = await tx.prAssessment.create({
+      data: {
+        tenant_id: tenantId,
+        name: data.name,
+        drive_id: data.drive_id ?? null,
+        module_key: data.module_key ?? null,
+        duration_min: data.duration_min,
+        cutoff: data.cutoff,
+        created_by: userId,
+      },
+    });
+
+    for (const section of data.sections) {
+      const createdSection = await tx.prAssessmentSection.create({
+        data: {
+          tenant_id: tenantId,
+          assessment_id: assessment.id,
+          name: section.name,
+          sort_order: section.sort_order,
+        },
+      });
+      if (section.questions.length) {
+        await tx.prAssessmentQuestion.createMany({
+          data: section.questions.map((q) => ({
+            tenant_id: tenantId,
+            assessment_id: assessment.id,
+            section_id: createdSection.id,
+            source_question_id: q.source_question_id ?? null,
+            family: q.family,
+            eval: q.eval,
+            prompt: q.prompt,
+            marks: q.marks,
+            config: (q.config ?? {}) as Prisma.InputJsonValue,
+            sort_order: q.sort_order,
+          })),
+        });
+      }
+    }
+
+    return { id: assessment.id, name: assessment.name };
+  });
+}
+
+/**
+ * Return the student-facing assessment definition.
+ * Correctness fields are stripped from every question's config — answer keys are
+ * needed only server-side at scoring time and must never reach the client.
+ */
+export async function getDefinition(id: string, tenantId: string) {
+  const assessment = await prisma.prAssessment.findFirst({
+    where: { id, tenant_id: tenantId },
+    include: {
+      sections: {
+        orderBy: [{ sort_order: 'asc' }],
+        include: { questions: { orderBy: [{ sort_order: 'asc' }] } },
+      },
+    },
+  });
+  if (!assessment) throw new NotFoundError('Assessment', 'PR_ASSESSMENT_NOT_FOUND');
+
+  let totalMarks = 0;
+  const sections = assessment.sections.map((section) => ({
+    name: section.name,
+    questions: section.questions.map((q) => {
+      totalMarks += q.marks;
+      return {
+        id: q.id,
+        family: q.family,
+        eval: q.eval,
+        prompt: q.prompt,
+        marks: q.marks,
+        config: stripAnswerKeys(q.config), // answer keys removed
+      };
+    }),
+  }));
+
+  return {
+    id: assessment.id,
+    name: assessment.name,
+    duration_min: assessment.duration_min,
+    cutoff: assessment.cutoff,
+    sections,
+    total_marks: totalMarks,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Attempts
+// ---------------------------------------------------------------------------
+
+/**
+ * Start a new attempt for a student.
+ * NOTE: SOU has no PlaceReady student-mapping table wired here, so the caller passes
+ * `req.user.id` as the `student_id` reference — treat it as an opaque owner id.
+ */
+export async function startAttempt(assessmentId: string, tenantId: string, studentId: string) {
+  const assessment = await requireAssessment(assessmentId, tenantId);
+  const attempt = await prisma.prAttempt.create({
+    data: {
+      tenant_id: tenantId,
+      assessment_id: assessment.id,
+      student_id: studentId,
+      drive_id: assessment.drive_id ?? null,
+      status: 'in_progress',
+    },
+  });
+  return { attempt_id: attempt.id };
+}
+
+/** The scored result payload returned by both submit and get-result. */
+interface AttemptResult {
+  attempt_id: string;
+  earned: number;
+  possible: number;
+  pct: number;
+  band: string;
+  passed: boolean;
+  cutoff: number;
+  auto_n: number;
+  correct_n: number;
+  ai_n: number;
+  review_n: number;
+  has_pending: boolean;
+  sections: { name: string; earned: number; possible: number; pct: number }[];
+}
+
+/**
+ * Persist every answer and score the attempt.
+ * Scoring is marks-weighted over AUTO questions only; `ai`/`manual` questions are
+ * counted as pending and left ungraded. Answer writes + the attempt update run in a
+ * single transaction so a submission never lands half-persisted.
+ */
+export async function submitAttempt(
+  assessmentId: string,
+  attemptId: string,
+  tenantId: string,
+  studentId: string,
+  input: SubmitAttemptInput,
+): Promise<AttemptResult> {
+  // Scope to owner + tenant + assessment; a mismatch reads as "not found" (no leak).
+  const attempt = await prisma.prAttempt.findFirst({
+    where: { id: attemptId, tenant_id: tenantId, assessment_id: assessmentId, student_id: studentId },
+  });
+  if (!attempt) throw new NotFoundError('Attempt', 'PR_ATTEMPT_NOT_FOUND');
+  if (attempt.status !== 'in_progress') {
+    throw new BusinessRuleError('This attempt has already been submitted.', 'PR_ATTEMPT_ALREADY_SUBMITTED');
+  }
+
+  const assessment = await prisma.prAssessment.findFirst({
+    where: { id: assessmentId, tenant_id: tenantId },
+    include: {
+      sections: {
+        orderBy: [{ sort_order: 'asc' }],
+        include: { questions: { orderBy: [{ sort_order: 'asc' }] } },
+      },
+    },
+  });
+  if (!assessment) throw new NotFoundError('Assessment', 'PR_ASSESSMENT_NOT_FOUND');
+
+  const responses = input.responses ?? {};
+
+  let earned = 0;
+  let possible = 0;
+  let aiPending = 0;
+  let reviewPending = 0;
+  const sectionBreakdown: Record<string, { earned: number; possible: number }> = {};
+  const sectionsPayload: AttemptResult['sections'] = [];
+  const answerRows: Prisma.PrAnswerCreateManyInput[] = [];
+
+  for (const section of assessment.sections) {
+    let secEarned = 0;
+    let secPossible = 0;
+
+    for (const q of section.questions) {
+      const resp = (responses[q.id] ?? {}) as AnswerCapture;
+      const cfg = (q.config ?? {}) as unknown as Record<string, unknown>;
+      const grade = gradeQuestion(q.family, q.eval, cfg, resp);
+
+      let autoFrac: number | null = null;
+      let awarded: number | null = null;
+      let graded = false;
+
+      if (grade.kind === 'auto') {
+        autoFrac = grade.frac;
+        awarded = Math.round(grade.frac * q.marks);
+        graded = true;
+        earned += awarded;
+        possible += q.marks;
+        secEarned += awarded;
+        secPossible += q.marks;
+      } else if (grade.kind === 'ai') {
+        aiPending += 1;
+      } else {
+        reviewPending += 1;
+      }
+
+      answerRows.push({
+        tenant_id: tenantId,
+        attempt_id: attemptId,
+        question_id: q.id,
+        response: resp as unknown as Prisma.InputJsonValue,
+        auto_frac: autoFrac,
+        awarded,
+        graded,
+      });
+    }
+
+    // Auto-only section totals (a section with no auto questions has possible 0).
+    sectionBreakdown[section.name] = { earned: secEarned, possible: secPossible };
+    sectionsPayload.push({
+      name: section.name,
+      earned: secEarned,
+      possible: secPossible,
+      pct: secPossible ? Math.round((secEarned / secPossible) * 100) : 0,
+    });
+  }
+
+  const pct = possible ? Math.round((earned / possible) * 100) : 0;
+  const band = bandFor(pct);
+  const passed = pct >= assessment.cutoff;
+  const hasPending = aiPending + reviewPending > 0;
+  const status = hasPending ? 'submitted' : 'graded';
+
+  // deleteMany guards a rare re-submit (attempt/question is uniquely constrained).
+  const ops: Prisma.PrismaPromise<unknown>[] = [
+    prisma.prAnswer.deleteMany({ where: { attempt_id: attemptId } }),
+    prisma.prAnswer.createMany({ data: answerRows }),
+    prisma.prAttempt.update({
+      where: { id: attemptId },
+      data: {
+        status,
+        submitted_at: new Date(),
+        earned,
+        possible,
+        pct,
+        band,
+        passed,
+        ai_pending: aiPending,
+        review_pending: reviewPending,
+        section_breakdown: sectionBreakdown as unknown as Prisma.InputJsonValue,
+      },
+    }),
+  ];
+
+  // When this assessment is a drive module, record the student's stage result so the drive funnel
+  // advances. Keyed on (drive_id, student_id=SOU Student.id, stage_key=module_key). A passed attempt
+  // clears the stage; a fully-graded fail marks it failed; anything still pending review = completed.
+  if (attempt.drive_id && assessment.module_key) {
+    const stageStatus = passed ? 'passed' : hasPending ? 'completed' : 'failed';
+    ops.push(
+      prisma.prStageResult.upsert({
+        where: {
+          drive_id_student_id_stage_key: {
+            drive_id: attempt.drive_id,
+            student_id: studentId,
+            stage_key: assessment.module_key,
+          },
+        },
+        create: {
+          tenant_id: tenantId,
+          drive_id: attempt.drive_id,
+          student_id: studentId,
+          stage_key: assessment.module_key,
+          status: stageStatus,
+          score: pct,
+          attempt_id: attemptId,
+        },
+        update: { status: stageStatus, score: pct, attempt_id: attemptId },
+      }),
+    );
+  }
+
+  await prisma.$transaction(ops);
+
+  // When a drive stage result was written, refresh the student's global readiness (best-effort — a
+  // readiness failure must never break submission).
+  if (attempt.drive_id && assessment.module_key) {
+    try {
+      await recomputeStudentReadiness(tenantId, studentId);
+    } catch {
+      /* best-effort */
+    }
+  }
+
+  const autoN = answerRows.filter((a) => a.auto_frac !== null).length;
+  const correctN = answerRows.filter((a) => a.auto_frac === 1).length;
+
+  return {
+    attempt_id: attemptId,
+    earned,
+    possible,
+    pct,
+    band,
+    passed,
+    cutoff: assessment.cutoff,
+    auto_n: autoN,
+    correct_n: correctN,
+    ai_n: aiPending,
+    review_n: reviewPending,
+    has_pending: hasPending,
+    sections: sectionsPayload,
+  };
+}
+
+/**
+ * Return a stored attempt's result in the same shape as submit.
+ * `auto_n`/`correct_n` are recomputed from persisted answer `auto_frac`s (not stored
+ * on the attempt), and sections are rebuilt from the stored `section_breakdown`.
+ */
+export async function getAttemptResult(attemptId: string, tenantId: string): Promise<AttemptResult> {
+  const attempt = await prisma.prAttempt.findFirst({
+    where: { id: attemptId, tenant_id: tenantId },
+    include: {
+      assessment: { select: { cutoff: true } },
+      answers: { select: { auto_frac: true } },
+    },
+  });
+  if (!attempt) throw new NotFoundError('Attempt', 'PR_ATTEMPT_NOT_FOUND');
+  if (attempt.status === 'in_progress') {
+    throw new BusinessRuleError('This attempt has not been submitted yet.', 'PR_ATTEMPT_NOT_SUBMITTED');
+  }
+
+  const breakdown = (attempt.section_breakdown ?? {}) as unknown as Record<
+    string,
+    { earned: number; possible: number }
+  >;
+  const sections = Object.entries(breakdown).map(([name, v]) => ({
+    name,
+    earned: v.earned,
+    possible: v.possible,
+    pct: v.possible ? Math.round((v.earned / v.possible) * 100) : 0,
+  }));
+
+  const autoN = attempt.answers.filter((a) => a.auto_frac !== null).length;
+  const correctN = attempt.answers.filter((a) => a.auto_frac === 1).length;
+
+  return {
+    attempt_id: attempt.id,
+    earned: attempt.earned ?? 0,
+    possible: attempt.possible ?? 0,
+    pct: attempt.pct ?? 0,
+    band: attempt.band ?? bandFor(0),
+    passed: attempt.passed ?? false,
+    cutoff: attempt.assessment.cutoff,
+    auto_n: autoN,
+    correct_n: correctN,
+    ai_n: attempt.ai_pending,
+    review_n: attempt.review_pending,
+    has_pending: attempt.ai_pending + attempt.review_pending > 0,
+    sections,
+  };
+}

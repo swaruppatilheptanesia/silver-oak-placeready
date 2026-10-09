@@ -1,0 +1,24 @@
+# Secrets — never commit real env files (only the *.env.example templates)
+.env
+.env.*
+!.env.example
+
+# Dependencies & build output
+node_modules/
+dist/
+dist-ssr/
+build/
+*.log
+
+# Local backups (backup_yyyyMMdd_HHmm folders + backup/) — may contain .env copies
+backup/
+backup_*/
+backup-*/
+
+# Runtime uploads (mock-interview media, AI reference PDFs)
+uploads/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

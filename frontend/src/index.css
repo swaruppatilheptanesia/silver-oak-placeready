@@ -1,0 +1,138 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* PlaceReady design tokens — ported verbatim from the Claude Design prototype (PlaceReady.dc.html). */
+@layer base {
+  :root {
+    --background: 140 20% 97%;
+    --foreground: 150 30% 10%;
+    --card: 0 0% 100%;
+    --card-foreground: 150 30% 10%;
+    --popover: 140 15% 95%;
+    --popover-foreground: 150 30% 10%;
+    --primary: 145 63% 32%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 0 65% 35%;
+    --secondary-foreground: 0 0% 100%;
+    --muted: 140 10% 75%;
+    --muted-foreground: 150 20% 35%;
+    --accent: 145 40% 92%;
+    --accent-foreground: 145 63% 25%;
+    --destructive: 0 72% 50%;
+    --destructive-foreground: 0 85% 97%;
+    --border: 140 15% 85%;
+    --input: 140 15% 85%;
+    --ring: 145 63% 32%;
+    --radius: 0.5rem;
+    --sidebar-background: 0 0% 100%;
+    --sidebar-foreground: 150 30% 10%;
+    --sidebar-primary: 145 63% 32%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 145 40% 92%;
+    --sidebar-accent-foreground: 145 63% 25%;
+    --sidebar-border: 140 15% 88%;
+    --sidebar-ring: 145 63% 32%;
+    --chart-1: 145 63% 40%;
+    --chart-2: 0 65% 45%;
+    --chart-3: 145 40% 55%;
+    --chart-4: 0 50% 55%;
+    --chart-5: 140 20% 65%;
+    --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+    --font-serif: "Lora", ui-serif, Georgia, serif;
+    --font-mono: "Space Mono", ui-monospace, monospace;
+    --shadow-sm: 0 1px 3px 0px hsl(0 0% 0% / 0.1), 0 1px 2px -1px hsl(0 0% 0% / 0.1);
+    --shadow-md: 0 1px 3px 0px hsl(0 0% 0% / 0.1), 0 2px 4px -1px hsl(0 0% 0% / 0.1);
+    --shadow-lg: 0 1px 3px 0px hsl(0 0% 0% / 0.1), 0 4px 6px -1px hsl(0 0% 0% / 0.1);
+    --shadow-xl: 0 1px 3px 0px hsl(0 0% 0% / 0.1), 0 8px 10px -1px hsl(0 0% 0% / 0.1);
+  }
+
+  .dark {
+    --background: 150 20% 8%;
+    --foreground: 140 15% 95%;
+    --card: 150 15% 12%;
+    --card-foreground: 140 15% 95%;
+    --popover: 150 15% 15%;
+    --popover-foreground: 140 15% 95%;
+    --primary: 145 55% 45%;
+    --primary-foreground: 150 20% 8%;
+    --secondary: 0 55% 50%;
+    --secondary-foreground: 0 0% 100%;
+    --muted: 150 10% 30%;
+    --muted-foreground: 140 10% 70%;
+    --accent: 150 15% 18%;
+    --accent-foreground: 145 55% 55%;
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 0 85% 97%;
+    --border: 150 10% 22%;
+    --input: 150 10% 22%;
+    --ring: 145 55% 45%;
+    --sidebar-background: 150 15% 10%;
+    --sidebar-foreground: 140 15% 95%;
+    --sidebar-primary: 145 55% 45%;
+    --sidebar-primary-foreground: 150 20% 8%;
+    --sidebar-accent: 150 15% 18%;
+    --sidebar-accent-foreground: 145 55% 55%;
+    --sidebar-border: 150 10% 20%;
+    --sidebar-ring: 145 55% 45%;
+    --chart-1: 145 55% 50%;
+    --chart-2: 0 55% 55%;
+    --chart-3: 145 40% 45%;
+    --chart-4: 0 45% 45%;
+    --chart-5: 140 20% 55%;
+  }
+
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    margin: 0;
+  }
+  /* Serif (Lora) titles are a core PlaceReady norm (page + section titles only,
+     not small uppercase labels which stay in the sans font). */
+  h1, h2 {
+    font-family: var(--font-serif);
+  }
+}
+
+/* Animation + interaction utilities — ported verbatim from the prototype's <style> block. */
+@layer utilities {
+  @keyframes page-fade-in {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes stagger-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes badge-pulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.18); }
+  }
+  @keyframes shimmer {
+    0% { background-position: -200% 0; }
+    100% { background-position: 200% 0; }
+  }
+  @keyframes progress-fill {
+    from { transform: scaleX(0); }
+    to { transform: scaleX(1); }
+  }
+  /* fill-mode `backwards` (not `both`): applies the opening keyframe before start to avoid a flash,
+     but does NOT retain the final `transform: translateY(0)` at rest. A persisted non-none transform
+     would make this wrapper a containing block for position:fixed descendants, mis-anchoring every
+     modal/overlay (e.g. the Drives "New drive" dialog) to the scrolling content instead of the viewport. */
+  .animate-page-fade-in { animation: page-fade-in 0.35s ease-out backwards; }
+  .animate-stagger-in { opacity: 0; animation: stagger-in 0.4s ease-out forwards; }
+  .animate-badge-pulse { animation: badge-pulse 1.8s ease-in-out infinite; }
+  .animate-progress-fill { transform-origin: left; animation: progress-fill 0.8s cubic-bezier(0.22, 1, 0.36, 1) both; }
+  .animate-shimmer {
+    background: linear-gradient(90deg, hsl(var(--muted)) 25%, hsl(var(--muted) / 0.5) 50%, hsl(var(--muted)) 75%);
+    background-size: 200% 100%;
+    animation: shimmer 1.5s ease-in-out infinite;
+  }
+  .hover-lift { transition: transform 0.2s ease, box-shadow 0.2s ease; }
+  .hover-lift:hover { transform: translateY(-3px); box-shadow: var(--shadow-lg); }
+  .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
+  .scrollbar-hide::-webkit-scrollbar { display: none; }
+}

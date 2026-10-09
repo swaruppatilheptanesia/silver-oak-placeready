@@ -1,0 +1,504 @@
+import { randomUUID } from 'crypto';
+import { Prisma, type PrInterviewSession } from '@prisma/client';
+import { AccessToken, AgentDispatchClient, RoomServiceClient } from 'livekit-server-sdk';
+import { prisma } from '../../config/database';
+import { env } from '../../config/env';
+import { logger } from '../../config/logger';
+import { BusinessRuleError, NotFoundError } from '../../shared/errors';
+import { paginate } from '../../shared/utils/pagination';
+import { getAiModel, DEFAULT_REALTIME_MODEL } from '../../shared/ai-models';
+import { getFeatureFlags } from '../pr-config/pr-config.service';
+import { buildStudentStages } from '../pr-drives/pr-drive.service';
+import {
+  buildInterviewSystemPrompt,
+  buildReferenceExcerpt,
+  clampMaxTurns,
+  type SnapshotBankQuestion,
+} from './pr-interview.prompt';
+import { scoreInterviewSession } from './pr-interview.scoring';
+import type { AgentCompleteInput, QueryInterviewsInput, StartInterviewInput, TranscriptTurn } from './pr-interview.schema';
+
+// Statuses that CONSUME an attempt. `created` (student never joined the room) and `failed`
+// (infra error) are forgiven; everything the student actually entered counts.
+const ATTEMPT_CONSUMING = ['active', 'completed', 'scored', 'expired'];
+const LIVE_STATUSES = ['created', 'active'];
+const UNLIMITED_ATTEMPTS = 99;
+const DEFAULT_TIME_MIN = 15;
+const CREATED_SWEEP_MS = 10 * 60_000; // created sessions older than this → failed (no attempt consumed)
+const EXPIRY_GRACE_MS = 2 * 60_000; // active sessions get this past ends_at before the sweeper expires them
+export const AGENT_NAME = 'pr-interviewer'; // must match the worker's registered agent name
+
+interface ConfigSnapshot {
+  model: string;
+  provider: 'openai' | 'anthropic';
+  admin_prompt: string | null;
+  system_prompt: string;
+  time_min: number;
+  max_turns: number;
+  candidate_name: string;
+  drive_name: string;
+  company: string;
+  is_gate: boolean;
+  gate_threshold: number;
+  bank_questions: SnapshotBankQuestion[];
+  reference_excerpt: string;
+}
+
+function assertLiveKitConfigured(): void {
+  if (!env.livekitUrl || !env.livekitApiKey || !env.livekitApiSecret) {
+    throw new BusinessRuleError(
+      'AI interviews are not configured on this server (LiveKit credentials missing).',
+      'PR_INTERVIEW_NOT_CONFIGURED',
+    );
+  }
+}
+
+/** LiveKit server APIs are HTTP; the configured URL is the wss:// client URL. */
+function livekitHttpUrl(): string {
+  return env.livekitUrl.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:');
+}
+
+function attemptsAllowed(moduleAttempts: number | null): number | null {
+  const a = moduleAttempts ?? 1;
+  return a === UNLIMITED_ATTEMPTS ? null : a; // null = unlimited
+}
+
+async function mintStudentToken(roomName: string, studentId: string, name: string, ttlSec: number): Promise<string> {
+  const at = new AccessToken(env.livekitApiKey, env.livekitApiSecret, {
+    identity: `student-${studentId}`,
+    name,
+    ttl: Math.max(60, ttlSec),
+  });
+  at.addGrant({ roomJoin: true, room: roomName, canPublish: true, canSubscribe: true });
+  return at.toJwt();
+}
+
+/**
+ * Build the frozen agent contract for one session: resolve the module's test type (by id, falling
+ * back to label==key for legacy modules), its model/prompt/bank/PDF config, and bake the guardrailed
+ * system prompt. Later test-type edits never affect this session.
+ */
+async function buildConfigSnapshot(
+  tenantId: string,
+  drive: { name: string; company: string },
+  module: { key: string; test_type_id: string | null; time_min: number | null; is_gate: boolean; gate_threshold: number },
+  studentId: string,
+): Promise<ConfigSnapshot> {
+  const testType = module.test_type_id
+    ? await prisma.prTestType.findFirst({ where: { id: module.test_type_id, tenant_id: tenantId } })
+    : await prisma.prTestType.findFirst({ where: { tenant_id: tenantId, label: module.key } });
+
+  const model = (() => {
+    const m = getAiModel(testType?.ai_model);
+    return m?.realtime ? m : getAiModel(DEFAULT_REALTIME_MODEL)!;
+  })();
+
+  const [bankQuestions, docs, student] = await Promise.all([
+    testType?.ai_source_bank_id
+      ? prisma.prQuestion.findMany({
+          where: { bank_id: testType.ai_source_bank_id },
+          select: { text: true, reference_answer: true },
+          orderBy: { sort_order: 'asc' },
+          take: 40,
+        })
+      : Promise.resolve([] as { text: string; reference_answer: string | null }[]),
+    testType
+      ? prisma.prAiDoc.findMany({
+          where: { test_type_id: testType.id },
+          select: { extracted_text: true },
+          orderBy: { created_at: 'asc' },
+        })
+      : Promise.resolve([] as { extracted_text: string }[]),
+    prisma.student.findFirst({ where: { id: studentId }, select: { full_name: true } }),
+  ]);
+
+  const timeMin = module.time_min ?? DEFAULT_TIME_MIN;
+  const maxTurns = clampMaxTurns(timeMin);
+  const candidateName = (student?.full_name ?? '').split(/\s+/)[0] || 'Candidate';
+  const referenceExcerpt = buildReferenceExcerpt(docs.map((d) => d.extracted_text));
+  const bank: SnapshotBankQuestion[] = bankQuestions.map((q) => ({ text: q.text, reference_answer: q.reference_answer }));
+
+  return {
+    model: model.id,
+    provider: model.provider,
+    admin_prompt: testType?.ai_prompt ?? null,
+    system_prompt: buildInterviewSystemPrompt({
+      moduleKey: module.key,
+      driveName: drive.name,
+      company: drive.company,
+      candidateName,
+      adminPrompt: testType?.ai_prompt ?? null,
+      timeMin,
+      maxTurns,
+      bankQuestions: bank,
+      referenceExcerpt,
+    }),
+    time_min: timeMin,
+    max_turns: maxTurns,
+    candidate_name: candidateName,
+    drive_name: drive.name,
+    company: drive.company,
+    is_gate: module.is_gate,
+    gate_threshold: module.gate_threshold,
+    bank_questions: bank,
+    reference_excerpt: referenceExcerpt,
+  };
+}
+
+function mapSessionForStudent(s: PrInterviewSession) {
+  return {
+    id: s.id,
+    drive_id: s.drive_id,
+    module_key: s.module_key,
+    attempt_no: s.attempt_no,
+    status: s.status,
+    started_at: s.started_at,
+    ends_at: s.ends_at,
+    ended_at: s.ended_at,
+    duration_sec: s.duration_sec,
+    score: s.score,
+    score_breakdown: s.score_breakdown,
+    scored_at: s.scored_at,
+  };
+}
+
+/**
+ * Per-AI-module interview state for one drive (attempts used/allowed, live session, last score) —
+ * the mobile pre-flight read. Runs the lazy sweep first so stale sessions never block a start.
+ */
+export async function getMyInterviewState(tenantId: string, studentId: string, driveId: string) {
+  await sweepInterviewSessions().catch(() => {});
+  const [modules, sessions] = await Promise.all([
+    prisma.prDriveModule.findMany({ where: { tenant_id: tenantId, drive_id: driveId, kind: 'ai', enabled: true } }),
+    prisma.prInterviewSession.findMany({
+      where: { tenant_id: tenantId, drive_id: driveId, student_id: studentId },
+      orderBy: { created_at: 'desc' },
+    }),
+  ]);
+  const data = modules
+    .sort((a, b) => a.sort_order - b.sort_order)
+    .map((m) => {
+      const mine = sessions.filter((s) => s.module_key === m.key);
+      const live = mine.find((s) => LIVE_STATUSES.includes(s.status) && s.ends_at.getTime() > Date.now());
+      const lastScored = mine.find((s) => s.status === 'scored');
+      return {
+        module_key: m.key,
+        time_min: m.time_min ?? DEFAULT_TIME_MIN,
+        attempts_allowed: attemptsAllowed(m.attempts),
+        attempts_used: mine.filter((s) => ATTEMPT_CONSUMING.includes(s.status)).length,
+        active_session_id: live?.id ?? null,
+        last_session: lastScored ? mapSessionForStudent(lastScored) : null,
+      };
+    });
+  return { data };
+}
+
+/**
+ * Start (or resume) an AI voice-interview session. ALL strictness lives here, server-side:
+ * feature flag, drive published + registration, module gate/lock state, attempt budget, and the
+ * wall-clock budget (ends_at + a token TTL that cannot outlive it).
+ */
+export async function startInterviewSession(tenantId: string, studentId: string, input: StartInterviewInput) {
+  assertLiveKitConfigured();
+
+  const flags = await getFeatureFlags(tenantId);
+  if (!flags.ai_assessments_enabled) {
+    throw new BusinessRuleError('AI interviews are currently disabled by an administrator.', 'PR_AI_DISABLED');
+  }
+
+  const [drive, registration] = await Promise.all([
+    prisma.prDrive.findFirst({
+      where: { id: input.drive_id, tenant_id: tenantId },
+      include: { modules: { orderBy: { sort_order: 'asc' } } },
+    }),
+    prisma.prDriveRegistration.findFirst({
+      where: { tenant_id: tenantId, drive_id: input.drive_id, student_id: studentId, excluded: false },
+      select: { id: true },
+    }),
+  ]);
+  if (!drive || !registration) throw new NotFoundError('Drive', 'PR_DRIVE_NOT_FOUND');
+  if (drive.status !== 'Published') {
+    throw new BusinessRuleError('This drive is not open for tests.', 'PR_DRIVE_NOT_OPEN');
+  }
+
+  const module = drive.modules.find((m) => m.key === input.module_key && m.kind === 'ai' && m.enabled);
+  if (!module) throw new NotFoundError('AI interview module', 'PR_INTERVIEW_MODULE_NOT_FOUND');
+
+  // Gate/lock check — same computation the student stage list uses (an uncleared gate stage locks
+  // everything after it).
+  const results = await prisma.prStageResult.findMany({
+    where: { tenant_id: tenantId, student_id: studentId, drive_id: drive.id },
+  });
+  const built = buildStudentStages(
+    drive.modules,
+    new Map(results.map((r) => [r.stage_key, { status: r.status, score: r.score }])),
+  );
+  const stage = built.stages.find((s) => s.key === module.key);
+  if (stage?.locked) {
+    throw new BusinessRuleError('This stage is locked until you clear the gate stage before it.', 'PR_INTERVIEW_STAGE_LOCKED');
+  }
+
+  // Lazy sweep so a stale session never blocks (resume) or wrongly consumes (created) an attempt.
+  await sweepInterviewSessions().catch(() => {});
+
+  const sessions = await prisma.prInterviewSession.findMany({
+    where: { tenant_id: tenantId, drive_id: drive.id, module_key: module.key, student_id: studentId },
+    orderBy: { created_at: 'desc' },
+  });
+
+  // Resume a live session instead of ever running two at once.
+  const live = sessions.find((s) => LIVE_STATUSES.includes(s.status) && s.ends_at.getTime() > Date.now());
+  if (live) {
+    const remainingSec = Math.ceil((live.ends_at.getTime() - Date.now()) / 1000);
+    const snapshot = live.config_snapshot as unknown as ConfigSnapshot;
+    const token = await mintStudentToken(live.room_name, studentId, snapshot.candidate_name, remainingSec + 120);
+    return {
+      session_id: live.id,
+      resumed: true,
+      token,
+      ws_url: env.livekitUrl,
+      room_name: live.room_name,
+      ends_at: live.ends_at,
+      time_min: snapshot.time_min,
+    };
+  }
+
+  const allowed = attemptsAllowed(module.attempts);
+  const used = sessions.filter((s) => ATTEMPT_CONSUMING.includes(s.status)).length;
+  if (allowed !== null && used >= allowed) {
+    throw new BusinessRuleError(
+      `You have used all ${allowed} attempt${allowed === 1 ? '' : 's'} for this interview.`,
+      'PR_INTERVIEW_ATTEMPTS_EXHAUSTED',
+    );
+  }
+
+  const snapshot = await buildConfigSnapshot(tenantId, drive, module, studentId);
+  const sessionId = randomUUID();
+  const roomName = `pr-int-${sessionId}`;
+  const endsAt = new Date(Date.now() + snapshot.time_min * 60_000);
+
+  const session = await prisma.prInterviewSession.create({
+    data: {
+      id: sessionId,
+      tenant_id: tenantId,
+      drive_id: drive.id,
+      module_key: module.key,
+      student_id: studentId,
+      test_type_id: module.test_type_id,
+      attempt_no: used + 1,
+      status: 'created',
+      room_name: roomName,
+      config_snapshot: snapshot as unknown as Prisma.InputJsonValue,
+      ends_at: endsAt,
+    },
+  });
+
+  // Create the room and explicitly dispatch the named agent into it; the dispatch metadata is how
+  // the worker learns which session it is serving.
+  try {
+    const rooms = new RoomServiceClient(livekitHttpUrl(), env.livekitApiKey, env.livekitApiSecret);
+    await rooms.createRoom({ name: roomName, emptyTimeout: 600, metadata: JSON.stringify({ session_id: session.id }) });
+    const dispatch = new AgentDispatchClient(livekitHttpUrl(), env.livekitApiKey, env.livekitApiSecret);
+    await dispatch.createDispatch(roomName, AGENT_NAME, { metadata: JSON.stringify({ session_id: session.id }) });
+  } catch (err) {
+    logger.error({ err, sessionId: session.id }, 'LiveKit room/dispatch creation failed');
+    await prisma.prInterviewSession.update({ where: { id: session.id }, data: { status: 'failed' } });
+    throw new BusinessRuleError('Could not start the interview room. Please try again.', 'PR_INTERVIEW_ROOM_FAILED');
+  }
+
+  const token = await mintStudentToken(roomName, studentId, snapshot.candidate_name, snapshot.time_min * 60 + 120);
+  return {
+    session_id: session.id,
+    resumed: false,
+    token,
+    ws_url: env.livekitUrl,
+    room_name: roomName,
+    ends_at: endsAt,
+    time_min: snapshot.time_min,
+  };
+}
+
+/** A student's own session (poll for score after the interview ends). */
+export async function getSessionForStudent(tenantId: string, studentId: string, id: string) {
+  const s = await prisma.prInterviewSession.findFirst({ where: { id, tenant_id: tenantId, student_id: studentId } });
+  if (!s) throw new NotFoundError('Interview session', 'PR_INTERVIEW_NOT_FOUND');
+  return mapSessionForStudent(s);
+}
+
+// ---------------------------------------------------------------------------
+// Agent-worker endpoints (shared-secret auth; no tenant scoping — the worker is trusted and
+// addresses sessions by uuid).
+// ---------------------------------------------------------------------------
+
+async function requireSession(id: string) {
+  const s = await prisma.prInterviewSession.findUnique({ where: { id } });
+  if (!s) throw new NotFoundError('Interview session', 'PR_INTERVIEW_NOT_FOUND');
+  return s;
+}
+
+/** Full agent contract for a session. Does NOT activate — activation happens when the student joins. */
+export async function agentGetContext(id: string) {
+  const s = await requireSession(id);
+  return {
+    id: s.id,
+    status: s.status,
+    config_snapshot: s.config_snapshot,
+    ends_at: s.ends_at,
+    room_name: s.room_name,
+  };
+}
+
+/** The student participant connected — the attempt is consumed from this moment (D7). */
+export async function agentActivateSession(id: string) {
+  const s = await requireSession(id);
+  if (s.status === 'created') {
+    await prisma.prInterviewSession.update({ where: { id }, data: { status: 'active', started_at: new Date() } });
+  }
+  return { success: true };
+}
+
+/** Incremental transcript append, so the sweeper can score a partial if the worker dies. */
+export async function agentAppendTranscript(id: string, turns: TranscriptTurn[]) {
+  const s = await requireSession(id);
+  const existing = (s.transcript ?? []) as unknown as TranscriptTurn[];
+  await prisma.prInterviewSession.update({
+    where: { id },
+    data: { transcript: [...existing, ...turns] as unknown as Prisma.InputJsonValue },
+  });
+  return { success: true };
+}
+
+/**
+ * The interview ended (finished / disconnect / hard timeout). Stores the final transcript, marks the
+ * session completed and kicks off scoring asynchronously (the mobile app polls for the result).
+ */
+export async function agentCompleteSession(id: string, input: AgentCompleteInput) {
+  const s = await requireSession(id);
+  if (s.status === 'scored') return { success: true, already_scored: true };
+  await prisma.prInterviewSession.update({
+    where: { id },
+    data: {
+      status: 'completed',
+      ended_at: new Date(),
+      duration_sec: input.duration_sec ?? (s.started_at ? Math.round((Date.now() - s.started_at.getTime()) / 1000) : null),
+      ...(input.transcript ? { transcript: input.transcript as unknown as Prisma.InputJsonValue } : {}),
+    },
+  });
+  scoreInterviewSession(id).catch((err) => logger.error({ err, sessionId: id }, 'pr-interview scoring failed (staff can rescore)'));
+  return { success: true };
+}
+
+// ---------------------------------------------------------------------------
+// Staff reads + rescore
+// ---------------------------------------------------------------------------
+
+export async function listSessions(tenantId: string, query: QueryInterviewsInput) {
+  const page = query.page ?? 1;
+  const limit = query.limit ?? 20;
+  const where: Prisma.PrInterviewSessionWhereInput = {
+    tenant_id: tenantId,
+    ...(query.drive_id ? { drive_id: query.drive_id } : {}),
+    ...(query.module_key ? { module_key: query.module_key } : {}),
+    ...(query.student_id ? { student_id: query.student_id } : {}),
+    ...(query.status ? { status: query.status } : {}),
+  };
+  const [rows, total] = await Promise.all([
+    prisma.prInterviewSession.findMany({ where, orderBy: { created_at: 'desc' }, skip: (page - 1) * limit, take: limit }),
+    prisma.prInterviewSession.count({ where }),
+  ]);
+  const students = await prisma.student.findMany({
+    where: { id: { in: [...new Set(rows.map((r) => r.student_id))] } },
+    select: { id: true, full_name: true, enrollment_number: true },
+  });
+  const byId = new Map(students.map((s) => [s.id, s]));
+  return {
+    data: rows.map((r) => ({
+      id: r.id,
+      drive_id: r.drive_id,
+      module_key: r.module_key,
+      student_id: r.student_id,
+      student_name: byId.get(r.student_id)?.full_name ?? null,
+      enrollment_number: byId.get(r.student_id)?.enrollment_number ?? null,
+      attempt_no: r.attempt_no,
+      status: r.status,
+      model_used: r.model_used,
+      duration_sec: r.duration_sec,
+      score: r.score,
+      started_at: r.started_at,
+      created_at: r.created_at,
+    })),
+    pagination: paginate(page, limit, total),
+  };
+}
+
+export async function getSessionDetail(tenantId: string, id: string) {
+  const s = await prisma.prInterviewSession.findFirst({ where: { id, tenant_id: tenantId } });
+  if (!s) throw new NotFoundError('Interview session', 'PR_INTERVIEW_NOT_FOUND');
+  const student = await prisma.student.findFirst({
+    where: { id: s.student_id },
+    select: { full_name: true, enrollment_number: true, branch: true },
+  });
+  const snapshot = s.config_snapshot as unknown as ConfigSnapshot;
+  return {
+    ...mapSessionForStudent(s),
+    student_id: s.student_id,
+    student_name: student?.full_name ?? null,
+    enrollment_number: student?.enrollment_number ?? null,
+    model_used: s.model_used,
+    transcript: s.transcript,
+    config: {
+      model: snapshot?.model ?? null,
+      time_min: snapshot?.time_min ?? null,
+      max_turns: snapshot?.max_turns ?? null,
+      admin_prompt: snapshot?.admin_prompt ?? null,
+    },
+  };
+}
+
+/** Re-run scoring on the stored transcript (model/provider from the frozen snapshot). */
+export async function rescoreSession(tenantId: string, id: string) {
+  const s = await prisma.prInterviewSession.findFirst({ where: { id, tenant_id: tenantId } });
+  if (!s) throw new NotFoundError('Interview session', 'PR_INTERVIEW_NOT_FOUND');
+  if (!['completed', 'scored', 'expired'].includes(s.status)) {
+    throw new BusinessRuleError('Only a finished interview can be rescored.', 'PR_INTERVIEW_NOT_FINISHED');
+  }
+  const { score } = await scoreInterviewSession(id);
+  return { success: true, score };
+}
+
+// ---------------------------------------------------------------------------
+// Sweeper — the strict-time backstop. Runs every 60s (server bootstrap) and lazily before
+// start/state reads. Single-instance assumption (matches the rest of this backend).
+// ---------------------------------------------------------------------------
+
+export async function sweepInterviewSessions(): Promise<void> {
+  const now = Date.now();
+  // Student never joined → failed (does not consume an attempt).
+  await prisma.prInterviewSession.updateMany({
+    where: { status: 'created', created_at: { lt: new Date(now - CREATED_SWEEP_MS) } },
+    data: { status: 'failed' },
+  });
+  // Ran past the wall clock (worker died / student lingered) → expired, score what exists.
+  const overrun = await prisma.prInterviewSession.findMany({
+    where: { status: 'active', ends_at: { lt: new Date(now - EXPIRY_GRACE_MS) } },
+    select: { id: true, started_at: true, ends_at: true },
+  });
+  for (const s of overrun) {
+    await prisma.prInterviewSession.update({
+      where: { id: s.id },
+      data: {
+        status: 'expired',
+        ended_at: new Date(),
+        duration_sec: s.started_at ? Math.round((s.ends_at.getTime() - s.started_at.getTime()) / 1000) : null,
+      },
+    });
+    scoreInterviewSession(s.id).catch((err) => logger.warn({ err, sessionId: s.id }, 'expired-session scoring failed'));
+  }
+}
+
+export function startInterviewSweeper(): void {
+  const timer = setInterval(() => {
+    sweepInterviewSessions().catch((err) => logger.warn({ err }, 'interview sweeper pass failed'));
+  }, 60_000);
+  timer.unref();
+}

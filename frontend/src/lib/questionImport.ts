@@ -1,0 +1,386 @@
+import ExcelJS from "exceljs";
+import type { QuestionInput, QuestionOption, QuestionTypeDef } from "@/services/placereadyService";
+
+const HEADERS = ["Question", "Question Type", "Difficulty", "Marks", "Options", "Correct", "Reference / Extra", "Language"];
+const DIFFICULTIES = ["easy", "medium", "hard", "open"];
+
+/** One filled example row per family so the user sees exactly how each type is authored. */
+const EXAMPLE_ROWS: (string | number)[][] = [
+  ["What is the time complexity of binary search?", "single_choice", "medium", 1, "O(n)|O(log n)|O(n log n)|O(1)", "B", "", ""],
+  ["Which of these are prime numbers?", "multiple_choice", "easy", 1, "2|3|4|9", "A|B", "", ""],
+  ["A prime number is divisible only by 1 and itself.", "true_false", "easy", 1, "", "True", "", ""],
+  ["The keyword to declare a constant in JavaScript is ____.", "fill_blank", "easy", 1, "", "const", "", ""],
+  ["If a train travels 60 km in 45 minutes, its speed in km/h is:", "numerical", "medium", 2, "", "80", "", ""],
+  ["Explain the CAP theorem with an example.", "long_answer", "hard", 5, "", "", "Mentions Consistency, Availability, Partition tolerance; only two can be guaranteed.", ""],
+  ["Match each language to its paradigm.", "match", "medium", 2, "Haskell=Functional|Java=Object-Oriented|Prolog=Logic", "", "", ""],
+  ["Arrange the SDLC phases in order.", "ordering", "medium", 2, "Requirements|Design|Implementation|Testing|Deployment", "", "", ""],
+  ["Write a function that reverses a string.", "coding", "medium", 5, "", "", "def reverse(s):\n    # your code here", "Python"],
+  ["What is the author's main argument?", "passage", "medium", 2, "Climate policy|Economic growth|Social reform|New technology", "A", "The passage argues that climate policy must be weighed against short-term economic growth...", ""],
+  ["I enjoy working as part of a team.", "likert", "open", 1, "", "5", "Strongly disagree|Strongly agree", ""],
+  ["Introduce yourself in 60 seconds.", "audio_response", "open", 5, "", "", "1 min", ""],
+];
+
+/** Guide sheet rows: a per-type table + a couple of general notes. */
+const GUIDE_INTRO: string[][] = [
+  ["PlaceReady — Question Import Guide"],
+  ["Fill the 'Questions' sheet, one question per row. Delete the example rows before importing (or keep them)."],
+  [""],
+];
+
+/** Hard rules the importer enforces (shown as a Rules block on the Guide sheet). */
+const GUIDE_RULES: string[] = [
+  "• Question and Question Type are required on every row. Fully blank rows are skipped.",
+  "• Question Type must be one of the accepted values listed below — use the key (e.g. single_choice) or its display name. Any other value is rejected.",
+  "• Difficulty must be exactly one of: easy, medium, hard, open (blank = medium). Any other value is rejected.",
+  "• Marks must be a whole number (blank = 1).",
+  "• Separate multiple values inside one cell with a vertical bar |  — never commas.",
+  "• Correct accepts option letters (A, B, C, …) or 1-based numbers (1, 2, 3, …); mark several with A|C.",
+  "• Choice types need 2+ Options and at least one Correct. Short/Fill/Numerical/Integer need an answer in Correct. Match needs Left=Right pairs in Options. Ordering needs 2+ items in Options. Reading-comprehension needs 2+ sub-options in Options.",
+  "• True/False expects Correct = True or False; Yes/No expects Yes or No.",
+  "• Rows that break a rule are skipped and reported after upload; the valid rows still import.",
+];
+const GUIDE_HEADER = ["Question Type(s)", "Options column", "Correct column", "Reference / Extra column", "Language column"];
+const GUIDE_ROWS: string[][] = [
+  ["single_choice, multiple_choice, dropdown, data_interpretation, logical", "The choices, e.g. A|B|C|D", "Correct option letter(s) or number(s): B  or  A|C", "—", "—"],
+  ["true_false", "leave blank", "True  or  False", "—", "—"],
+  ["yes_no", "leave blank", "Yes  or  No", "—", "—"],
+  ["short_answer, fill_blank, numerical, integer", "—", "Accepted answer(s): 42|forty-two", "—", "—"],
+  ["long_answer, essay, case_study", "—", "—", "Model answer / rubric (optional)", "—"],
+  ["match", "Pairs as Left=Right, e.g. Cat=Animal|Rose=Flower", "—", "—", "—"],
+  ["ordering", "Items in the correct order: First|Second|Third", "—", "—", "—"],
+  ["coding, debugging, code_completion, pseudocode", "—", "—", "Starter code (optional)", "Language, e.g. Python"],
+  ["sql", "—", "—", "Starter / expected query (optional)", "auto = SQL"],
+  ["passage", "Sub-question options: A|B|C|D  (the Question cell is the sub-question)", "Correct option letter/number", "The passage text", "—"],
+  ["likert", "—", "Scale max: 3, 5, 7 or 10", "Low|High axis labels (optional)", "—"],
+  ["file_upload, image_upload", "—", "—", "Instructions for the student (optional)", "—"],
+  ["video_response, audio_response", "—", "—", "Recording limit, e.g. 2 min", "—"],
+];
+
+/** Group the live catalog's type keys by category (for the accepted-values table). */
+function groupTypesByCategory(catalog: QuestionTypeDef[]): [string, string[]][] {
+  const map = new Map<string, string[]>();
+  for (const t of catalog) {
+    const list = map.get(t.category) ?? [];
+    list.push(t.key);
+    map.set(t.category, list);
+  }
+  return Array.from(map.entries());
+}
+
+/** Download a guided .xlsx template: a Questions sheet (header + example per type) + a Guide sheet
+ *  (rules + accepted Question Type values from the live catalog + per-column meaning per type). */
+export async function downloadQuestionTemplate(catalog: QuestionTypeDef[] = []) {
+  const wb = new ExcelJS.Workbook();
+
+  const ws = wb.addWorksheet("Questions");
+  ws.addRow(HEADERS);
+  EXAMPLE_ROWS.forEach((r) => ws.addRow(r));
+  ws.getRow(1).font = { bold: true };
+  ws.columns.forEach((col, i) => {
+    col.width = i === 0 ? 46 : i === 4 || i === 6 ? 40 : 16;
+  });
+
+  const guide = wb.addWorksheet("Guide");
+  GUIDE_INTRO.forEach((r) => guide.addRow(r));
+
+  // Rules block
+  guide.addRow(["Rules"]).font = { bold: true, size: 12 };
+  GUIDE_RULES.forEach((r) => guide.addRow([r]));
+  guide.addRow([""]);
+
+  // Accepted Question Type values (generated from the live catalog so it can never drift)
+  guide.addRow(["Accepted Question Type values"]).font = { bold: true, size: 12 };
+  const typesHeader = guide.addRow(["Category", "Accepted type keys (use the key or its display name)"]);
+  typesHeader.font = { bold: true };
+  for (const [cat, keys] of groupTypesByCategory(catalog)) guide.addRow([cat, keys.join(", ")]);
+  guide.addRow(["Difficulty values", DIFFICULTIES.join(", ")]);
+  guide.addRow([""]);
+
+  // Per-type column meaning
+  const headerRow = guide.addRow(GUIDE_HEADER);
+  headerRow.font = { bold: true };
+  GUIDE_ROWS.forEach((r) => guide.addRow(r));
+
+  guide.getRow(1).font = { bold: true, size: 14 };
+  guide.columns.forEach((col, i) => {
+    col.width = i === 0 ? 48 : 62;
+  });
+
+  const buf = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "question-import-template.xlsx";
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export interface ParsedImport {
+  questions: QuestionInput[];
+  errors: string[];
+}
+
+function resolveType(cell: string, catalog: QuestionTypeDef[]): string | null {
+  const v = cell.trim().toLowerCase();
+  if (!v) return "single_choice";
+  const byKey = catalog.find((t) => t.key.toLowerCase() === v);
+  if (byKey) return byKey.key;
+  const byName = catalog.find((t) => t.name.toLowerCase() === v);
+  return byName ? byName.key : null;
+}
+
+function familyOf(key: string, catalog: QuestionTypeDef[]): string {
+  return catalog.find((c) => c.key === key)?.family ?? "single";
+}
+
+/** Parse an uploaded .xlsx or .csv into QuestionInput rows, collecting per-row errors. */
+export async function parseQuestionFile(file: File, catalog: QuestionTypeDef[]): Promise<ParsedImport> {
+  const wb = new ExcelJS.Workbook();
+  const buf = await file.arrayBuffer();
+  if (file.name.toLowerCase().endsWith(".csv")) {
+    // exceljs csv reader needs a stream; parse simply instead.
+    const text = new TextDecoder().decode(buf);
+    return parseRows(text.split(/\r?\n/).map(splitCsvLine), catalog);
+  }
+  await wb.xlsx.load(buf);
+  const ws = wb.worksheets[0];
+  const rows: string[][] = [];
+  ws.eachRow((row) => {
+    const values = (row.values as unknown[]).slice(1).map((v) => (v == null ? "" : String(v)));
+    rows.push(values);
+  });
+  return parseRows(rows, catalog);
+}
+
+function splitCsvLine(line: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let inQ = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === '"') {
+      if (inQ && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else inQ = !inQ;
+    } else if (c === "," && !inQ) {
+      out.push(cur);
+      cur = "";
+    } else cur += c;
+  }
+  out.push(cur);
+  return out;
+}
+
+/** Split a pipe-delimited cell into trimmed, non-empty values (commas within a value are preserved). */
+function splitPipe(cell: string): string[] {
+  return (cell || "")
+    .split("|")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** A|B / 1,3 token → 0-based index (letters A–Z or 1-based numbers); null when unparseable. */
+function tokenToIndex(tok: string): number | null {
+  const t = tok.trim();
+  if (!t) return null;
+  if (/^[0-9]+$/.test(t)) {
+    const n = parseInt(t, 10);
+    return n >= 1 ? n - 1 : null;
+  }
+  const up = t.toUpperCase();
+  if (/^[A-Z]$/.test(up)) return up.charCodeAt(0) - 65;
+  return null;
+}
+
+/** Parse a "Correct" cell into de-duped 0-based option indices within [0, count). */
+function correctIndices(cell: string, count: number): number[] {
+  const toks = (cell || "").split(/[|,\s]+/).map((s) => s.trim()).filter(Boolean);
+  const idxs = toks
+    .map(tokenToIndex)
+    .filter((n): n is number => n != null && n >= 0 && n < count);
+  return Array.from(new Set(idxs));
+}
+
+function parseMarks(cell: string): number {
+  const n = parseInt((cell || "").trim(), 10);
+  return Number.isFinite(n) && n > 0 ? n : 1;
+}
+
+function parseRows(rows: string[][], catalog: QuestionTypeDef[]): ParsedImport {
+  const errors: string[] = [];
+  const questions: QuestionInput[] = [];
+  if (rows.length < 2) return { questions, errors: ["File has no data rows."] };
+
+  // Row 0 is the header; data starts at row 1.
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r || r.every((c) => !String(c).trim())) continue; // skip blanks
+    const rowNo = i + 1;
+    const [text, qtype, difficulty, marksCell, optionsCell, correctCell, refCell, langCell] = r.map((x) =>
+      String(x ?? "").trim(),
+    );
+
+    if (!text) {
+      errors.push(`Row ${rowNo}: missing Question text.`);
+      continue;
+    }
+    const key = resolveType(qtype, catalog);
+    if (!key) {
+      errors.push(`Row ${rowNo}: unknown Question Type "${qtype}".`);
+      continue;
+    }
+    const diff = (difficulty || "medium").toLowerCase();
+    if (!DIFFICULTIES.includes(diff)) {
+      errors.push(`Row ${rowNo}: invalid Difficulty "${difficulty}" (use easy/medium/hard/open).`);
+      continue;
+    }
+    const marks = parseMarks(marksCell);
+    const base = { text, question_type_key: key, difficulty: diff, marks };
+    const fam = familyOf(key, catalog);
+    const optionsList = splitPipe(optionsCell);
+
+    // ----- Fixed True/False & Yes/No -----
+    if (key === "true_false" || key === "yes_no") {
+      const labels = key === "true_false" ? ["True", "False"] : ["Yes", "No"];
+      const raw = correctCell.trim().toLowerCase();
+      let idx = labels.findIndex((l) => l.toLowerCase() === raw);
+      if (idx < 0) {
+        const li = tokenToIndex(raw);
+        if (li != null && li < labels.length) idx = li;
+      }
+      if (idx < 0) {
+        errors.push(`Row ${rowNo}: Correct must be ${labels.join(" or ")}.`);
+        continue;
+      }
+      const options: QuestionOption[] = labels.map((t, oi) => ({ text: t, is_correct: oi === idx }));
+      questions.push({ ...base, options, correct: null, reference_answer: null });
+      continue;
+    }
+
+    // ----- Choice (editable options) -----
+    if (fam === "single" || fam === "multi") {
+      if (optionsList.length < 2) {
+        errors.push(`Row ${rowNo}: add at least 2 Options (separate with |).`);
+        continue;
+      }
+      const idxs = correctIndices(correctCell, optionsList.length);
+      if (idxs.length === 0) {
+        errors.push(`Row ${rowNo}: mark the correct option in Correct (e.g. B or A|C).`);
+        continue;
+      }
+      const options: QuestionOption[] = optionsList.map((t, oi) => ({ text: t, is_correct: idxs.includes(oi) }));
+      questions.push({ ...base, options, correct: null, reference_answer: null });
+      continue;
+    }
+
+    // ----- Short answer key -----
+    if (fam === "short") {
+      const answers = splitPipe(correctCell);
+      if (answers.length === 0) {
+        errors.push(`Row ${rowNo}: enter the accepted answer in Correct.`);
+        continue;
+      }
+      const [answer, ...alternates] = answers;
+      questions.push({
+        ...base,
+        options: [],
+        reference_answer: null,
+        correct: { answer, ...(alternates.length ? { alternates } : {}) },
+      });
+      continue;
+    }
+
+    // ----- Long / descriptive -----
+    if (fam === "long") {
+      questions.push({ ...base, options: [], correct: null, reference_answer: refCell || null });
+      continue;
+    }
+
+    // ----- Match (Left=Right pairs in Options) -----
+    if (fam === "match") {
+      const pairs = optionsList
+        .map((p) => {
+          const eq = p.indexOf("=");
+          return eq < 0 ? null : { left: p.slice(0, eq).trim(), right: p.slice(eq + 1).trim() };
+        })
+        .filter((p): p is { left: string; right: string } => !!p && !!p.left && !!p.right);
+      if (pairs.length < 1) {
+        errors.push(`Row ${rowNo}: add match pairs in Options as Left=Right (e.g. Cat=Animal|Rose=Flower).`);
+        continue;
+      }
+      questions.push({ ...base, options: [], reference_answer: null, correct: { pairs } });
+      continue;
+    }
+
+    // ----- Ordering (items in correct order in Options) -----
+    if (fam === "order") {
+      if (optionsList.length < 2) {
+        errors.push(`Row ${rowNo}: add at least 2 items in Options, in the correct order.`);
+        continue;
+      }
+      questions.push({ ...base, options: [], reference_answer: null, correct: { items: optionsList } });
+      continue;
+    }
+
+    // ----- Code / SQL -----
+    if (fam === "code" || fam === "sql") {
+      const lang = fam === "sql" ? "SQL" : langCell || "Python";
+      questions.push({
+        ...base,
+        options: [],
+        reference_answer: null,
+        correct: { lang, starter: refCell, tests: 0 },
+      });
+      continue;
+    }
+
+    // ----- Reading comprehension (Question = sub-question, Reference = passage) -----
+    if (fam === "passage") {
+      if (optionsList.length < 2) {
+        errors.push(`Row ${rowNo}: add at least 2 sub-question options in Options.`);
+        continue;
+      }
+      const idxs = correctIndices(correctCell, optionsList.length);
+      questions.push({
+        ...base,
+        options: [],
+        reference_answer: null,
+        correct: { passage: refCell, sub: text, subOptions: optionsList, subCorrect: idxs.length ? idxs[0] : 0 },
+      });
+      continue;
+    }
+
+    // ----- Rating / Likert -----
+    if (fam === "rating") {
+      const parsedMax = parseInt(correctCell, 10);
+      const max = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : 5;
+      const [lowLabel, highLabel] = splitPipe(refCell);
+      questions.push({
+        ...base,
+        options: [],
+        reference_answer: null,
+        correct: { max, ...(lowLabel ? { lowLabel } : {}), ...(highLabel ? { highLabel } : {}) },
+      });
+      continue;
+    }
+
+    // ----- Upload -----
+    if (fam === "upload") {
+      const uploadKind = key === "image_upload" ? "image" : "file";
+      questions.push({ ...base, options: [], correct: { uploadKind }, reference_answer: refCell || null });
+      continue;
+    }
+
+    // ----- Record (audio / video) -----
+    if (fam === "record") {
+      questions.push({ ...base, options: [], reference_answer: null, correct: { recordLimit: refCell || "2 min" } });
+      continue;
+    }
+
+    // Fallback: store any reference text, no answer key.
+    questions.push({ ...base, options: [], correct: null, reference_answer: refCell || null });
+  }
+  return { questions, errors };
+}
