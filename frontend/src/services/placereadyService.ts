@@ -406,6 +406,8 @@ export interface MatrixRow {
 }
 export interface MatrixResponse extends PrPaginated<MatrixRow> {
   bucket_counts: Record<string, number>;
+  /** Distinct branches across the drive's registered students (for the Branch filter). */
+  branches: string[];
 }
 
 export type EligBucket = "eligible" | "borderline" | "notEligible" | "decided";
@@ -436,7 +438,10 @@ export interface EligibilityResponse {
   stages: string[];
   gates: Record<string, number>;
   rows: EligibilityRow[];
+  /** Whole-drive counts (KPIs) — not narrowed by search/branch. */
   bucket_counts: Record<string, number>;
+  branches: string[];
+  pagination: PrPagination;
 }
 
 export interface GradingQuestion {
@@ -511,13 +516,13 @@ export const driveService = {
     apiClient.get<FunnelResponse>(`/pr/drives/${id}/funnel`).then((r) => unwrap(r, "Failed to load funnel")),
   getOverview: (id: string) =>
     apiClient.get<DriveOverview>(`/pr/drives/${id}/overview`).then((r) => unwrap(r, "Failed to load drive overview")),
-  getStudentsMatrix: (id: string, params: { page?: number; limit?: number; search?: string; bucket?: string } = {}) =>
+  getStudentsMatrix: (id: string, params: { page?: number; limit?: number; search?: string; bucket?: string; branch?: string } = {}) =>
     apiClient.get<MatrixResponse>(`/pr/drives/${id}/students${toQuery(params)}`).then((r) => unwrap(r, "Failed to load students")),
   grantOverride: (id: string, body: { student_ids: string[]; reason: string }) =>
     apiClient.post<{ granted: number }>(`/pr/drives/${id}/students/grant-override`, body).then((r) => unwrap(r, "Failed to grant override")),
   revokeOverride: (id: string, studentId: string) =>
     apiClient.delete<{ success: boolean }>(`/pr/drives/${id}/students/${studentId}/override`).then((r) => unwrap(r, "Failed to revoke override")),
-  getEligibility: (id: string, params: { bucket?: string } = {}) =>
+  getEligibility: (id: string, params: { bucket?: string; search?: string; branch?: string; page?: number; limit?: number } = {}) =>
     apiClient.get<EligibilityResponse>(`/pr/drives/${id}/eligibility${toQuery(params)}`).then((r) => unwrap(r, "Failed to load eligibility")),
   decideEligibility: (id: string, studentId: string, body: { action: EligAction }) =>
     apiClient.put<unknown>(`/pr/drives/${id}/eligibility/${studentId}`, body).then((r) => unwrap(r, "Failed to record decision")),
@@ -602,7 +607,7 @@ export interface InterviewSessionDetail {
 }
 
 export const interviewService = {
-  list: (params: { drive_id?: string; module_key?: string; student_id?: string; status?: string; page?: number; limit?: number } = {}) =>
+  list: (params: { drive_id?: string; module_key?: string; student_id?: string; status?: string; search?: string; page?: number; limit?: number } = {}) =>
     apiClient
       .get<PrPaginated<InterviewSessionRow>>(`/pr/interviews${toQuery(params)}`)
       .then((r) => unwrap(r, "Failed to load interview sessions")),

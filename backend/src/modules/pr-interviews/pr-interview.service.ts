@@ -145,6 +145,41 @@ async function buildConfigSnapshot(
   };
 }
 
+/** Delete a LiveKit room (best-effort) — disconnects everyone and blocks rejoining with an old token. */
+async function closeRoom(roomName: string): Promise<void> {
+  if (!env.livekitUrl || !env.livekitApiKey || !env.livekitApiSecret) return;
+  try {
+    await new RoomServiceClient(livekitHttpUrl(), env.livekitApiKey, env.livekitApiSecret).deleteRoom(roomName);
+  } catch (err) {
+    logger.warn({ err, roomName }, 'LiveKit room delete failed (may already be gone)');
+  }
+}
+
+/**
+ * Close a session still marked live when a new start is requested. `active` = the student had
+ * joined and broke away → completed + scored on what was said (attempt used). `created` = never
+ * joined → failed (attempt not used).
+ */
+async function closeLeftoverSession(s: PrInterviewSession): Promise<void> {
+  const now = new Date();
+  if (s.status === 'active') {
+    const claimed = await prisma.prInterviewSession.updateMany({
+      where: { id: s.id, status: 'active' },
+      data: {
+        status: 'completed',
+        ended_at: now,
+        duration_sec: s.started_at ? Math.round((now.getTime() - s.started_at.getTime()) / 1000) : null,
+      },
+    });
+    if (claimed.count) {
+      scoreInterviewSession(s.id).catch((err) => logger.warn({ err, sessionId: s.id }, 'abandoned-session scoring failed'));
+    }
+  } else {
+    await prisma.prInterviewSession.updateMany({ where: { id: s.id, status: 'created' }, data: { status: 'failed' } });
+  }
+  await closeRoom(s.room_name);
+}
+
 function mapSessionForStudent(s: PrInterviewSession) {
   return {
     id: s.id,
@@ -179,14 +214,12 @@ export async function getMyInterviewState(tenantId: string, studentId: string, d
     .sort((a, b) => a.sort_order - b.sort_order)
     .map((m) => {
       const mine = sessions.filter((s) => s.module_key === m.key);
-      const live = mine.find((s) => LIVE_STATUSES.includes(s.status) && s.ends_at.getTime() > Date.now());
       const lastScored = mine.find((s) => s.status === 'scored');
       return {
         module_key: m.key,
         time_min: m.time_min ?? DEFAULT_TIME_MIN,
         attempts_allowed: attemptsAllowed(m.attempts),
         attempts_used: mine.filter((s) => ATTEMPT_CONSUMING.includes(s.status)).length,
-        active_session_id: live?.id ?? null,
         last_session: lastScored ? mapSessionForStudent(lastScored) : null,
       };
     });
@@ -194,9 +227,10 @@ export async function getMyInterviewState(tenantId: string, studentId: string, d
 }
 
 /**
- * Start (or resume) an AI voice-interview session. ALL strictness lives here, server-side:
- * feature flag, drive published + registration, module gate/lock state, attempt budget, and the
- * wall-clock budget (ends_at + a token TTL that cannot outlive it).
+ * Start a NEW AI voice-interview attempt. ALL strictness lives here, server-side: feature flag,
+ * drive published + registration, module gate/lock state, attempt budget, and the wall-clock budget
+ * (ends_at + a token TTL that cannot outlive it). There is NO resume: an attempt the student broke
+ * away from is closed (and counted) before a new one can start.
  */
 export async function startInterviewSession(tenantId: string, studentId: string, input: StartInterviewInput) {
   assertLiveKitConfigured();
@@ -238,30 +272,20 @@ export async function startInterviewSession(tenantId: string, studentId: string,
     throw new BusinessRuleError('This stage is locked until you clear the gate stage before it.', 'PR_INTERVIEW_STAGE_LOCKED');
   }
 
-  // Lazy sweep so a stale session never blocks (resume) or wrongly consumes (created) an attempt.
+  // Lazy sweep so a stale session never wrongly consumes (created) or lingers past its time (active).
   await sweepInterviewSessions().catch(() => {});
+
+  // No resume: close any session still marked live for this stage (e.g. the app was killed and the
+  // agent hasn't reported yet). A joined attempt counts; a never-joined one doesn't.
+  const leftovers = await prisma.prInterviewSession.findMany({
+    where: { tenant_id: tenantId, drive_id: drive.id, module_key: module.key, student_id: studentId, status: { in: LIVE_STATUSES } },
+  });
+  for (const s of leftovers) await closeLeftoverSession(s);
 
   const sessions = await prisma.prInterviewSession.findMany({
     where: { tenant_id: tenantId, drive_id: drive.id, module_key: module.key, student_id: studentId },
     orderBy: { created_at: 'desc' },
   });
-
-  // Resume a live session instead of ever running two at once.
-  const live = sessions.find((s) => LIVE_STATUSES.includes(s.status) && s.ends_at.getTime() > Date.now());
-  if (live) {
-    const remainingSec = Math.ceil((live.ends_at.getTime() - Date.now()) / 1000);
-    const snapshot = live.config_snapshot as unknown as ConfigSnapshot;
-    const token = await mintStudentToken(live.room_name, studentId, snapshot.candidate_name, remainingSec + 120);
-    return {
-      session_id: live.id,
-      resumed: true,
-      token,
-      ws_url: env.livekitUrl,
-      room_name: live.room_name,
-      ends_at: live.ends_at,
-      time_min: snapshot.time_min,
-    };
-  }
 
   const allowed = attemptsAllowed(module.attempts);
   const used = sessions.filter((s) => ATTEMPT_CONSUMING.includes(s.status)).length;
@@ -309,7 +333,6 @@ export async function startInterviewSession(tenantId: string, studentId: string,
   const token = await mintStudentToken(roomName, studentId, snapshot.candidate_name, snapshot.time_min * 60 + 120);
   return {
     session_id: session.id,
-    resumed: false,
     token,
     ws_url: env.livekitUrl,
     room_name: roomName,
@@ -348,7 +371,7 @@ export async function agentGetContext(id: string) {
   };
 }
 
-/** The student participant connected — the attempt is consumed from this moment (D7). */
+/** The student participant connected — the attempt is consumed from this moment; leaving ends it (no resume). */
 export async function agentActivateSession(id: string) {
   const s = await requireSession(id);
   if (s.status === 'created') {
@@ -374,16 +397,26 @@ export async function agentAppendTranscript(id: string, turns: TranscriptTurn[])
  */
 export async function agentCompleteSession(id: string, input: AgentCompleteInput) {
   const s = await requireSession(id);
-  if (s.status === 'scored') return { success: true, already_scored: true };
-  await prisma.prInterviewSession.update({
-    where: { id },
+  // Idempotent: only a still-live session completes here. If the backend already closed it (student
+  // started over / sweeper expiry) this late report is a no-op — no double scoring, no overwrite.
+  // reason 'error' = the AI pipeline failed (provider outage etc.), not the student — the session is
+  // marked `failed`: transcript kept for staff, not scored, and the attempt is NOT used.
+  const infraFailure = input.reason === 'error';
+  const claimed = await prisma.prInterviewSession.updateMany({
+    where: { id, status: { in: LIVE_STATUSES } },
     data: {
-      status: 'completed',
+      status: infraFailure ? 'failed' : 'completed',
       ended_at: new Date(),
       duration_sec: input.duration_sec ?? (s.started_at ? Math.round((Date.now() - s.started_at.getTime()) / 1000) : null),
       ...(input.transcript ? { transcript: input.transcript as unknown as Prisma.InputJsonValue } : {}),
     },
   });
+  await closeRoom(s.room_name); // no rejoin — the room is gone once the interview ends
+  if (!claimed.count) return { success: true, already_closed: true };
+  if (infraFailure) {
+    logger.warn({ sessionId: id }, 'AI interview ended by a pipeline error — marked failed, attempt not used');
+    return { success: true, failed: true };
+  }
   scoreInterviewSession(id).catch((err) => logger.error({ err, sessionId: id }, 'pr-interview scoring failed (staff can rescore)'));
   return { success: true };
 }
@@ -395,8 +428,25 @@ export async function agentCompleteSession(id: string, input: AgentCompleteInput
 export async function listSessions(tenantId: string, query: QueryInterviewsInput) {
   const page = query.page ?? 1;
   const limit = query.limit ?? 20;
+  // Search by student name / enrollment → resolve to student ids first (sessions store only the id).
+  let searchIds: string[] | undefined;
+  if (query.search) {
+    const matches = await prisma.student.findMany({
+      where: {
+        tenant_id: tenantId,
+        OR: [
+          { full_name: { contains: query.search, mode: 'insensitive' } },
+          { enrollment_number: { contains: query.search, mode: 'insensitive' } },
+        ],
+      },
+      select: { id: true },
+      take: 1000,
+    });
+    searchIds = matches.map((m) => m.id);
+  }
   const where: Prisma.PrInterviewSessionWhereInput = {
     tenant_id: tenantId,
+    ...(searchIds ? { student_id: { in: searchIds } } : {}),
     ...(query.drive_id ? { drive_id: query.drive_id } : {}),
     ...(query.module_key ? { module_key: query.module_key } : {}),
     ...(query.student_id ? { student_id: query.student_id } : {}),
@@ -481,7 +531,7 @@ export async function sweepInterviewSessions(): Promise<void> {
   // Ran past the wall clock (worker died / student lingered) → expired, score what exists.
   const overrun = await prisma.prInterviewSession.findMany({
     where: { status: 'active', ends_at: { lt: new Date(now - EXPIRY_GRACE_MS) } },
-    select: { id: true, started_at: true, ends_at: true },
+    select: { id: true, started_at: true, ends_at: true, room_name: true },
   });
   for (const s of overrun) {
     await prisma.prInterviewSession.update({
@@ -492,6 +542,7 @@ export async function sweepInterviewSessions(): Promise<void> {
         duration_sec: s.started_at ? Math.round((s.ends_at.getTime() - s.started_at.getTime()) / 1000) : null,
       },
     });
+    await closeRoom(s.room_name);
     scoreInterviewSession(s.id).catch((err) => logger.warn({ err, sessionId: s.id }, 'expired-session scoring failed'));
   }
 }

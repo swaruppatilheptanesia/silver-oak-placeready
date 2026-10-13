@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/select";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { downloadQuestionTemplate, parseQuestionFile, type ParsedImport } from "@/lib/questionImport";
+import { Pager } from "@/components/pr/Pager";
 
 const DIFFICULTIES = ["easy", "medium", "hard", "open"];
 const DIFF_FILTERS = ["all", ...DIFFICULTIES];
@@ -153,55 +154,6 @@ function diffPillClass(difficulty: string) {
     default:
       return `${base} bg-accent text-muted-foreground`;
   }
-}
-
-function Pager({
-  page,
-  total,
-  pageSize,
-  onPage,
-  noun,
-}: {
-  page: number;
-  total: number;
-  pageSize: number;
-  onPage: (p: number) => void;
-  noun: string;
-}) {
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  if (totalPages <= 1) return null;
-  const from = (page - 1) * pageSize + 1;
-  const to = Math.min(total, page * pageSize);
-  const btn =
-    "h-8 min-w-8 rounded-[9px] border border-border bg-card px-2.5 text-xs font-semibold text-foreground disabled:opacity-40";
-  return (
-    <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3">
-      <span className="text-xs text-muted-foreground">
-        Showing {from}–{to} of {total} {noun}
-      </span>
-      <div className="flex items-center gap-1.5">
-        <button className={btn} disabled={page <= 1} onClick={() => onPage(page - 1)}>
-          Prev
-        </button>
-        {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
-          <button
-            key={p}
-            onClick={() => onPage(p)}
-            className={
-              p === page
-                ? "h-8 min-w-8 rounded-[9px] border border-primary bg-primary px-2.5 text-xs font-semibold text-primary-foreground"
-                : btn
-            }
-          >
-            {p}
-          </button>
-        ))}
-        <button className={btn} disabled={page >= totalPages} onClick={() => onPage(page + 1)}>
-          Next
-        </button>
-      </div>
-    </div>
-  );
 }
 
 export default function QuestionBanksTab() {

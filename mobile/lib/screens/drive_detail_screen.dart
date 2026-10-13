@@ -193,7 +193,15 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
 
   Widget _stageCard(BuildContext context, PrStageDto s, bool upNext) {
     final status = _mapStatus(s);
-    final locked = status == StageStatus.locked || status == StageStatus.failed;
+    // An AI voice interview with attempts left can be retaken even after it's completed/passed/failed
+    // (the backend enforces the attempt budget; the latest attempt's score is what counts).
+    final iv = s.interview;
+    final aiRetake = s.kind == 'ai' &&
+        iv != null &&
+        !s.locked &&
+        !iv.exhausted &&
+        (status == StageStatus.completed || status == StageStatus.passed || status == StageStatus.failed);
+    final locked = (status == StageStatus.locked || status == StageStatus.failed) && !aiRetake;
 
     final (String label, Color pillColor) = switch (status) {
       StageStatus.passed => ('Passed · ${s.score ?? 0}', PRColors.primary),
@@ -204,7 +212,11 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
       StageStatus.notStarted => ('Not started', PRColors.muted),
     };
 
-    final reason = switch (status) {
+    final reason = aiRetake
+        ? (iv.attemptsAllowed == null
+            ? 'You can retake this interview — your latest attempt counts.'
+            : '${iv.attemptsAllowed! - iv.attemptsUsed} of ${iv.attemptsAllowed} attempts left — your latest attempt counts.')
+        : switch (status) {
       StageStatus.failed => 'TPO action required — no self-retry on a graded drive.',
       StageStatus.locked => 'Clears when you pass the gate.',
       _ => null,
@@ -220,6 +232,9 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
         cta = _openGdFeedback;
       } else if (status == StageStatus.notStarted) {
         ctaText = 'Start';
+        cta = () => _launch(context, s);
+      } else if (aiRetake) {
+        ctaText = 'Retake';
         cta = () => _launch(context, s);
       }
     }

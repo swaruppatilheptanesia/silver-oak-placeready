@@ -36,6 +36,7 @@ export const queryInterviewsSchema = paginationSchema.extend({
   module_key: z.string().trim().max(60).optional(),
   student_id: z.string().uuid().optional(),
   status: z.string().trim().max(12).optional(),
+  search: z.string().trim().max(200).optional(),
 });
 
 export type StartInterviewInput = z.infer<typeof startInterviewSchema>;

@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   Search, Plus, ArrowLeft, ArrowRight, Check, Pencil, ChevronUp, ChevronDown,
   Clock, Users, Send, Target, Copy, X, Play, Sparkles, FileText, Loader2, ChevronRight, Trash2, Lock,
 } from "lucide-react";
 import { PageContainer } from "@/components/pr/kit";
+import { Pager, useDebouncedValue } from "@/components/pr/Pager";
 import { JD_FIELD_DEFS, SAMPLE_JD_TEXT, type JdConfidence } from "@/mock/drivesFixtures";
 import {
   driveService, souSharedService, questionBankService, videoService, testTypeService, interviewService,
@@ -17,6 +18,8 @@ import {
 import { cn } from "@/lib/utils";
 
 const RECENCY = "Live · PlaceReady service";
+/** Rows per page on the drive-detail lists (Students, Eligibility, Grading, AI Interviews). */
+const PAGE_SIZE = 20;
 
 /** Empty JD field set (strict shape matching the service `JdFields`). */
 const EMPTY_JD: JdFields = { company: "", role: "", skills: "", eligibility: "", ctc: "", location: "", competencies: "" };
@@ -1077,7 +1080,7 @@ function DriveDetail({ id, onBack, onEdit, onGd, onDone }: {
           {drive.modules.length === 0 && <div className="rounded-[11px] border border-dashed border-border p-6 text-center text-[13px] text-muted-foreground">No modules configured.</div>}
         </div>
       )}
-      {tab === "grading" && <GradingTab id={id} />}
+      {tab === "grading" && <GradingTab id={id} modules={drive.modules.filter((m) => !m.auto_only).map((m) => m.key)} />}
       {tab === "interviews" && <AiInterviewsTab id={id} aiModules={drive.modules.filter((m) => m.kind === "ai").map((m) => m.key)} />}
       {tab === "videos" && <VideosTab id={id} />}
 
@@ -1115,13 +1118,20 @@ function StudentsMatrixTab({ id, eligible, threshold, registered }: { id: string
   const [reason, setReason] = useState("");
   const [query, setQuery] = useState("");
   const [bucket, setBucket] = useState<"all" | MatrixBucket>("all");
+  const [branch, setBranch] = useState("");
+  const [page, setPage] = useState(1);
+  const search = useDebouncedValue(query.trim());
+  useEffect(() => setPage(1), [search, bucket, branch]);
 
   const matrixQuery = useQuery({
-    queryKey: ["pr", "matrix", id, { query, bucket }],
-    queryFn: () => driveService.getStudentsMatrix(id, { search: query.trim() || undefined, bucket, limit: 100 }),
+    queryKey: ["pr", "matrix", id, { search, bucket, branch, page }],
+    queryFn: () => driveService.getStudentsMatrix(id, { search: search || undefined, bucket, branch: branch || undefined, page, limit: PAGE_SIZE }),
+    placeholderData: keepPreviousData,
   });
   const rows: MatrixRow[] = matrixQuery.data?.data ?? [];
   const counts = matrixQuery.data?.bucket_counts ?? { all: 0 };
+  const branches = matrixQuery.data?.branches ?? [];
+  const total = matrixQuery.data?.pagination.total ?? 0;
   const cut = threshold || 60;
 
   const grantMut = useMutation({
@@ -1155,14 +1165,18 @@ function StudentsMatrixTab({ id, eligible, threshold, registered }: { id: string
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search students in this drive…"
             className="h-10 w-full rounded-[10px] border-[1.5px] border-input bg-card pl-9 pr-3 text-[13px] text-foreground outline-none" />
         </div>
-        <span className="text-xs text-muted-foreground"><strong className="text-foreground">{rows.length}</strong> shown · {eligible || "all"} · Cut-off {cut} · {registered} registered</span>
+        <select value={branch} onChange={(e) => setBranch(e.target.value)} className={cn(selectCls, "max-w-[280px]")}>
+          <option value="">All branches</option>
+          {branches.map((b) => <option key={b} value={b}>{b}</option>)}
+        </select>
+        <span className="text-xs text-muted-foreground"><strong className="text-foreground">{total}</strong> matching · {eligible || "all"} · Cut-off {cut} · {registered} registered</span>
       </div>
 
       <div className="mb-3.5 flex flex-wrap items-center gap-2">
         {filterBtns.map(([l, k]) => (
           <button key={k} onClick={() => setBucket(k)} className={chipCls(bucket === k)}>{l} · {counts[k] ?? 0}</button>
         ))}
-        <button onClick={selectShown} className="h-8 rounded-full border border-dashed border-border px-3.5 text-[12px] font-semibold text-muted-foreground">{allShownSelected ? "Clear all shown" : "Select all shown"}</button>
+        <button onClick={selectShown} className="h-8 rounded-full border border-dashed border-border px-3.5 text-[12px] font-semibold text-muted-foreground">{allShownSelected ? "Clear this page" : "Select this page"}</button>
       </div>
 
       {sel.size > 0 && (
@@ -1206,6 +1220,7 @@ function StudentsMatrixTab({ id, eligible, threshold, registered }: { id: string
           ))}
         </div>
       )}
+      <Pager page={page} total={total} pageSize={PAGE_SIZE} onPage={setPage} noun="students" />
     </>
   );
 }
@@ -1215,7 +1230,16 @@ function StudentsMatrixTab({ id, eligible, threshold, registered }: { id: string
 function EligibilityTab({ id }: { id: string }) {
   const qc = useQueryClient();
   const [bucket, setBucket] = useState<EligBucket>("eligible");
-  const q = useQuery({ queryKey: ["pr", "eligibility", id], queryFn: () => driveService.getEligibility(id, { bucket: "all" }) });
+  const [query, setQuery] = useState("");
+  const [branch, setBranch] = useState("");
+  const [page, setPage] = useState(1);
+  const search = useDebouncedValue(query.trim());
+  useEffect(() => setPage(1), [search, bucket, branch]);
+  const q = useQuery({
+    queryKey: ["pr", "eligibility", id, { bucket, search, branch, page }],
+    queryFn: () => driveService.getEligibility(id, { bucket, search: search || undefined, branch: branch || undefined, page, limit: PAGE_SIZE }),
+    placeholderData: keepPreviousData,
+  });
   const decideMut = useMutation({
     mutationFn: ({ studentId, action }: { studentId: string; action: EligAction }) => driveService.decideEligibility(id, studentId, { action }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["pr", "eligibility", id] }); },
@@ -1227,7 +1251,9 @@ function EligibilityTab({ id }: { id: string }) {
   const margin = 8;
   const counts = q.data?.bucket_counts ?? { eligible: 0, borderline: 0, notEligible: 0, decided: 0 };
 
-  const shown = rows.filter((r) => r.bucket === bucket);
+  const shown = rows; // server already filtered by bucket/search/branch and sliced to this page
+  const branches = q.data?.branches ?? [];
+  const total = q.data?.pagination?.total ?? 0;
 
   const kpis = [
     { label: "Eligible", value: counts.eligible ?? 0, sub: "at or above cut-off", color: "text-primary" },
@@ -1257,6 +1283,18 @@ function EligibilityTab({ id }: { id: string }) {
             <div className="mt-1.5 text-[11.5px] text-muted-foreground">{k.sub}</div>
           </div>
         ))}
+      </div>
+      <div className="mb-3.5 flex flex-wrap items-center gap-3">
+        <div className="relative min-w-[240px] max-w-[340px] flex-1">
+          <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search name or enrollment no…"
+            className="h-10 w-full rounded-[10px] border-[1.5px] border-input bg-card pl-9 pr-3 text-[13px] text-foreground outline-none" />
+        </div>
+        <select value={branch} onChange={(e) => setBranch(e.target.value)} className={cn(selectCls, "max-w-[280px]")}>
+          <option value="">All branches</option>
+          {branches.map((b) => <option key={b} value={b}>{b}</option>)}
+        </select>
+        <span className="text-xs text-muted-foreground"><strong className="text-foreground">{total}</strong> matching in this bucket</span>
       </div>
       <div className="mb-4 flex w-max max-w-full flex-wrap gap-1.5 rounded-full bg-popover p-1">
         {tabDefs.map(([k, l]) => (
@@ -1303,28 +1341,35 @@ function EligibilityTab({ id }: { id: string }) {
               )}
             </div>
           ))}
-          {shown.length === 0 && <div className="rounded-[14px] border border-dashed border-border bg-card p-8 text-center text-[13px] text-muted-foreground">No students in this bucket.</div>}
+          {shown.length === 0 && <div className="rounded-[14px] border border-dashed border-border bg-card p-8 text-center text-[13px] text-muted-foreground">{search || branch ? "No students match that search or filter." : "No students in this bucket."}</div>}
         </div>
       )}
+      <Pager page={page} total={total} pageSize={PAGE_SIZE} onPage={setPage} noun="students" />
     </>
   );
 }
 
 /* ------------------------- GRADING TAB ------------------------- */
 
-function GradingTab({ id }: { id: string }) {
+function GradingTab({ id, modules }: { id: string; modules: string[] }) {
   const qc = useQueryClient();
   const [blind, setBlind] = useState(false);
   const [statusFilter, setStatusFilter] = useState<"pending" | "graded" | "all">("all");
   const [query, setQuery] = useState("");
+  const [moduleFilter, setModuleFilter] = useState("all");
+  const [page, setPage] = useState(1);
+  const search = useDebouncedValue(query.trim());
+  useEffect(() => setPage(1), [search, statusFilter, moduleFilter]);
   const [selStu, setSelStu] = useState<string | null>(null);
   const [selMod, setSelMod] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Record<string, string>>>({});
 
   const q = useQuery({
-    queryKey: ["pr", "grading", id, { statusFilter, query, blind }],
-    queryFn: () => driveService.getGrading(id, { status: statusFilter, search: query.trim() || undefined, blind, limit: 100 }),
+    queryKey: ["pr", "grading", id, { statusFilter, search, blind, moduleFilter, page }],
+    queryFn: () => driveService.getGrading(id, { status: statusFilter, search: search || undefined, blind, module: moduleFilter, page, limit: PAGE_SIZE }),
+    placeholderData: keepPreviousData,
   });
+  const total = q.data?.pagination.total ?? 0;
   const rows: GradingRow[] = q.data?.data ?? [];
   const progress = q.data?.progress ?? { done_count: 0, total: 0, pending: 0 };
   const note = q.data?.note;
@@ -1354,7 +1399,8 @@ function GradingTab({ id }: { id: string }) {
 
   if (q.isLoading) return <div className="rounded-[14px] border border-border bg-card p-10 text-center text-[13px] text-muted-foreground">Loading grading…</div>;
 
-  if (rows.length === 0 || (rows[0]?.modules.length ?? 0) === 0) {
+  const filtering = !!search || statusFilter !== "all" || moduleFilter !== "all";
+  if (!filtering && (rows.length === 0 || (rows[0]?.modules.length ?? 0) === 0)) {
     return <div className="rounded-[14px] border border-dashed border-border bg-card p-12 text-center"><div className="text-sm font-semibold text-foreground">No manually graded modules</div><div className="mt-1.5 text-[12.5px] text-muted-foreground">This drive's tests are scored automatically, or no manual modules are configured.</div></div>;
   }
 
@@ -1397,7 +1443,13 @@ function GradingTab({ id }: { id: string }) {
               <button key={k} onClick={() => setStatusFilter(k)} className={cn("h-7 flex-1 rounded-md px-2.5 text-[12px] font-semibold capitalize", statusFilter === k ? "bg-card text-foreground shadow-sm" : "text-muted-foreground")}>{k === "pending" ? "To grade" : k}</button>
             ))}
           </div>
-          <div className="text-[11.5px] text-muted-foreground">{rows.length} {rows.length === 1 ? "student" : "students"}</div>
+          {modules.length > 1 && (
+            <select value={moduleFilter} onChange={(e) => setModuleFilter(e.target.value)} className="h-[34px] w-full rounded-[9px] border-[1.5px] border-input bg-background px-2.5 text-[12.5px] text-foreground outline-none">
+              <option value="all">All modules</option>
+              {modules.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          )}
+          <div className="text-[11.5px] text-muted-foreground">{total} {total === 1 ? "student" : "students"}</div>
           <div className="flex max-h-[560px] flex-col gap-1.5 overflow-y-auto">
             {rows.map((stu) => {
               const pend = stu.modules.filter((m) => !m.done).length;
@@ -1414,6 +1466,7 @@ function GradingTab({ id }: { id: string }) {
             })}
             {rows.length === 0 && <div className="rounded-[11px] border border-dashed border-border p-6 text-center text-[12.5px] text-muted-foreground">No students in this view.</div>}
           </div>
+          <Pager page={page} total={total} pageSize={PAGE_SIZE} onPage={setPage} noun="students" />
         </div>
 
         {/* grading workspace */}
@@ -1515,11 +1568,19 @@ function AiInterviewsTab({ id, aiModules }: { id: string; aiModules: string[] })
   const qc = useQueryClient();
   const [moduleKey, setModuleKey] = useState<string>(aiModules[0] ?? "");
   const [openId, setOpenId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState<"" | InterviewSessionRow["status"]>("");
+  const [page, setPage] = useState(1);
+  const search = useDebouncedValue(query.trim());
+  useEffect(() => setPage(1), [search, status, moduleKey]);
 
   const listQ = useQuery({
-    queryKey: ["pr", "interviews", id, moduleKey],
-    queryFn: () => interviewService.list({ drive_id: id, module_key: moduleKey || undefined, limit: 100 }),
+    queryKey: ["pr", "interviews", id, { moduleKey, search, status, page }],
+    queryFn: () =>
+      interviewService.list({ drive_id: id, module_key: moduleKey || undefined, search: search || undefined, status: status || undefined, page, limit: PAGE_SIZE }),
+    placeholderData: keepPreviousData,
   });
+  const total = listQ.data?.pagination.total ?? 0;
   const detailQ = useQuery({
     queryKey: ["pr", "interview", openId],
     queryFn: () => interviewService.get(openId!),
@@ -1548,11 +1609,26 @@ function AiInterviewsTab({ id, aiModules }: { id: string; aiModules: string[] })
         </div>
       )}
 
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative min-w-[240px] max-w-[340px] flex-1">
+          <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search name or enrollment no…"
+            className="h-10 w-full rounded-[10px] border-[1.5px] border-input bg-card pl-9 pr-3 text-[13px] text-foreground outline-none" />
+        </div>
+        <select value={status} onChange={(e) => setStatus(e.target.value as typeof status)} className={selectCls}>
+          <option value="">All statuses</option>
+          {(Object.keys(SESSION_STATUS_LABEL) as InterviewSessionRow["status"][]).map((k) => (
+            <option key={k} value={k}>{SESSION_STATUS_LABEL[k]}</option>
+          ))}
+        </select>
+        <span className="text-xs text-muted-foreground"><strong className="text-foreground">{total}</strong> {total === 1 ? "attempt" : "attempts"}</span>
+      </div>
+
       {listQ.isLoading ? (
         <div className="rounded-[14px] border border-border bg-card p-8 text-center text-[13px] text-muted-foreground">Loading interview sessions…</div>
       ) : rows.length === 0 ? (
         <div className="rounded-[14px] border border-dashed border-border bg-card p-8 text-center text-[13px] text-muted-foreground">
-          No interview sessions yet — they appear here as students take the AI voice interview.
+          {search || status ? "No interview attempts match that search or filter." : "No interview sessions yet — they appear here as students take the AI voice interview."}
         </div>
       ) : (
         <div className="overflow-hidden rounded-[14px] border border-border bg-card">
@@ -1595,6 +1671,7 @@ function AiInterviewsTab({ id, aiModules }: { id: string; aiModules: string[] })
           </table>
         </div>
       )}
+      <Pager page={page} total={total} pageSize={PAGE_SIZE} onPage={setPage} noun="attempts" />
 
       {/* Transcript + score breakdown panel */}
       {openId && (

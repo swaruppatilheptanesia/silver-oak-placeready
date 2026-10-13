@@ -583,15 +583,16 @@ export async function getStudentsMatrix(id: string, tenantId: string, query: Mat
     };
   });
 
+  const branches = [...new Set(rows.map((r) => r.branch).filter(Boolean))].sort();
   const term = query.search?.trim().toLowerCase();
-  const searched = term
-    ? rows.filter(
-        (r) =>
-          r.name.toLowerCase().includes(term) ||
-          r.roll.toLowerCase().includes(term) ||
-          r.cohort.toLowerCase().includes(term),
-      )
-    : rows;
+  const searched = rows.filter(
+    (r) =>
+      (!query.branch || r.branch === query.branch) &&
+      (!term ||
+        r.name.toLowerCase().includes(term) ||
+        r.roll.toLowerCase().includes(term) ||
+        r.cohort.toLowerCase().includes(term)),
+  );
 
   const bucket_counts = MATRIX_BUCKETS.reduce(
     (acc, b) => ({ ...acc, [b]: searched.filter((r) => r.bucket === b).length }),
@@ -604,6 +605,7 @@ export async function getStudentsMatrix(id: string, tenantId: string, query: Mat
     data: filtered.slice(skip, skip + take),
     pagination: paginate(query.page, query.limit, filtered.length),
     bucket_counts,
+    branches,
   };
 }
 
@@ -716,8 +718,28 @@ export async function getEligibility(id: string, tenantId: string, query: Eligib
     { all: ranked.length } as Record<string, number>,
   );
 
-  const rows = query.bucket === 'all' ? ranked : ranked.filter((r) => r.bucket === query.bucket);
-  return { type: drive.type, threshold: drive.threshold, stages, gates, rows, bucket_counts };
+  // Ranks + KPI bucket_counts are over the WHOLE drive; search/branch/bucket only narrow the list.
+  const branches = [...new Set(ranked.map((r) => r.stream).filter(Boolean))].sort();
+  const term = query.search?.trim().toLowerCase();
+  const filtered = ranked.filter(
+    (r) =>
+      (query.bucket === 'all' || r.bucket === query.bucket) &&
+      (!query.branch || r.stream === query.branch) &&
+      (!term || r.name.toLowerCase().includes(term) || r.roll.toLowerCase().includes(term)),
+  );
+  const page = query.page ?? 1;
+  const limit = query.limit ?? Math.max(filtered.length, 1);
+  const rows = query.limit ? filtered.slice((page - 1) * limit, page * limit) : filtered;
+  return {
+    type: drive.type,
+    threshold: drive.threshold,
+    stages,
+    gates,
+    rows,
+    bucket_counts,
+    branches,
+    pagination: paginate(page, limit, filtered.length),
+  };
 }
 
 /**
@@ -1197,7 +1219,7 @@ export async function getMyDriveDetail(id: string, tenantId: string, studentId: 
     prisma.prInterviewSession.findMany({
       where: { tenant_id: tenantId, drive_id: id, student_id: studentId },
       orderBy: { created_at: 'desc' },
-      select: { module_key: true, status: true, ends_at: true, id: true },
+      select: { module_key: true, status: true },
     }),
   ]);
 
@@ -1209,15 +1231,14 @@ export async function getMyDriveDetail(id: string, tenantId: string, studentId: 
 
   const built = buildStudentStages(drive.modules, resultsMap, assessmentByModule);
 
-  // AI stages carry their interview launch info (attempts budget + any live session to resume) so
-  // the mobile app can launch a voice interview without an assessment_id.
+  // AI stages carry their interview launch info (time + attempts budget) so the mobile app can launch
+  // a voice interview without an assessment_id. No resume — every launch is a fresh attempt.
   const ATTEMPT_CONSUMING = new Set(['active', 'completed', 'scored', 'expired']);
   const moduleByKey = new Map(drive.modules.map((m) => [m.key, m]));
   const stages = built.stages.map((s) => {
     if (s.kind !== 'ai') return s;
     const m = moduleByKey.get(s.key);
     const mine = interviewSessions.filter((x) => x.module_key === s.key);
-    const live = mine.find((x) => (x.status === 'created' || x.status === 'active') && x.ends_at.getTime() > Date.now());
     const allowed = (m?.attempts ?? 1) === 99 ? null : m?.attempts ?? 1;
     return {
       ...s,
@@ -1225,7 +1246,6 @@ export async function getMyDriveDetail(id: string, tenantId: string, studentId: 
         time_min: m?.time_min ?? 15,
         attempts_allowed: allowed, // null = unlimited
         attempts_used: mine.filter((x) => ATTEMPT_CONSUMING.has(x.status)).length,
-        active_session_id: live?.id ?? null,
       },
     };
   });

@@ -42,7 +42,7 @@ class PrService {
   // AI voice interviews
   // -------------------------------------------------------------------------
 
-  /// Start (or resume) an AI voice interview for a drive's AI module. The backend enforces the
+  /// Start a NEW AI voice-interview attempt (no resume) for a drive's AI module. The backend enforces the
   /// attempt budget + gate locks + time limit; this returns the LiveKit join credentials.
   /// `POST /pr/interviews/start`.
   Future<InterviewStartDto> startInterview(String driveId, String moduleKey) async {
@@ -407,18 +407,16 @@ class PrStageDto {
       );
 }
 
-/// AI voice-interview launch info on an `ai` stage: attempts budget + any live session to resume.
+/// AI voice-interview launch info on an `ai` stage: time limit + attempts budget (no resume).
 class PrStageInterviewDto {
   final int timeMin;
   final int? attemptsAllowed; // null = unlimited
   final int attemptsUsed;
-  final String? activeSessionId;
 
   PrStageInterviewDto({
     required this.timeMin,
     required this.attemptsAllowed,
     required this.attemptsUsed,
-    this.activeSessionId,
   });
 
   bool get exhausted => attemptsAllowed != null && attemptsUsed >= attemptsAllowed!;
@@ -427,11 +425,10 @@ class PrStageInterviewDto {
         timeMin: (j['time_min'] as num?)?.toInt() ?? 15,
         attemptsAllowed: (j['attempts_allowed'] as num?)?.toInt(),
         attemptsUsed: (j['attempts_used'] as num?)?.toInt() ?? 0,
-        activeSessionId: j['active_session_id'] as String?,
       );
 }
 
-/// Credentials to join (or resume) a live AI interview room.
+/// Credentials to join a fresh AI interview room.
 class InterviewStartDto {
   final String sessionId;
   final String token;
@@ -439,7 +436,6 @@ class InterviewStartDto {
   final String roomName;
   final DateTime endsAt;
   final int timeMin;
-  final bool resumed;
 
   InterviewStartDto({
     required this.sessionId,
@@ -448,7 +444,6 @@ class InterviewStartDto {
     required this.roomName,
     required this.endsAt,
     required this.timeMin,
-    required this.resumed,
   });
 
   factory InterviewStartDto.fromJson(Map<String, dynamic> j) => InterviewStartDto(
@@ -458,7 +453,6 @@ class InterviewStartDto {
         roomName: (j['room_name'] as String?) ?? '',
         endsAt: DateTime.tryParse((j['ends_at'] as String?) ?? '') ?? DateTime.now(),
         timeMin: (j['time_min'] as num?)?.toInt() ?? 15,
-        resumed: j['resumed'] == true,
       );
 }
 

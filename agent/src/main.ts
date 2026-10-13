@@ -6,23 +6,25 @@
  * `{ session_id }` in the dispatch metadata. The worker fetches the frozen session contract (system
  * prompt, model, time budget) from the backend, runs the Deepgram STT → LLM → Deepgram TTS voice
  * loop, streams the transcript back, enforces the wall clock (wrap-up at T−60s, hard stop at T),
- * and reports completion so the backend scores the interview.
+ * ends the interview the instant the student leaves (no resume), and reports completion so the
+ * backend scores the interview.
  *
  * Run:  npm run dev   (from placeready/agent — needs .env with LiveKit/Deepgram/LLM keys)
  */
 import { fileURLToPath } from 'node:url';
 import {
   AgentSessionEventTypes,
+  type CloseEvent,
   type ConversationItemAddedEvent,
   type JobContext,
   WorkerOptions,
   cli,
   defineAgent,
+  llm,
   voice,
 } from '@livekit/agents';
 import * as deepgram from '@livekit/agents-plugin-deepgram';
 import * as openai from '@livekit/agents-plugin-openai';
-import * as anthropic from '@livekit/agents-plugin-anthropic';
 import * as silero from '@livekit/agents-plugin-silero';
 import { RoomEvent } from '@livekit/rtc-node';
 import { config as loadDotenv } from 'dotenv';
@@ -32,7 +34,6 @@ loadDotenv();
 
 export const AGENT_NAME = 'pr-interviewer';
 const WRAP_UP_BEFORE_MS = 60_000; // start closing the interview this long before ends_at
-const DISCONNECT_GRACE_MS = 60_000; // wait this long for the student to rejoin before completing
 const HARD_STOP_GOODBYE =
   'We are out of time, so we will stop here. Thank you for taking this interview — the placement cell will share your results. Goodbye!';
 
@@ -49,8 +50,30 @@ function parseSessionId(ctx: JobContext): string | null {
   return null;
 }
 
+// Claude runs through the OpenAI plugin against Anthropic's OpenAI-compatible endpoint. The dedicated
+// @livekit/agents-plugin-anthropic (bundles @anthropic-ai/sdk 0.33) turns a mid-stream interruption
+// into a fatal, non-retryable APIConnectionError that closes the whole AgentSession.
+// The OpenAI plugin sends `tools: []` when the agent has no function tools; OpenAI accepts that but
+// Anthropic's endpoint rejects it (400 "tools: List should have at least 1 item"), so the empty list
+// is overridden via extra_body (merged last into the request; undefined keys are not serialized).
+class AnthropicCompatLLM extends openai.LLM {
+  override chat(opts: Parameters<openai.LLM['chat']>[0]) {
+    const tools = opts.toolCtx ? Object.keys(llm.toToolContext(opts.toolCtx).functionTools ?? {}) : [];
+    if (tools.length > 0) return super.chat(opts);
+    const extra = (opts.extraKwargs ?? {}) as Record<string, unknown>;
+    const extraBody = (extra.extra_body ?? {}) as Record<string, unknown>;
+    return super.chat({ ...opts, extraKwargs: { ...extra, extra_body: { ...extraBody, tools: undefined } } });
+  }
+}
+
 function buildLlm(snapshot: SessionContext['config_snapshot']) {
-  if (snapshot.provider === 'anthropic') return new anthropic.LLM({ model: snapshot.model });
+  if (snapshot.provider === 'anthropic') {
+    return new AnthropicCompatLLM({
+      model: snapshot.model,
+      baseURL: 'https://api.anthropic.com/v1/',
+      apiKey: process.env.ANTHROPIC_API_KEY,
+    });
+  }
   return new openai.LLM({ model: snapshot.model });
 }
 
@@ -110,7 +133,6 @@ export default defineAgent({
       finished = true;
       clearTimeout(wrapTimer);
       clearTimeout(stopTimer);
-      clearTimeout(graceTimer ?? undefined);
       try {
         await backend.complete(sessionId, {
           transcript,
@@ -128,17 +150,18 @@ export default defineAgent({
       ctx.shutdown(reason);
     };
 
-    // --- Disconnect handling: give the student a grace window to rejoin ---
-    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    // --- Disconnect = end. No rejoin/resume: the moment the student leaves the room (back, app
+    // closed/backgrounded, connection lost beyond LiveKit's own transparent reconnect) the interview
+    // ends, the backend closes the room, and the attempt is used. What was said so far is scored.
     ctx.room.on(RoomEvent.ParticipantDisconnected, () => {
-      if (finished) return;
-      graceTimer = setTimeout(() => void finish('disconnect'), DISCONNECT_GRACE_MS);
+      void finish('disconnect');
     });
-    ctx.room.on(RoomEvent.ParticipantConnected, () => {
-      if (graceTimer) {
-        clearTimeout(graceTimer);
-        graceTimer = null;
-      }
+
+    // If the voice pipeline dies (provider error), don't leave the student talking to silence —
+    // end the session; the backend treats reason 'error' as an infra failure (attempt not used).
+    session.on(AgentSessionEventTypes.Close, (ev: CloseEvent) => {
+      if (ev.error) console.error('AgentSession closed with error', ev.error);
+      void finish(ev.reason === 'error' ? 'error' : 'finished');
     });
 
     // --- Wall clock: wrap-up at T−60s, hard stop + goodbye at T ---

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:livekit_client/livekit_client.dart' as lk;
 import 'package:permission_handler/permission_handler.dart';
@@ -12,7 +13,7 @@ import '../theme.dart';
 import 'feedback_report_screen.dart';
 
 /// AI voice interview for a drive's AI module: mic-consent preflight → connect to the LiveKit room
-/// (the backend starts/resumes the session and dispatches the AI interviewer) → live turn-by-turn
+/// (the backend starts a fresh attempt and dispatches the AI interviewer) → live turn-by-turn
 /// transcript with a countdown → score polling → feedback report. Time limit + attempts are
 /// enforced server-side; this screen only reflects them.
 class VoiceInterviewScreen extends StatefulWidget {
@@ -51,15 +52,27 @@ class _VoiceInterviewScreenState extends State<VoiceInterviewScreen> {
   Timer? _pollTimer; // score polling
   int _pollCount = 0;
   bool _scorePending = false;
+  AppLifecycleListener? _lifecycle;
 
   @override
   void initState() {
     super.initState();
     _svc = PrService(context.read<AuthController>().prApi.dio);
+    // No resume: switching away from the app (home, another app, a phone call) ends the interview
+    // and uses the attempt. `inactive` is ignored (it also fires for system sheets/permission prompts).
+    if (!kIsWeb) {
+      _lifecycle = AppLifecycleListener(onStateChange: (state) {
+        if (_step == _Step.live && (state == AppLifecycleState.paused || state == AppLifecycleState.detached)) {
+          _room?.disconnect();
+          _finishToScoring();
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
+    _lifecycle?.dispose();
     _ticker?.cancel();
     _pollTimer?.cancel();
     _listener?.dispose();
@@ -170,7 +183,7 @@ class _VoiceInterviewScreenState extends State<VoiceInterviewScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('End interview?'),
-        content: const Text('Your answers so far will be scored. You cannot rejoin this attempt once ended.'),
+        content: const Text('This ends the interview and uses this attempt. Your answers so far will be scored.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep going')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('End interview')),
@@ -313,6 +326,16 @@ class _VoiceInterviewScreenState extends State<VoiceInterviewScreen> {
         textAlign: TextAlign.center,
         style: TextStyle(fontSize: 13.5, color: PRColors.muted, height: 1.5),
       ),
+      const SizedBox(height: 12),
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        decoration: BoxDecoration(color: PRColors.secondary.withValues(alpha: 0.10), border: Border.all(color: PRColors.secondary.withValues(alpha: 0.35)), borderRadius: BorderRadius.circular(12)),
+        child: const Text(
+          'Once you join, leaving the interview — going back, closing or switching away from the app, or losing connection — ends it and uses this attempt. You cannot rejoin.',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 12.5, color: PRColors.foreground, height: 1.45),
+        ),
+      ),
       if (attemptsLine != null) ...[
         const SizedBox(height: 10),
         Text(attemptsLine, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: PRColors.foreground)),
@@ -329,14 +352,10 @@ class _VoiceInterviewScreenState extends State<VoiceInterviewScreen> {
       ],
       const SizedBox(height: 20),
       FilledButton(
-        onPressed: (widget.interview?.exhausted ?? false) && widget.interview?.activeSessionId == null ? null : _begin,
+        onPressed: (widget.interview?.exhausted ?? false) ? null : _begin,
         style: FilledButton.styleFrom(backgroundColor: PRColors.primary, foregroundColor: Colors.white, minimumSize: const Size(0, 48), padding: const EdgeInsets.symmetric(horizontal: 26), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
         child: Text(
-          (widget.interview?.exhausted ?? false) && widget.interview?.activeSessionId == null
-              ? 'No attempts left'
-              : widget.interview?.activeSessionId != null
-                  ? 'Resume interview'
-                  : 'Join interview',
+          (widget.interview?.exhausted ?? false) ? 'No attempts left' : 'Join interview',
           style: const TextStyle(fontWeight: FontWeight.w600),
         ),
       ),

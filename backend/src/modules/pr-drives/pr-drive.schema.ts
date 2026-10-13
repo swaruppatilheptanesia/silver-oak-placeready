@@ -94,6 +94,7 @@ export const updateDriveSchema = createDriveSchema
 
 export const matrixQuerySchema = paginationSchema.merge(searchSchema).extend({
   bucket: z.enum(['all', 'inprogress', 'cleared', 'dropped', 'notstarted']).default('all'),
+  branch: z.string().trim().max(200).optional(),
 });
 
 export const gradingQuerySchema = paginationSchema.merge(searchSchema).extend({
@@ -102,8 +103,12 @@ export const gradingQuerySchema = paginationSchema.merge(searchSchema).extend({
   blind: z.coerce.boolean().default(false),
 });
 
-export const eligibilityQuerySchema = z.object({
+// Without `limit` the full ranked list is returned (back-compat); with it, the page is sliced.
+export const eligibilityQuerySchema = searchSchema.extend({
   bucket: z.enum(['all', 'eligible', 'borderline', 'notEligible', 'decided']).default('all'),
+  branch: z.string().trim().max(200).optional(),
+  page: z.coerce.number().int().min(1).optional().default(1),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
 });
 
 // ---- Body payloads ----
