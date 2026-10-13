@@ -952,13 +952,13 @@ function OverviewField({ label, value, className }: { label: string; value?: str
   );
 }
 
-type DetailTab = "funnel" | "students" | "eligibility" | "modules" | "grading" | "videos" | "interviews";
+type DetailTab = "modules" | "videos" | "students" | "grading" | "interviews" | "funnel" | "eligibility";
 
 function DriveDetail({ id, onBack, onEdit, onGd, onDone }: {
   id: string; onBack: () => void; onEdit: (id: string) => void; onGd: (id: string) => void; onDone: (name: string, status: string) => void;
 }) {
   const qc = useQueryClient();
-  const [tab, setTab] = useState<DetailTab>("funnel");
+  const [tab, setTab] = useState<DetailTab>("students");
   const driveQuery = useQuery({ queryKey: ["pr", "drive", id], queryFn: () => driveService.get(id) });
   const overviewQuery = useQuery({ queryKey: ["pr", "drive-overview", id], queryFn: () => driveService.getOverview(id) });
   const gradingHeadQuery = useQuery({ queryKey: ["pr", "grading", id, "head"], queryFn: () => driveService.getGrading(id, { limit: 1, status: "all" }) });
@@ -991,14 +991,16 @@ function DriveDetail({ id, onBack, onEdit, onGd, onDone }: {
   const eligibilityText = ovBranches.length ? ovBranches.join(", ") : (ov?.eligible_label ?? drive.eligible) || "All branches";
   const thresholdVal = ov?.threshold ?? drive.threshold;
 
+  // Ordered by the drive's lifecycle: setup (stages, prep videos) → students take it → scoring
+  // (manual grading, AI interviews) → overview (funnel) → final decision (eligibility).
   const tabs: { k: DetailTab; l: string }[] = [
-    { k: "funnel", l: "Funnel" },
-    { k: "students", l: "Students" },
-    { k: "eligibility", l: "Eligibility & approvals" },
     { k: "modules", l: "Modules" },
+    { k: "videos", l: "Videos" },
+    { k: "students", l: "Students" },
     { k: "grading", l: `Grading${pendingN ? ` · ${pendingN}` : ""}` },
     ...(drive.modules.some((m) => m.kind === "ai") ? [{ k: "interviews" as const, l: "AI Interviews" }] : []),
-    { k: "videos", l: "Videos" },
+    { k: "funnel", l: "Funnel" },
+    { k: "eligibility", l: "Eligibility & approvals" },
   ];
 
   return (

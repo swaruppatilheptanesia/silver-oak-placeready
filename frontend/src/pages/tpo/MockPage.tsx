@@ -369,6 +369,15 @@ function SessionReview({ sid, onBack }: { sid: string; onBack: () => void }) {
                 <div key={a.id} className="rounded-[15px] border border-border bg-card p-[18px]">
                   <div className="flex items-baseline gap-2.5"><span className="flex-none font-mono text-[11.5px] font-bold text-primary">Q{i + 1}</span><span className="flex-1 text-sm leading-snug text-foreground">{a.prompt}</span></div>
                   <div className="mt-3.5 flex flex-wrap gap-4">
+                    {a.media_url && a.media_kind === "audio" ? (
+                      <div className="flex w-[260px] flex-none flex-col justify-center gap-3 rounded-[13px] bg-[hsl(150_22%_13%)] p-4">
+                        <div className="flex items-center gap-2 text-[12px] font-semibold text-white/85">
+                          <Mic size={14} />
+                          Audio answer{a.duration_sec ? ` · ${Math.floor(a.duration_sec / 60)}:${String(a.duration_sec % 60).padStart(2, "0")}` : ""}
+                        </div>
+                        <audio controls preload="metadata" src={prMediaSrc(a.media_url)} className="w-full" />
+                      </div>
+                    ) : (
                     <div className="relative aspect-[3/4] w-[200px] flex-none overflow-hidden rounded-[13px] bg-[hsl(150_22%_13%)]">
                       {a.media_url ? (
                         <video controls playsInline src={prMediaSrc(a.media_url)} className="h-full w-full object-cover" />
@@ -376,6 +385,7 @@ function SessionReview({ sid, onBack }: { sid: string; onBack: () => void }) {
                         <div className="flex h-full w-full items-center justify-center text-[11.5px] text-white/70">No recording</div>
                       )}
                     </div>
+                    )}
                     <div className="flex min-w-[240px] flex-1 flex-col gap-2.5">
                       {a.comments.map((c) => (
                         <div key={c.id} className="group border-l-2 border-primary py-0.5 pl-3">
