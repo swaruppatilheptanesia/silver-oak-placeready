@@ -22,3 +22,6 @@ uploads/
 .DS_Store
 .idea/
 .vscode/
+
+# Internal Q&A / notes PDFs (local only)
+docs/AI-Interview-QnA.pdf
