@@ -1565,7 +1565,6 @@ const SESSION_STATUS_LABEL: Record<InterviewSessionRow["status"], string> = {
 };
 
 function AiInterviewsTab({ id, aiModules }: { id: string; aiModules: string[] }) {
-  const qc = useQueryClient();
   const [moduleKey, setModuleKey] = useState<string>(aiModules[0] ?? "");
   const [openId, setOpenId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -1586,16 +1585,6 @@ function AiInterviewsTab({ id, aiModules }: { id: string; aiModules: string[] })
     queryFn: () => interviewService.get(openId!),
     enabled: !!openId,
   });
-  const rescoreMut = useMutation({
-    mutationFn: (sid: string) => interviewService.rescore(sid),
-    onSuccess: (r) => {
-      toast.success(`Rescored — ${r.score}/100`);
-      qc.invalidateQueries({ queryKey: ["pr", "interviews", id] });
-      qc.invalidateQueries({ queryKey: ["pr", "interview", openId] });
-    },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Rescore failed"),
-  });
-
   const rows = listQ.data?.data ?? [];
   const detail = detailQ.data;
 
@@ -1684,11 +1673,6 @@ function AiInterviewsTab({ id, aiModules }: { id: string; aiModules: string[] })
                 <div className="text-sm font-bold text-foreground">{detail.student_name ?? "Student"} · attempt #{detail.attempt_no}</div>
                 <span className="text-xs text-muted-foreground">{detail.config.model ?? "default model"} · {detail.config.time_min ?? "—"} min budget</span>
                 <div className="ml-auto flex items-center gap-2.5">
-                  {["completed", "scored", "expired"].includes(detail.status) && (
-                    <button onClick={() => rescoreMut.mutate(detail.id)} disabled={rescoreMut.isPending} className="h-9 rounded-[9px] border border-border bg-card px-3.5 text-[12.5px] font-semibold text-foreground disabled:opacity-60">
-                      {rescoreMut.isPending ? "Rescoring…" : "Rescore"}
-                    </button>
-                  )}
                   <button onClick={() => setOpenId(null)} className="flex h-9 w-9 items-center justify-center rounded-[9px] border border-border bg-card text-muted-foreground"><X size={15} /></button>
                 </div>
               </div>
