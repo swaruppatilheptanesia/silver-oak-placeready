@@ -27,13 +27,13 @@ export const READINESS_PILLARS: Pillar[] = [
 ];
 const OTHER_PILLAR: Pillar = { key: 'other', label: 'Other', weight: 5, match: () => true };
 
-function pillarFor(stageKey: string): Pillar {
+export function pillarFor(stageKey: string): Pillar {
   const k = norm(stageKey);
   return READINESS_PILLARS.find((p) => p.match(k)) ?? OTHER_PILLAR;
 }
 
 /** 5-tier readiness band (mirrors pr-assessment.service.bandFor). */
-function bandFor(pct: number): string {
+export function bandFor(pct: number): string {
   if (pct >= 91) return 'Highly Recommended';
   if (pct >= 76) return 'Placement Ready';
   if (pct >= 61) return 'Job Ready';

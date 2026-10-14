@@ -795,6 +795,105 @@ export const readinessService = {
     apiClient.get<ReadinessStudentDetail>(`/pr/readiness/students/${studentId}`).then((r) => unwrap(r, "Failed to load student readiness")),
 };
 
+// ============================ Reports (Employability) ============================
+
+export interface ReportAiScores {
+  communication: number | null;
+  technical_accuracy: number | null;
+  confidence: number | null;
+  relevance: number | null;
+  overall: number | null;
+  note: string | null;
+}
+export interface ReportCard {
+  student_id: string;
+  roll: string;
+  name: string;
+  institute: string;
+  course: string;
+  branch: string;
+  batch: string;
+  cgpa: number | null;
+  overall: number;
+  band: string;
+  at_risk: boolean;
+  pillars: Record<string, number>;
+  stages_total: number;
+  drives_total: number;
+  ai: ReportAiScores | null;
+  drive_eligibility: { readiness_avg: number; bucket: "eligible" | "borderline" | "notEligible" } | null;
+  summary: string;
+}
+export interface ReportGroupStat {
+  n: number;
+  mean: number;
+  median: number;
+  at_risk_pct: number;
+  weakest_pillar: string | null;
+}
+export interface ReportRecommendation {
+  title: string;
+  why: string;
+  actions: string[];
+}
+export interface EmployabilityReport {
+  meta: {
+    generated_at: string;
+    scope: { institute: string | null; course: string | null; branch: string | null; batch: string | null; drive_id: string | null };
+    scope_label: string;
+    drive: { id: string; name: string; company: string; threshold: number; type: string } | null;
+    counts: { in_scope: number; assessed: number; not_assessed: number; not_assessed_total: number; meets_drive_cutoff: number | null };
+    pillar_weights: { label: string; weight: number }[];
+    bands: { band: string; min: number }[];
+    at_risk_definition: string;
+    score_basis: string;
+  };
+  pillars: string[];
+  stage_keys: { key: string; pillar: string }[];
+  report_cards: ReportCard[];
+  detailed: { student_id: string; roll: string; name: string; institute: string; branch: string; stages: Record<string, number | null>; ai: ReportAiScores | null }[];
+  cohort: {
+    n: number;
+    mean: number | null;
+    median: number | null;
+    at_risk: number;
+    at_risk_pct: number;
+    band_mix: { band: string; count: number; pct: number }[];
+    pillar_means: { label: string; mean: number; n: number; weight: number }[];
+    by_branch: ({ branch: string } & ReportGroupStat)[];
+    by_institute: ({ institute: string } & ReportGroupStat)[];
+    histogram_deciles: { bucket: string; count: number }[];
+    histogram_bands: { bucket: string; band: string; count: number }[];
+  };
+  analysis: {
+    risk_by_pillar: { label: string; n: number; pct_lt41: number; pct_41_60: number; pct_61_75: number; pct_ge76: number }[];
+    written_vs_live: { definition: string; test_mean: number | null; live_mean: number | null; gap: number | null; r: number | null; n: number };
+    correlations: { a: string; b: string; r: number | null; n: number; indicative: boolean }[];
+    cgpa_vs_overall: { r: number | null; n: number; indicative: boolean };
+    recommendations: ReportRecommendation[];
+  };
+  not_assessed: { roll: string; name: string; institute: string; course: string; branch: string; batch: string; reason: string }[];
+}
+export interface EmployabilityReportParams {
+  institute?: string;
+  course?: string;
+  branch?: string;
+  batch?: string;
+  drive_id?: string;
+  purpose?: "preview" | "download";
+}
+
+export const reportsService = {
+  /** Distinct batches for the scope dropdown. */
+  filters: () =>
+    apiClient.get<{ batches: string[] }>("/pr/reports/employability/filters").then((r) => unwrap(r, "Failed to load report filters")),
+  /** The full Campus Employability Report payload for a scope (preview = no audit row). */
+  employability: (params: EmployabilityReportParams = {}) =>
+    apiClient
+      .get<EmployabilityReport>(`/pr/reports/employability${toQuery(params as Record<string, string | undefined>)}`)
+      .then((r) => unwrap(r, "Failed to build the employability report")),
+};
+
 // ============================ Nudges (Phase 5) ============================
 
 export type NudgeCohort =
