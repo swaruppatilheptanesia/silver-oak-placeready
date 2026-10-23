@@ -411,7 +411,7 @@ const mockGradedAssessment = AsmMetaX(
 // Drive funnel (mirrors sFunnel / metas). Eight stages + a gate divider.
 // ============================================================================
 
-enum StageStatus { passed, completed, failed, notStarted, locked, readonly }
+enum StageStatus { passed, completed, pendingReview, failed, notStarted, locked, readonly }
 
 class GStage {
   final String key; // aptitude / psychometric / technical / hr / techdef / comm / gd

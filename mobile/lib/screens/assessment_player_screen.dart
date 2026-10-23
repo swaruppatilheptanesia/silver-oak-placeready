@@ -401,7 +401,11 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
         const SizedBox(height: 16),
         Center(child: Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.center, children: [
           if (r.band.isNotEmpty) Pill.tone(r.band, bandColor),
-          Pill.tone(r.passed ? 'Cleared the cut-off' : 'Below the cut-off', r.passed ? PRColors.primary : PRColors.secondary),
+          // Written answers still to grade → pass/fail isn't known yet (the stage is held as "Awaiting review").
+          if (r.hasPending)
+            Pill.tone('Awaiting review', PRColors.accentFg)
+          else
+            Pill.tone(r.passed ? 'Cleared the cut-off' : 'Below the cut-off', r.passed ? PRColors.primary : PRColors.secondary),
         ])),
         const SizedBox(height: 22),
         PRCard(radius: 14, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

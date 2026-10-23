@@ -6,6 +6,7 @@ import '../theme.dart';
 import '../widgets/pr_widgets.dart';
 import 'assessment_player_screen.dart';
 import 'mock_interview_screen.dart';
+import 'mock_review_screen.dart';
 import 'practice_videos_screen.dart';
 
 /// Student Practice hub — self-serve, readiness-neutral.
@@ -190,7 +191,14 @@ class _PracticeHubScreenState extends State<PracticeHubScreen> {
     };
     return PRCard(
       radius: 14,
-      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => MockInterviewScreen(interviewId: it.id, interviewName: it.name))).then((_) => _load()),
+      onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => it.sessionId != null && (it.sessionStatus == 'submitted' || it.sessionStatus == 'reviewed')
+                      ? MockReviewScreen(sessionId: it.sessionId!, interviewName: it.name)
+                      : MockInterviewScreen(interviewId: it.id, interviewName: it.name),
+                ),
+              ).then((_) => _load()),
       child: Row(children: [
         Container(width: 40, height: 40, decoration: BoxDecoration(color: PRColors.secondary.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(12)), child: const Icon(Icons.mic_none_rounded, color: PRColors.secondary)),
         const SizedBox(width: 12),

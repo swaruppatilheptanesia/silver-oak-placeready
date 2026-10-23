@@ -1,9 +1,14 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
-import { BusinessRuleError, NotFoundError } from '../../shared/errors';
+import { AuthorizationError, BusinessRuleError, NotFoundError } from '../../shared/errors';
+import { writeAudit } from '../../shared/utils/audit';
+import { getDefaultPermissionFlags } from '../../shared/permissions';
 import { paginate, buildPrismaQuery } from '../../shared/utils/pagination';
 import { souGetEvent, souGetPosting, souGetAdminStudent } from '../../shared/utils/sou-client';
 import { logger } from '../../config/logger';
+import { ensureDrivePapers } from './drive-paper';
+import { buildStudentStages, loadLatestResets, loadUnlocks, needsManualUnlock, normalizeScoreRule } from './stage-lock';
+import { applyManualGrades, attemptsAllowed, reopenManualGrades } from '../pr-assessments/pr-assessment.service';
 import type {
   QueryDrivesInput,
   CreateDriveInput,
@@ -11,7 +16,8 @@ import type {
   MatrixQueryInput,
   GradingQueryInput,
   EligibilityQueryInput,
-  GrantOverrideInput,
+  UnlockStagesInput,
+  ResetAttemptsInput,
   EligibilityDecisionInput,
   SubmitGradingInput,
   GdScoreInput,
@@ -25,6 +31,8 @@ const CELL_STATE: Record<string, { state: string; label: string }> = {
   completed: { state: 'passed', label: 'Cleared' },
   active: { state: 'active', label: 'In progress' },
   readonly: { state: 'active', label: 'In progress' },
+  // Test with written answers submitted, waiting for the grader — not cleared (holds a gate).
+  pending_review: { state: 'active', label: 'Awaiting review' },
   failed: { state: 'dropped', label: 'Dropped off' },
   dropped: { state: 'dropped', label: 'Dropped off' },
   locked: { state: 'locked', label: 'Not started' },
@@ -145,6 +153,9 @@ function moduleCreateData(tenantId: string, driveId: string, m: BuilderModuleInp
     mix_medium: m.mix?.medium ?? null,
     mix_hard: m.mix?.hard ?? null,
     auto_only: m.auto_only,
+    // AI rounds always need a manual unlock (saves AI credits); stored so the setting reads back truthfully.
+    unlock_mode: m.kind === 'ai' ? 'manual' : m.unlock_mode,
+    score_rule: m.score_rule,
     sort_order: m.sort_order ?? index,
     test_type_id: m.test_type_id ?? null,
   };
@@ -414,6 +425,8 @@ export async function duplicateDrive(id: string, tenantId: string, userId: strin
           mix_medium: m.mix_medium,
           mix_hard: m.mix_hard,
           auto_only: m.auto_only,
+          unlock_mode: m.unlock_mode,
+          score_rule: m.score_rule,
           sort_order: m.sort_order,
           test_type_id: m.test_type_id,
         })),
@@ -518,7 +531,7 @@ function studentCgpa(student: StudentRow | undefined): number {
 
 /**
  * Per-student × per-stage matrix. One row per non-excluded registration, joining SOU student data,
- * PrStageResult cells and any PrGateOverride. Supports search (name/roll/cohort) + bucket filter.
+ * PrStageResult cells and the student's stage unlocks (PrStageUnlock). Supports search + bucket filter.
  * @returns { data, pagination, bucket_counts }
  * @throws NotFoundError PR_DRIVE_NOT_FOUND
  */
@@ -532,23 +545,31 @@ export async function getStudentsMatrix(id: string, tenantId: string, query: Mat
   });
   const studentIds = registrations.map((r) => r.student_id);
 
-  const [students, stageResults, overrides] = await Promise.all([
+  const [students, stageResults, unlockRows] = await Promise.all([
     fetchStudents(studentIds),
     prisma.prStageResult.findMany({ where: { tenant_id: tenantId, drive_id: id } }),
-    prisma.prGateOverride.findMany({ where: { tenant_id: tenantId, drive_id: id } }),
+    prisma.prStageUnlock.findMany({ where: { tenant_id: tenantId, drive_id: id }, orderBy: { created_at: 'asc' } }),
   ]);
+  const moduleByKey = new Map(drive.modules.map((m) => [m.key, m]));
 
   const resultByKey = new Map<string, string>(); // `${student}::${stage}` -> status
   stageResults.forEach((r) => resultByKey.set(`${r.student_id}::${r.stage_key}`, r.status));
-  const overrideByStudent = new Map(overrides.map((o) => [o.student_id, o]));
+  const unlocksByStudent = new Map<string, typeof unlockRows>();
+  unlockRows.forEach((u) => unlocksByStudent.set(u.student_id, [...(unlocksByStudent.get(u.student_id) ?? []), u]));
 
   const n = stages.length;
   const rows = registrations.map((reg) => {
     const student = students.get(reg.student_id);
+    const myUnlocks = unlocksByStudent.get(reg.student_id) ?? [];
     const cells = stages.map((stage) => {
       const status = resultByKey.get(`${reg.student_id}::${stage}`);
       const mapped = status ? CELL_STATE[status] ?? CELL_STATE.locked : CELL_STATE.locked;
-      return { stage, gate: gates[stage] ?? null, state: mapped.state, label: mapped.label };
+      const m = moduleByKey.get(stage);
+      const manual = m ? needsManualUnlock(m) : false;
+      const unlocked = myUnlocks.some((u) => u.stage_key === stage);
+      // Not attempted yet: say whether it is waiting for an admin unlock or already unlocked.
+      const label = status ? mapped.label : unlocked ? 'Unlocked' : manual ? 'Awaiting unlock' : mapped.label;
+      return { stage, kind: m?.kind ?? 'auto', gate: gates[stage] ?? null, state: mapped.state, label, manual, unlocked };
     });
     const depth = cells.filter((c) => c.state === 'passed').length;
     const hasDropped = cells.some((c) => c.state === 'dropped');
@@ -566,7 +587,6 @@ export async function getStudentsMatrix(id: string, tenantId: string, query: Mat
           : bucket === 'inprogress'
             ? 'In progress'
             : 'Not started';
-    const override = overrideByStudent.get(reg.student_id);
     return {
       student_id: reg.student_id,
       name: student?.full_name ?? 'Unknown',
@@ -578,8 +598,9 @@ export async function getStudentsMatrix(id: string, tenantId: string, query: Mat
       depth,
       cleared: `${depth}/${n}`,
       statusLabel,
-      granted: !!override,
-      grantReason: override?.reason ?? null,
+      granted: myUnlocks.length > 0,
+      grantReason: myUnlocks.length ? myUnlocks[myUnlocks.length - 1].reason : null,
+      unlocks: myUnlocks.map((u) => ({ stage: u.stage_key, reason: u.reason, by: u.granted_by_name, at: u.created_at })),
     };
   });
 
@@ -609,34 +630,234 @@ export async function getStudentsMatrix(id: string, tenantId: string, query: Mat
   };
 }
 
-/**
- * Grant (upsert) a gate override for each supplied student on a drive.
- * @throws NotFoundError PR_DRIVE_NOT_FOUND
- * @returns { granted: count }
- */
-export async function grantOverride(id: string, tenantId: string, userId: string, data: GrantOverrideInput) {
-  await requireDrive(id, tenantId);
-  const ids = Array.from(new Set(data.student_ids));
-  await prisma.$transaction(
-    ids.map((studentId) =>
-      prisma.prGateOverride.upsert({
-        where: { drive_id_student_id: { drive_id: id, student_id: studentId } },
-        create: { tenant_id: tenantId, drive_id: id, student_id: studentId, reason: data.reason, granted_by: userId },
-        update: { reason: data.reason, granted_by: userId },
-      }),
-    ),
-  );
-  return { granted: ids.length };
+/** The staff member acting on stage unlocks / resets (audited, and Head-only checks for AI rounds). */
+export interface StaffActor {
+  id: string;
+  name?: string | null;
+  email?: string | null;
+  role: string;
 }
 
 /**
- * Revoke a student's gate override on a drive.
- * @throws NotFoundError PR_DRIVE_NOT_FOUND
+ * AI rounds cost AI credits, so only the TPO Head may unlock or reset them — the `pr_overrides:approve`
+ * permission (TPO Admin + Super Admin by default; TPO Coordinators don't have it).
  */
-export async function revokeOverride(id: string, studentId: string, tenantId: string) {
-  await requireDrive(id, tenantId);
-  await prisma.prGateOverride.deleteMany({ where: { tenant_id: tenantId, drive_id: id, student_id: studentId } });
+export function canManageAiRounds(role: string): boolean {
+  return role === 'super_admin' || getDefaultPermissionFlags(role, 'pr_overrides').can_approve;
+}
+
+async function auditBestEffort(tenantId: string, actor: StaffActor, action: string, target: string, reason: string, meta: Record<string, unknown>) {
+  try {
+    await writeAudit(tenantId, { id: actor.id, email: actor.email ?? undefined, role: actor.role }, {
+      action,
+      target,
+      target_type: 'drive',
+      reason,
+      tier: 'privileged',
+      meta,
+    });
+  } catch {
+    /* best-effort */
+  }
+}
+
+/**
+ * Unlock a stage for each supplied student (PrStageUnlock upsert). With `stage_key` every student gets that
+ * stage; without it each student's NEXT LOCKED stage is unlocked ("Allow to next gate") and students with
+ * nothing locked are skipped. An unlock also lets the student past an uncleared gate before it.
+ * AI stages need the TPO Head (`canManageAiRounds`): an explicit AI `stage_key` is rejected with 403;
+ * in "next locked stage" mode a non-Head's AI targets are skipped and counted in `skipped_ai`.
+ * @throws NotFoundError PR_DRIVE_NOT_FOUND / PR_STAGE_NOT_FOUND
+ * @throws AuthorizationError PR_AI_UNLOCK_HEAD_ONLY
+ */
+export async function unlockStages(id: string, tenantId: string, actor: StaffActor, data: UnlockStagesInput) {
+  const drive = await requireDrive(id, tenantId);
+  const moduleByKey = new Map(drive.modules.map((m) => [m.key, m]));
+  const headOk = canManageAiRounds(actor.role);
+  if (data.stage_key) {
+    const m = moduleByKey.get(data.stage_key);
+    if (!m) throw new NotFoundError('Stage', 'PR_STAGE_NOT_FOUND');
+    if (m.kind === 'ai' && !headOk) {
+      throw new AuthorizationError('Only the TPO Head can unlock AI rounds.', 'PR_AI_UNLOCK_HEAD_ONLY');
+    }
+  }
+
+  const ids = Array.from(new Set(data.student_ids));
+  const [registrations, results, unlockRows] = await Promise.all([
+    prisma.prDriveRegistration.findMany({ where: { drive_id: id, excluded: false, student_id: { in: ids } }, select: { student_id: true } }),
+    prisma.prStageResult.findMany({ where: { tenant_id: tenantId, drive_id: id, student_id: { in: ids } } }),
+    prisma.prStageUnlock.findMany({ where: { tenant_id: tenantId, drive_id: id, student_id: { in: ids } }, select: { student_id: true, stage_key: true } }),
+  ]);
+  const registered = new Set(registrations.map((r) => r.student_id));
+
+  const targets: { student_id: string; stage_key: string }[] = [];
+  let skippedAi = 0;
+  for (const sid of ids) {
+    if (!registered.has(sid)) continue;
+    if (data.stage_key) {
+      targets.push({ student_id: sid, stage_key: data.stage_key });
+      continue;
+    }
+    const resultMap = new Map<string, StudentStageResult>(
+      results.filter((r) => r.student_id === sid).map((r) => [r.stage_key, { status: r.status, score: r.score }]),
+    );
+    const unlocks = new Set(unlockRows.filter((u) => u.student_id === sid).map((u) => u.stage_key));
+    const next = buildStudentStages(drive.modules.filter((m) => m.enabled), resultMap, undefined, unlocks).stages.find((st) => st.locked);
+    if (!next) continue;
+    if (next.kind === 'ai' && !headOk) {
+      skippedAi += 1;
+      continue;
+    }
+    targets.push({ student_id: sid, stage_key: next.key });
+  }
+
+  if (targets.length) {
+    await prisma.$transaction(
+      targets.map((t) =>
+        prisma.prStageUnlock.upsert({
+          where: { drive_id_student_id_stage_key: { drive_id: id, student_id: t.student_id, stage_key: t.stage_key } },
+          create: { tenant_id: tenantId, drive_id: id, student_id: t.student_id, stage_key: t.stage_key, reason: data.reason, granted_by: actor.id, granted_by_name: actor.name ?? null },
+          update: { reason: data.reason, granted_by: actor.id, granted_by_name: actor.name ?? null },
+        }),
+      ),
+    );
+    await auditBestEffort(tenantId, actor, 'stage.unlock', id, data.reason, { stage_key: data.stage_key ?? 'next_locked', targets });
+  }
+  return { unlocked: targets.length, skipped: ids.length - targets.length - skippedAi, skipped_ai: skippedAi };
+}
+
+/**
+ * Revoke a student's unlock on one stage (the stage re-locks if it needs a manual unlock or sits behind
+ * an uncleared gate). AI stages are Head-only.
+ * @throws NotFoundError PR_DRIVE_NOT_FOUND
+ * @throws AuthorizationError PR_AI_UNLOCK_HEAD_ONLY
+ */
+export async function revokeUnlock(id: string, studentId: string, stageKey: string, tenantId: string, actor: StaffActor) {
+  const drive = await requireDrive(id, tenantId);
+  const m = drive.modules.find((x) => x.key === stageKey);
+  if (m?.kind === 'ai' && !canManageAiRounds(actor.role)) {
+    throw new AuthorizationError('Only the TPO Head can manage AI round unlocks.', 'PR_AI_UNLOCK_HEAD_ONLY');
+  }
+  const res = await prisma.prStageUnlock.deleteMany({ where: { tenant_id: tenantId, drive_id: id, student_id: studentId, stage_key: stageKey } });
+  if (res.count) await auditBestEffort(tenantId, actor, 'stage.unlock_revoke', id, 'Unlock revoked', { student_id: studentId, stage_key: stageKey });
   return { success: true };
+}
+
+/**
+ * Reset a student's attempt budget on a test / AI stage: only attempts started after the reset count, so
+ * they get the full module budget again. Earlier attempts stay as history (and still feed the score rule).
+ * AI stages are Head-only.
+ * @throws NotFoundError PR_DRIVE_NOT_FOUND / PR_STAGE_NOT_FOUND
+ * @throws BusinessRuleError PR_STAGE_NO_ATTEMPTS (manual/GD stages have no attempts)
+ * @throws AuthorizationError PR_AI_UNLOCK_HEAD_ONLY
+ */
+export async function resetAttempts(
+  id: string,
+  studentId: string,
+  stageKey: string,
+  tenantId: string,
+  actor: StaffActor,
+  data: ResetAttemptsInput,
+) {
+  const drive = await requireDrive(id, tenantId);
+  const m = drive.modules.find((x) => x.key === stageKey);
+  if (!m) throw new NotFoundError('Stage', 'PR_STAGE_NOT_FOUND');
+  if (m.kind === 'manual') throw new BusinessRuleError('This stage is scored manually and has no attempts.', 'PR_STAGE_NO_ATTEMPTS');
+  if (m.kind === 'ai' && !canManageAiRounds(actor.role)) {
+    throw new AuthorizationError('Only the TPO Head can reset AI round attempts.', 'PR_AI_UNLOCK_HEAD_ONLY');
+  }
+  const registration = await prisma.prDriveRegistration.findFirst({ where: { drive_id: id, student_id: studentId, excluded: false }, select: { id: true } });
+  if (!registration) throw new NotFoundError('Student', 'PR_STUDENT_NOT_IN_DRIVE');
+  const reset = await prisma.prAttemptReset.create({
+    data: { tenant_id: tenantId, drive_id: id, student_id: studentId, stage_key: stageKey, reason: data.reason, reset_by: actor.id, reset_by_name: actor.name ?? null },
+  });
+  await auditBestEffort(tenantId, actor, 'stage.attempts_reset', id, data.reason, { student_id: studentId, stage_key: stageKey });
+  return { id: reset.id, reset_at: reset.created_at };
+}
+
+/**
+ * One student's full attempt history on a drive, per stage: budget (used since the latest reset), score
+ * rule + stage score/status, unlock, resets and every attempt (tests: PrAttempt; AI: interview sessions).
+ * @throws NotFoundError PR_DRIVE_NOT_FOUND / PR_STUDENT_NOT_IN_DRIVE
+ */
+export async function getStudentAttempts(id: string, studentId: string, tenantId: string) {
+  const drive = await requireDrive(id, tenantId);
+  const registration = await prisma.prDriveRegistration.findFirst({ where: { drive_id: id, student_id: studentId, excluded: false }, select: { id: true } });
+  if (!registration) throw new NotFoundError('Student', 'PR_STUDENT_NOT_IN_DRIVE');
+
+  const [students, results, unlocks, resets, papers, sessions] = await Promise.all([
+    fetchStudents([studentId]),
+    prisma.prStageResult.findMany({ where: { tenant_id: tenantId, drive_id: id, student_id: studentId } }),
+    prisma.prStageUnlock.findMany({ where: { tenant_id: tenantId, drive_id: id, student_id: studentId } }),
+    prisma.prAttemptReset.findMany({ where: { tenant_id: tenantId, drive_id: id, student_id: studentId }, orderBy: { created_at: 'asc' } }),
+    prisma.prAssessment.findMany({ where: { tenant_id: tenantId, drive_id: id }, select: { id: true, module_key: true } }),
+    prisma.prInterviewSession.findMany({
+      where: { tenant_id: tenantId, drive_id: id, student_id: studentId },
+      orderBy: { created_at: 'asc' },
+      select: { id: true, module_key: true, status: true, score: true, created_at: true, scored_at: true },
+    }),
+  ]);
+  const paperByModule = new Map(papers.filter((p) => p.module_key).map((p) => [p.module_key as string, p.id]));
+  const attempts = papers.length
+    ? await prisma.prAttempt.findMany({
+        where: { tenant_id: tenantId, student_id: studentId, assessment_id: { in: papers.map((p) => p.id) } },
+        orderBy: { started_at: 'asc' },
+        select: { id: true, assessment_id: true, status: true, pct: true, started_at: true, submitted_at: true, review_pending: true },
+      })
+    : [];
+  const INTERVIEW_CONSUMING = new Set(['active', 'completed', 'scored', 'expired']);
+
+  const stages = [...drive.modules]
+    .filter((m) => m.enabled)
+    .sort((a, b) => a.sort_order - b.sort_order)
+    .map((m) => {
+      const result = results.find((r) => r.stage_key === m.key);
+      const unlock = unlocks.find((u) => u.stage_key === m.key);
+      const stageResets = resets.filter((r) => r.stage_key === m.key);
+      const lastReset = stageResets.length ? stageResets[stageResets.length - 1].created_at : null;
+      const counts = (at: Date) => !lastReset || at > lastReset;
+
+      let rows: { id: string; no: number; started_at: Date; finished_at: Date | null; score: number | null; status: string; counted: boolean }[] = [];
+      if (m.kind === 'ai') {
+        rows = sessions
+          .filter((x) => x.module_key === m.key && INTERVIEW_CONSUMING.has(x.status))
+          .map((x, i) => ({ id: x.id, no: i + 1, started_at: x.created_at, finished_at: x.scored_at, score: x.score, status: x.status, counted: counts(x.created_at) }));
+      } else if (m.kind === 'auto') {
+        const paperId = paperByModule.get(m.key);
+        rows = attempts
+          .filter((a) => a.assessment_id === paperId)
+          .map((a, i) => ({
+            id: a.id,
+            no: i + 1,
+            started_at: a.started_at,
+            finished_at: a.submitted_at,
+            score: a.status === 'graded' ? a.pct : null,
+            status: a.status === 'submitted' && a.review_pending > 0 ? 'pending_review' : a.status,
+            counted: counts(a.started_at),
+          }));
+      }
+      return {
+        stage_key: m.key,
+        kind: m.kind,
+        manual_unlock: needsManualUnlock(m),
+        score_rule: normalizeScoreRule(m.score_rule),
+        attempts_allowed: m.kind === 'manual' ? null : attemptsAllowed(m.attempts),
+        attempts_used: rows.filter((r) => r.counted).length,
+        status: result?.status ?? 'notStarted',
+        score: result?.score ?? null,
+        unlock: unlock ? { reason: unlock.reason, by: unlock.granted_by_name, at: unlock.created_at } : null,
+        resets: stageResets.map((r) => ({ reason: r.reason, by: r.reset_by_name, at: r.created_at })),
+        attempts: rows,
+      };
+    });
+
+  const student = students.get(studentId);
+  return {
+    student_id: studentId,
+    name: student?.full_name ?? 'Unknown',
+    roll: student?.enrollment_number ?? '',
+    stages,
+  };
 }
 
 /** Readiness for a student = avg of their non-null stage scores on this drive, rounded; 0 if none. */
@@ -798,22 +1019,38 @@ export async function getGrading(id: string, tenantId: string, query: GradingQue
     }),
   ]);
 
-  // questions per module (flatten assessment sections), keyed by assessment.module_key
+  // Questions to grade per module = the paper's written ones (eval manual/ai). Auto-scored questions are
+  // already marked by the engine — the grader only sees their total (auto_earned / auto_possible).
   const questionsByModule = new Map<string, { id: string; prompt: string; marks: number }[]>();
+  const marksByQuestion = new Map<string, number>();
   assessments.forEach((a) => {
     if (!a.module_key) return;
-    const qs = a.sections.flatMap((s) => s.questions.map((q) => ({ id: q.id, prompt: q.prompt, marks: q.marks })));
+    a.sections.forEach((s) => s.questions.forEach((q) => marksByQuestion.set(q.id, q.marks)));
+    const qs = a.sections.flatMap((s) => s.questions.filter((q) => q.eval !== 'auto').map((q) => ({ id: q.id, prompt: q.prompt, marks: q.marks })));
     questionsByModule.set(a.module_key, (questionsByModule.get(a.module_key) ?? []).concat(qs));
   });
 
-  // answer response per (student, module, questionId)
+  // answer response per (student, module, questionId) + the auto-scored part — from the student's LATEST
+  // submitted attempt (oldest first so the newest overwrites).
   const answersByStudentModule = new Map<string, Map<string, Prisma.JsonValue>>();
-  attempts.forEach((att) => {
-    const key = `${att.student_id}::${att.assessment.module_key ?? ''}`;
-    const map = answersByStudentModule.get(key) ?? new Map<string, Prisma.JsonValue>();
-    att.answers.forEach((ans) => map.set(ans.question_id, ans.response));
-    answersByStudentModule.set(key, map);
-  });
+  const autoByStudentModule = new Map<string, { earned: number; possible: number }>();
+  attempts
+    .filter((att) => att.status === 'submitted' || att.status === 'graded')
+    .sort((a, b) => (a.submitted_at?.getTime() ?? 0) - (b.submitted_at?.getTime() ?? 0))
+    .forEach((att) => {
+      const key = `${att.student_id}::${att.assessment.module_key ?? ''}`;
+      const map = new Map<string, Prisma.JsonValue>();
+      const auto = { earned: 0, possible: 0 };
+      att.answers.forEach((ans) => {
+        map.set(ans.question_id, ans.response);
+        if (ans.auto_frac !== null) {
+          auto.earned += ans.awarded ?? 0;
+          auto.possible += marksByQuestion.get(ans.question_id) ?? 0;
+        }
+      });
+      answersByStudentModule.set(key, map);
+      autoByStudentModule.set(key, auto);
+    });
 
   const subByKey = new Map(submissions.map((s) => [`${s.student_id}::${s.module_key}`, s]));
 
@@ -832,6 +1069,8 @@ export async function getGrading(id: string, tenantId: string, query: GradingQue
         released: sub?.released ?? false,
         scores,
         questions_available: qs.length > 0,
+        submitted: answers !== undefined,
+        auto: autoByStudentModule.get(`${sid}::${m.key}`) ?? null,
         questions: qs.map((q) => ({
           id: q.id,
           prompt: q.prompt,
@@ -900,6 +1139,9 @@ export async function submitGrading(
       throw new BusinessRuleError(`Invalid score for question ${qid}`, 'PR_GRADING_SCORE_INVALID');
     }
   }
+  // Test papers with written questions: fold the marks into the attempt + stage result (passed/failed vs
+  // the gate). Runs first so an invalid score / missing attempt rejects before the sheet is marked done.
+  await applyManualGrades(tenantId, id, studentId, moduleKey, data.scores);
   const submission = await prisma.prGradeSubmission.upsert({
     where: { drive_id_student_id_module_key: { drive_id: id, student_id: studentId, module_key: moduleKey } },
     create: {
@@ -941,6 +1183,7 @@ export async function reopenGrading(
     },
     update: { done: false, released: false, graded_by: userId },
   });
+  await reopenManualGrades(tenantId, id, studentId, moduleKey);
   return submission;
 }
 
@@ -1085,46 +1328,9 @@ export async function getVideos(id: string, tenantId: string) {
 // their own name/roll from SOU directly; here we only return drive + their own progress.
 // ---------------------------------------------------------------------------
 
-/** Stage statuses that count as "cleared" (a passed or completed stage). */
-const CLEARED_STATUSES = new Set(['passed', 'completed']);
-
+// Stage lock logic (gates + manual unlocks) lives in ./stage-lock (shared with assessments/interviews).
+export { buildStudentStages };
 type StudentStageResult = { status: string; score: number | null };
-
-/**
- * Build a student's ordered stage list for one drive from its modules + the student's stage results.
- * A gate that isn't cleared locks every stage after it. When `assessmentByModule` is provided each
- * stage carries the assessment id to launch (or null).
- */
-export function buildStudentStages(
-  modules: DriveWithModules['modules'],
-  results: Map<string, StudentStageResult>,
-  assessmentByModule?: Map<string, string>,
-) {
-  const ordered = [...modules].sort((a, b) => a.sort_order - b.sort_order);
-  let gateBlocked = false;
-  const stages = ordered.map((m) => {
-    const r = results.get(m.key);
-    const status = r?.status ?? 'notStarted';
-    const locked = gateBlocked;
-    if (m.is_gate && !CLEARED_STATUSES.has(status)) gateBlocked = true; // locks everything after
-    return {
-      key: m.key,
-      kind: m.kind,
-      is_gate: m.is_gate,
-      gate_threshold: m.gate_threshold,
-      status,
-      score: r?.score ?? null,
-      locked,
-      assessment_id: assessmentByModule ? assessmentByModule.get(m.key) ?? null : null,
-    };
-  });
-  const total = stages.length;
-  const cleared = stages.filter((s) => CLEARED_STATUSES.has(s.status)).length;
-  const gateCleared = ordered
-    .filter((m) => m.is_gate)
-    .every((m) => CLEARED_STATUSES.has(results.get(m.key)?.status ?? 'notStarted'));
-  return { stages, total, cleared, gateCleared };
-}
 
 /**
  * Drives the student is registered to (non-excluded) + their per-stage progress.
@@ -1147,6 +1353,12 @@ export async function getMyDrives(tenantId: string, studentId: string) {
     }),
     prisma.prStageResult.findMany({ where: { tenant_id: tenantId, student_id: studentId, drive_id: { in: driveIds } } }),
   ]);
+  const unlockRows = await prisma.prStageUnlock.findMany({
+    where: { tenant_id: tenantId, student_id: studentId, drive_id: { in: driveIds } },
+    select: { drive_id: true, stage_key: true },
+  });
+  const unlocksByDrive = new Map<string, Set<string>>();
+  unlockRows.forEach((u) => unlocksByDrive.set(u.drive_id, (unlocksByDrive.get(u.drive_id) ?? new Set<string>()).add(u.stage_key)));
 
   const resultsByDrive = new Map<string, Map<string, StudentStageResult>>();
   results.forEach((r) => {
@@ -1157,7 +1369,7 @@ export async function getMyDrives(tenantId: string, studentId: string) {
 
   return {
     data: drives.map((d) => {
-      const built = buildStudentStages(d.modules, resultsByDrive.get(d.id) ?? new Map());
+      const built = buildStudentStages(d.modules, resultsByDrive.get(d.id) ?? new Map(), undefined, unlocksByDrive.get(d.id));
       return {
         id: d.id,
         name: d.name,
@@ -1208,7 +1420,7 @@ export async function getMyDriveDetail(id: string, tenantId: string, studentId: 
   if (!registration) throw new NotFoundError('Drive', 'PR_DRIVE_NOT_FOUND');
 
   const drive = await requireDrive(id, tenantId);
-  const [results, assessments, videos, interviewSessions] = await Promise.all([
+  const [results, assessments, videos, interviewSessions, unlocks, latestResets] = await Promise.all([
     prisma.prStageResult.findMany({ where: { tenant_id: tenantId, student_id: studentId, drive_id: id } }),
     prisma.prAssessment.findMany({
       where: { tenant_id: tenantId, drive_id: id },
@@ -1219,8 +1431,10 @@ export async function getMyDriveDetail(id: string, tenantId: string, studentId: 
     prisma.prInterviewSession.findMany({
       where: { tenant_id: tenantId, drive_id: id, student_id: studentId },
       orderBy: { created_at: 'desc' },
-      select: { module_key: true, status: true },
+      select: { module_key: true, status: true, created_at: true },
     }),
+    loadUnlocks(tenantId, id, studentId),
+    loadLatestResets(tenantId, id, studentId),
   ]);
 
   const resultsMap = new Map<string, StudentStageResult>(results.map((r) => [r.stage_key, { status: r.status, score: r.score }]));
@@ -1228,15 +1442,44 @@ export async function getMyDriveDetail(id: string, tenantId: string, studentId: 
   assessments.forEach((a) => {
     if (a.module_key && !assessmentByModule.has(a.module_key)) assessmentByModule.set(a.module_key, a.id);
   });
+  // Bank-backed test stages with no paper yet get one built from the module's bank config (shared by all
+  // students). Only for live drives so a Draft's config can still change before anyone sits the test.
+  if (drive.status === 'Published') {
+    const builtPapers = await ensureDrivePapers(tenantId, drive, new Set(assessmentByModule.keys()));
+    builtPapers.forEach((aid, key) => assessmentByModule.set(key, aid));
+  }
 
-  const built = buildStudentStages(drive.modules, resultsMap, assessmentByModule);
+  const built = buildStudentStages(drive.modules, resultsMap, assessmentByModule, unlocks);
 
   // AI stages carry their interview launch info (time + attempts budget) so the mobile app can launch
   // a voice interview without an assessment_id. No resume — every launch is a fresh attempt.
   const ATTEMPT_CONSUMING = new Set(['active', 'completed', 'scored', 'expired']);
   const moduleByKey = new Map(drive.modules.map((m) => [m.key, m]));
+  // Test stages carry their attempt budget too (every started attempt counts — see startAttempt).
+  const paperIds = [...new Set(built.stages.map((s) => s.assessment_id).filter((x): x is string => !!x))];
+  // Every started attempt counts — except those before an admin attempt reset on that stage.
+  const paperAttempts = paperIds.length
+    ? await prisma.prAttempt.findMany({
+        where: { tenant_id: tenantId, student_id: studentId, assessment_id: { in: paperIds } },
+        select: { assessment_id: true, started_at: true },
+      })
+    : [];
+  const sinceReset = (stageKey: string, at: Date) => {
+    const reset = latestResets.get(stageKey);
+    return !reset || at > reset;
+  };
   const stages = built.stages.map((s) => {
-    if (s.kind !== 'ai') return s;
+    if (s.kind !== 'ai') {
+      if (!s.assessment_id) return s;
+      const m = moduleByKey.get(s.key);
+      return {
+        ...s,
+        attempts: {
+          attempts_allowed: attemptsAllowed(m?.attempts),
+          attempts_used: paperAttempts.filter((a) => a.assessment_id === s.assessment_id && sinceReset(s.key, a.started_at)).length,
+        },
+      };
+    }
     const m = moduleByKey.get(s.key);
     const mine = interviewSessions.filter((x) => x.module_key === s.key);
     const allowed = (m?.attempts ?? 1) === 99 ? null : m?.attempts ?? 1;
@@ -1245,7 +1488,7 @@ export async function getMyDriveDetail(id: string, tenantId: string, studentId: 
       interview: {
         time_min: m?.time_min ?? 15,
         attempts_allowed: allowed, // null = unlimited
-        attempts_used: mine.filter((x) => ATTEMPT_CONSUMING.has(x.status)).length,
+        attempts_used: mine.filter((x) => ATTEMPT_CONSUMING.has(x.status) && sinceReset(s.key, x.created_at)).length,
       },
     };
   });

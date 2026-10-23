@@ -126,19 +126,44 @@ export async function getStudentsMatrix(req: Request, res: Response, next: NextF
   }
 }
 
-/** POST /:id/students/grant-override — bulk gate override. */
-export async function grantOverride(req: Request, res: Response, next: NextFunction) {
+function staffActor(req: Request): service.StaffActor {
+  return { id: req.user!.id, name: req.user!.name, email: req.user!.email, role: req.user!.role };
+}
+
+/** POST /:id/students/unlock — unlock a stage (or each student's next locked stage) for students. */
+export async function unlockStages(req: Request, res: Response, next: NextFunction) {
   try {
-    res.json(await service.grantOverride(param(req, 'id'), req.user!.tenant_id, req.user!.id, req.validated!.body as any));
+    res.json(await service.unlockStages(param(req, 'id'), req.user!.tenant_id, staffActor(req), req.validated!.body as any));
   } catch (err) {
     next(err);
   }
 }
 
-/** DELETE /:id/students/:studentId/override — revoke a gate override. */
-export async function revokeOverride(req: Request, res: Response, next: NextFunction) {
+/** DELETE /:id/students/:studentId/unlock/:stageKey — revoke a stage unlock. */
+export async function revokeUnlock(req: Request, res: Response, next: NextFunction) {
   try {
-    res.json(await service.revokeOverride(param(req, 'id'), param(req, 'studentId'), req.user!.tenant_id));
+    res.json(await service.revokeUnlock(param(req, 'id'), param(req, 'studentId'), param(req, 'stageKey'), req.user!.tenant_id, staffActor(req)));
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** POST /:id/students/:studentId/stages/:stageKey/reset-attempts — give the full attempt budget again. */
+export async function resetAttempts(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json(
+      await service.resetAttempts(param(req, 'id'), param(req, 'studentId'), param(req, 'stageKey'), req.user!.tenant_id, staffActor(req), req.validated!.body as any),
+    );
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** GET /:id/students/:studentId/attempts — per-stage attempt history, unlock, resets, score rule. */
+export async function getStudentAttempts(req: Request, res: Response, next: NextFunction) {
+  try {
+    const data = await service.getStudentAttempts(param(req, 'id'), param(req, 'studentId'), req.user!.tenant_id);
+    res.json({ ...data, can_manage_ai: service.canManageAiRounds(req.user!.role) });
   } catch (err) {
     next(err);
   }

@@ -7,6 +7,7 @@ import { logger } from '../../config/logger';
 import { BusinessRuleError, NotFoundError } from '../../shared/errors';
 import { getAiModel, DEFAULT_AI_MODEL } from '../../shared/ai-models';
 import { recomputeStudentReadiness } from '../pr-readiness/pr-readiness.service';
+import { ruleScore } from '../pr-drives/stage-lock';
 import { buildScoringPrompt, type SnapshotBankQuestion } from './pr-interview.prompt';
 import type { TranscriptTurn } from './pr-interview.schema';
 
@@ -117,11 +118,19 @@ export async function scoreInterviewSession(sessionId: string): Promise<{ score:
 
   const score = breakdown.overall;
 
-  // Resolve the module for gate semantics (loose key join, same as the rest of the drive domain).
+  // Resolve the module for gate semantics + score rule (loose key join, same as the rest of the drive domain).
   const module = await prisma.prDriveModule.findFirst({
     where: { drive_id: session.drive_id, key: session.module_key },
   });
-  const stageStatus = module?.is_gate ? (score >= (module.gate_threshold ?? 60) ? 'passed' : 'failed') : 'completed';
+  // Stage score = the module's rule (highest / average / latest) over ALL this student's scored attempts,
+  // including this one (attempts before an attempt reset still count).
+  const earlier = await prisma.prInterviewSession.findMany({
+    where: { drive_id: session.drive_id, student_id: session.student_id, module_key: session.module_key, status: 'scored', id: { not: session.id }, score: { not: null } },
+    orderBy: { created_at: 'asc' },
+    select: { score: true, created_at: true },
+  });
+  const stageScore = ruleScore(module?.score_rule, [...earlier.map((e) => e.score as number), score]) ?? score;
+  const stageStatus = module?.is_gate ? (stageScore >= (module.gate_threshold ?? 60) ? 'passed' : 'failed') : 'completed';
 
   await prisma.$transaction([
     prisma.prInterviewSession.update({
@@ -148,9 +157,9 @@ export async function scoreInterviewSession(sessionId: string): Promise<{ score:
         student_id: session.student_id,
         stage_key: session.module_key,
         status: stageStatus,
-        score,
+        score: stageScore,
       },
-      update: { status: stageStatus, score },
+      update: { status: stageStatus, score: stageScore },
     }),
   ]);
 

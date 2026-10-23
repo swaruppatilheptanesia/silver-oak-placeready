@@ -9,6 +9,7 @@ import {
   createQuestionSchema,
   updateQuestionSchema,
   bulkImportSchema,
+  copyQuestionsSchema,
   bankIdParamSchema,
   questionIdParamSchema,
 } from './pr-question-bank.schema';
@@ -57,6 +58,13 @@ router.post(
   validate(bankIdParamSchema, 'params'),
   validate(bulkImportSchema),
   ctrl.bulkImport,
+);
+router.post(
+  '/question-banks/:id/copy-questions',
+  requirePermission('pr_question_banks', 'create'),
+  validate(bankIdParamSchema, 'params'),
+  validate(copyQuestionsSchema),
+  ctrl.copyQuestions,
 );
 router.put(
   '/questions/:questionId',

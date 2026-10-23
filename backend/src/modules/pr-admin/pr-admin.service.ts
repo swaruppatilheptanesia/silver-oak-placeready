@@ -244,6 +244,8 @@ export async function executeDeletion(tenantId: string, actor: AuditActor, id: s
     prisma.prMockSession.deleteMany({ where: w }),
     prisma.prDriveRegistration.deleteMany({ where: w }),
     prisma.prGateOverride.deleteMany({ where: w }),
+    prisma.prStageUnlock.deleteMany({ where: w }),
+    prisma.prAttemptReset.deleteMany({ where: w }),
     prisma.prEligibilityDecision.deleteMany({ where: w }),
     prisma.prGdScore.deleteMany({ where: w }),
     prisma.prGradeSubmission.deleteMany({ where: w }),

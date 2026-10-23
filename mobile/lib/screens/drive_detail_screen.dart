@@ -156,6 +156,8 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
         return StageStatus.passed;
       case 'completed':
         return StageStatus.completed;
+      case 'pending_review':
+        return StageStatus.pendingReview;
       case 'failed':
       case 'dropped':
         return StageStatus.failed;
@@ -193,32 +195,45 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
 
   Widget _stageCard(BuildContext context, PrStageDto s, bool upNext) {
     final status = _mapStatus(s);
-    // An AI voice interview with attempts left can be retaken even after it's completed/passed/failed
+    // An AI interview or a test with attempts left can be retaken even after it's completed/passed/failed
     // (the backend enforces the attempt budget; the latest attempt's score is what counts).
-    final iv = s.interview;
-    final aiRetake = s.kind == 'ai' &&
-        iv != null &&
+    final iv = s.kind == 'ai' ? s.interview : s.attempts;
+    final retake = iv != null &&
         !s.locked &&
         !iv.exhausted &&
         (status == StageStatus.completed || status == StageStatus.passed || status == StageStatus.failed);
-    final locked = (status == StageStatus.locked || status == StageStatus.failed) && !aiRetake;
+    final locked = (status == StageStatus.locked || status == StageStatus.failed) && !retake;
 
     final (String label, Color pillColor) = switch (status) {
       StageStatus.passed => ('Passed · ${s.score ?? 0}', PRColors.primary),
       StageStatus.completed => ('Completed', PRColors.primary),
+      StageStatus.pendingReview => ('Awaiting review', PRColors.accentFg),
       StageStatus.failed => ('Failed', PRColors.destructive),
       StageStatus.locked => ('Locked', PRColors.muted),
       StageStatus.readonly => ('Read-only', PRColors.muted),
       StageStatus.notStarted => ('Not started', PRColors.muted),
     };
 
-    final reason = aiRetake
+    final noun = s.kind == 'ai' ? 'interview' : 'test';
+    final counts = switch (s.scoreRule) {
+      'average' => 'the average of your attempts counts',
+      'latest' => 'your latest attempt counts',
+      _ => 'your best attempt counts',
+    };
+    final reason = retake
         ? (iv.attemptsAllowed == null
-            ? 'You can retake this interview — your latest attempt counts.'
-            : '${iv.attemptsAllowed! - iv.attemptsUsed} of ${iv.attemptsAllowed} attempts left — your latest attempt counts.')
+            ? 'You can retake this $noun — $counts.'
+            : '${iv.attemptsAllowed! - iv.attemptsUsed} of ${iv.attemptsAllowed} attempts left — $counts.')
         : switch (status) {
-      StageStatus.failed => 'TPO action required — no self-retry on a graded drive.',
-      StageStatus.locked => 'Clears when you pass the gate.',
+      StageStatus.failed => iv != null && iv.exhausted
+          ? 'All ${iv.attemptsAllowed} attempts used — contact your TPO for another try.'
+          : 'TPO action required — no self-retry on a graded drive.',
+      StageStatus.locked => s.lockReason == 'manual'
+          ? (s.kind == 'ai' ? 'Waiting for your TPO to unlock this interview for you.' : 'Waiting for your TPO to unlock this stage for you.')
+          : 'Clears when you pass the gate.',
+      StageStatus.pendingReview => s.isGate
+          ? 'Submitted — your written answers are being graded. The next stages unlock once you pass.'
+          : 'Submitted — your written answers are being graded.',
       _ => null,
     };
 
@@ -233,7 +248,7 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
       } else if (status == StageStatus.notStarted) {
         ctaText = 'Start';
         cta = () => _launch(context, s);
-      } else if (aiRetake) {
+      } else if (retake) {
         ctaText = 'Retake';
         cta = () => _launch(context, s);
       }

@@ -1,4 +1,7 @@
+import fs from 'fs';
+import path from 'path';
 import { prisma } from '../../config/database';
+import { env } from '../../config/env';
 import { NotFoundError, BusinessRuleError } from '../../shared/errors';
 import { fetchAllStudents, attrsOf, recomputeStudentReadiness } from '../pr-readiness/pr-readiness.service';
 import type { CreateInterviewInput, UpdateInterviewInput, CommentInput, ReviewInput } from './pr-mock-interview.schema';
@@ -199,6 +202,7 @@ export async function reviewSession(tenantId: string, userId: string, reviewerNa
     include: { interview: { select: { drive_id: true, module_key: true } } },
   });
   if (!session) throw new NotFoundError('Session', 'PR_MOCK_SESSION_NOT_FOUND');
+  if (session.status === 'in_progress') throw new BusinessRuleError('The student has not submitted this interview yet', 'PR_MOCK_NOT_SUBMITTED');
 
   await prisma.prMockSession.update({
     where: { id: sessionId },
@@ -226,21 +230,34 @@ export async function reviewSession(tenantId: string, userId: string, reviewerNa
 // Student
 // ---------------------------------------------------------------------------
 
-/** Published interviews available to a student, each with the caller's own session status (if any). */
+/**
+ * Mock interviews a student can see, each with the caller's own session status (if any):
+ *  - Published interviews — unless linked to a drive the student isn't registered to;
+ *  - Closed interviews the student already has a session in (read-only, so feedback stays reachable).
+ */
 export async function listMine(tenantId: string, studentId: string) {
-  const interviews = await prisma.prMockInterview.findMany({
-    where: { tenant_id: tenantId, status: 'Published' },
-    orderBy: { created_at: 'desc' },
-    include: {
-      _count: { select: { questions: true } },
-      sessions: { where: { student_id: studentId }, select: { id: true, status: true, overall_score: true }, take: 1 },
-    },
-  });
+  const [interviews, registrations] = await Promise.all([
+    prisma.prMockInterview.findMany({
+      where: {
+        tenant_id: tenantId,
+        OR: [{ status: 'Published' }, { status: 'Closed', sessions: { some: { student_id: studentId } } }],
+      },
+      orderBy: { created_at: 'desc' },
+      include: {
+        _count: { select: { questions: true } },
+        sessions: { where: { student_id: studentId }, select: { id: true, status: true, overall_score: true }, take: 1 },
+      },
+    }),
+    prisma.prDriveRegistration.findMany({ where: { tenant_id: tenantId, student_id: studentId, excluded: false }, select: { drive_id: true } }),
+  ]);
+  const myDrives = new Set(registrations.map((r) => r.drive_id));
+  const visible = interviews.filter((i) => !i.drive_id || myDrives.has(i.drive_id) || i.sessions.length > 0);
   return {
-    data: interviews.map((i) => ({
+    data: visible.map((i) => ({
       id: i.id,
       name: i.name,
       drive_id: i.drive_id,
+      status: i.status,
       question_count: i._count.questions,
       time_limit_sec: i.time_limit_sec,
       session: i.sessions[0] ? { id: i.sessions[0].id, status: i.sessions[0].status, overall_score: i.sessions[0].overall_score } : null,
@@ -248,27 +265,66 @@ export async function listMine(tenantId: string, studentId: string) {
   };
 }
 
-/** Start (or resume) a session for a published interview; returns the ordered question list. */
+/**
+ * Start (or resume) a session for a published interview; returns the ordered question list plus any
+ * answers already recorded (so a returning student resumes where they left off). A student who already
+ * has a session can always reopen it — the status tells the app whether it's still recordable.
+ */
 export async function startSession(tenantId: string, studentId: string, interviewId: string) {
   const interview = await prisma.prMockInterview.findFirst({
     where: { id: interviewId, tenant_id: tenantId },
     include: { questions: { orderBy: { sort_order: 'asc' }, select: { id: true, prompt: true, sort_order: true } } },
   });
   if (!interview) throw new NotFoundError('Mock interview', 'PR_MOCK_NOT_FOUND');
-  if (interview.status !== 'Published') throw new BusinessRuleError('This interview is not open', 'PR_MOCK_NOT_PUBLISHED');
 
-  const session = await prisma.prMockSession.upsert({
+  const existing = await prisma.prMockSession.findUnique({
     where: { interview_id_student_id: { interview_id: interviewId, student_id: studentId } },
-    create: { tenant_id: tenantId, interview_id: interviewId, student_id: studentId, status: 'in_progress' },
-    update: {},
     select: { id: true, status: true },
+  });
+  if (!existing) {
+    if (interview.status !== 'Published') throw new BusinessRuleError('This interview is not open', 'PR_MOCK_NOT_PUBLISHED');
+    if (interview.drive_id) {
+      const reg = await prisma.prDriveRegistration.findFirst({
+        where: { tenant_id: tenantId, drive_id: interview.drive_id, student_id: studentId, excluded: false },
+        select: { id: true },
+      });
+      if (!reg) throw new BusinessRuleError('This interview is only for students registered to its drive', 'PR_MOCK_NOT_ELIGIBLE');
+    }
+  }
+  const session =
+    existing ??
+    (await prisma.prMockSession.upsert({
+      where: { interview_id_student_id: { interview_id: interviewId, student_id: studentId } },
+      create: { tenant_id: tenantId, interview_id: interviewId, student_id: studentId, status: 'in_progress' },
+      update: {},
+      select: { id: true, status: true },
+    }));
+  const answers = await prisma.prMockAnswer.findMany({
+    where: { session_id: session.id },
+    select: { question_id: true, media_url: true, media_kind: true, duration_sec: true },
   });
   return {
     session_id: session.id,
     status: session.status,
+    interview_status: interview.status,
     time_limit_sec: interview.time_limit_sec,
     questions: interview.questions,
+    answers,
   };
+}
+
+/** Delete a stored recording by its /api/pr/media/<file> url (best-effort). */
+function removeMediaFile(mediaUrl: string | null | undefined) {
+  if (!mediaUrl) return;
+  const file = path.join(env.mediaDir, path.basename(mediaUrl));
+  fs.promises.unlink(file).catch(() => {});
+}
+
+/** Throw unless the session is still being recorded and its interview is open. */
+function assertRecordable(session: { status: string; interview: { status: string } }) {
+  if (session.status === 'reviewed') throw new BusinessRuleError('This session has been reviewed and is locked', 'PR_MOCK_SESSION_LOCKED');
+  if (session.status !== 'in_progress') throw new BusinessRuleError('You have already submitted this interview', 'PR_MOCK_SESSION_SUBMITTED');
+  if (session.interview.status !== 'Published') throw new BusinessRuleError('This interview is closed', 'PR_MOCK_NOT_PUBLISHED');
 }
 
 /** Save/replace one answer's recording. media_url is produced by the controller from the uploaded file. */
@@ -278,26 +334,41 @@ export async function saveAnswer(
   sessionId: string,
   input: { question_id: string; media_url: string; media_kind: string; duration_sec?: number },
 ) {
-  const session = await prisma.prMockSession.findFirst({ where: { id: sessionId, tenant_id: tenantId, student_id: studentId }, select: { id: true, status: true } });
+  const session = await prisma.prMockSession.findFirst({
+    where: { id: sessionId, tenant_id: tenantId, student_id: studentId },
+    select: { id: true, status: true, interview_id: true, interview: { select: { status: true } } },
+  });
   if (!session) throw new NotFoundError('Session', 'PR_MOCK_SESSION_NOT_FOUND');
-  if (session.status === 'reviewed') throw new BusinessRuleError('This session has been reviewed and is locked', 'PR_MOCK_SESSION_LOCKED');
-  const question = await prisma.prMockQuestion.findFirst({ where: { id: input.question_id, tenant_id: tenantId }, select: { id: true } });
+  assertRecordable(session);
+  const question = await prisma.prMockQuestion.findFirst({
+    where: { id: input.question_id, tenant_id: tenantId, interview_id: session.interview_id },
+    select: { id: true },
+  });
   if (!question) throw new NotFoundError('Question', 'PR_MOCK_QUESTION_NOT_FOUND');
 
+  const previous = await prisma.prMockAnswer.findUnique({
+    where: { session_id_question_id: { session_id: sessionId, question_id: input.question_id } },
+    select: { media_url: true },
+  });
   const answer = await prisma.prMockAnswer.upsert({
     where: { session_id_question_id: { session_id: sessionId, question_id: input.question_id } },
     create: { tenant_id: tenantId, session_id: sessionId, question_id: input.question_id, media_url: input.media_url, media_kind: input.media_kind, duration_sec: input.duration_sec ?? null },
     update: { media_url: input.media_url, media_kind: input.media_kind, duration_sec: input.duration_sec ?? null },
     select: { id: true, media_url: true },
   });
+  if (previous?.media_url && previous.media_url !== answer.media_url) removeMediaFile(previous.media_url); // re-record
   return { id: answer.id, media_url: answer.media_url };
 }
 
 /** Finalize a session (student is done recording). */
 export async function submitSession(tenantId: string, studentId: string, sessionId: string) {
-  const session = await prisma.prMockSession.findFirst({ where: { id: sessionId, tenant_id: tenantId, student_id: studentId }, select: { id: true, status: true } });
+  const session = await prisma.prMockSession.findFirst({
+    where: { id: sessionId, tenant_id: tenantId, student_id: studentId },
+    select: { id: true, status: true, interview: { select: { status: true } }, _count: { select: { answers: true } } },
+  });
   if (!session) throw new NotFoundError('Session', 'PR_MOCK_SESSION_NOT_FOUND');
-  if (session.status === 'reviewed') throw new BusinessRuleError('This session has been reviewed', 'PR_MOCK_SESSION_LOCKED');
+  assertRecordable(session);
+  if (session._count.answers === 0) throw new BusinessRuleError('Record at least one answer before submitting', 'PR_MOCK_NO_ANSWERS');
   await prisma.prMockSession.update({ where: { id: sessionId }, data: { status: 'submitted', submitted_at: new Date() } });
   return { id: sessionId, status: 'submitted' };
 }

@@ -225,6 +225,8 @@ model PrDriveModule {
   mix_medium     Int?
   mix_hard       Int?
   auto_only      Boolean @default(true) // objective-only vs includes written-for-review
+  unlock_mode    String  @default("auto") @db.VarChar(10) // auto | manual (admin unlocks per student). AI modules are always manual (enforced in code).
+  score_rule     String  @default("highest") @db.VarChar(10) // highest | average | latest — stage score over all attempts
   sort_order     Int     @default(0)
 
   drive PrDrive @relation(fields: [drive_id], references: [id], onDelete: Cascade)
@@ -283,6 +285,42 @@ model PrGateOverride {
   @@unique([drive_id, student_id])
   @@index([tenant_id, drive_id])
   @@map("pr_gate_overrides")
+}
+
+// Admin unlock of ONE stage for ONE student (manual-unlock stages, incl. every AI round, and letting a
+// student past a % gate they didn't clear). Supersedes PrGateOverride (no longer read).
+model PrStageUnlock {
+  id              String   @id @default(uuid())
+  tenant_id       String
+  drive_id        String
+  student_id      String
+  stage_key       String   @db.VarChar(60)
+  reason          String   @db.VarChar(300)
+  granted_by      String?
+  granted_by_name String?  @db.VarChar(200)
+  created_at      DateTime @default(now())
+
+  @@unique([drive_id, student_id, stage_key])
+  @@index([tenant_id, drive_id])
+  @@map("pr_stage_unlocks")
+}
+
+// Attempt reset for a student on a stage: only attempts started AFTER the latest reset count against the
+// module's budget. Earlier attempts stay as history (and still feed the score rule).
+model PrAttemptReset {
+  id            String   @id @default(uuid())
+  tenant_id     String
+  drive_id      String
+  student_id    String
+  stage_key     String   @db.VarChar(60)
+  reason        String   @db.VarChar(300)
+  reset_by      String?
+  reset_by_name String?  @db.VarChar(200)
+  created_at    DateTime @default(now())
+
+  @@index([drive_id, student_id, stage_key])
+  @@index([tenant_id])
+  @@map("pr_attempt_resets")
 }
 
 // Eligibility/approval decision per student per drive (Eligibility & Approvals tab).

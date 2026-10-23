@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { NotFoundError, BusinessRuleError } from '../../shared/errors';
 import { recomputeStudentReadiness } from '../pr-readiness/pr-readiness.service';
+import { loadLatestResets, loadStudentStageState, ruleScore } from '../pr-drives/stage-lock';
 import type {
   CreateAssessmentInput,
   QueryAssessmentsInput,
@@ -337,8 +338,56 @@ export async function getDefinition(id: string, tenantId: string) {
  * NOTE: SOU has no PlaceReady student-mapping table wired here, so the caller passes
  * `req.user.id` as the `student_id` reference — treat it as an opaque owner id.
  */
+/** Module attempts setting → allowed count (null = unlimited). Mirrors the AI-interview rule: unset = 1, 99 = unlimited. */
+export function attemptsAllowed(attempts: number | null | undefined): number | null {
+  const n = attempts ?? 1;
+  return n >= 99 ? null : n;
+}
+
 export async function startAttempt(assessmentId: string, tenantId: string, studentId: string) {
   const assessment = await requireAssessment(assessmentId, tenantId);
+  // Drive-linked papers honour the module's attempt budget. Every started attempt counts (an abandoned
+  // one too), so a student can't open the paper, read the questions and restart for free.
+  if (assessment.drive_id && assessment.module_key) {
+    const driveId = assessment.drive_id;
+    const moduleKey = assessment.module_key;
+    // Lock: an uncleared gate before it, or a manual-unlock stage the admin hasn't unlocked for this student.
+    const state = await loadStudentStageState(tenantId, driveId, studentId);
+    const stage = state.stages.find((x) => x.key === moduleKey);
+    if (stage?.locked) {
+      throw new BusinessRuleError(
+        stage.lock_reason === 'manual'
+          ? 'This test is locked until your TPO unlocks it for you.'
+          : 'This test is locked until you clear the gate stage before it.',
+        'PR_STAGE_LOCKED',
+      );
+    }
+    // One attempt at a time in review: a paper with written answers must be graded before a retake.
+    const inReview = await prisma.prAttempt.count({
+      where: { tenant_id: tenantId, assessment_id: assessment.id, student_id: studentId, status: 'submitted', review_pending: { gt: 0 } },
+    });
+    if (inReview > 0) {
+      throw new BusinessRuleError('Your previous attempt is still being graded. You can retake once it is reviewed.', 'PR_ATTEMPT_PENDING_REVIEW');
+    }
+    const module = await prisma.prDriveModule.findFirst({
+      where: { drive_id: driveId, key: moduleKey },
+      select: { attempts: true },
+    });
+    const allowed = attemptsAllowed(module?.attempts);
+    if (allowed !== null) {
+      // Attempts before an admin reset on this stage don't count against the budget.
+      const reset = (await loadLatestResets(tenantId, driveId, studentId)).get(moduleKey);
+      const used = await prisma.prAttempt.count({
+        where: { tenant_id: tenantId, assessment_id: assessment.id, student_id: studentId, ...(reset ? { started_at: { gt: reset } } : {}) },
+      });
+      if (used >= allowed) {
+        throw new BusinessRuleError(
+          `You've used all ${allowed} attempt${allowed === 1 ? '' : 's'} for this test.`,
+          'PR_ATTEMPTS_EXHAUSTED',
+        );
+      }
+    }
+  }
   const attempt = await prisma.prAttempt.create({
     data: {
       tenant_id: tenantId,
@@ -486,39 +535,12 @@ export async function submitAttempt(
     }),
   ];
 
-  // When this assessment is a drive module, record the student's stage result so the drive funnel
-  // advances. Keyed on (drive_id, student_id=SOU Student.id, stage_key=module_key). A passed attempt
-  // clears the stage; a fully-graded fail marks it failed; anything still pending review = completed.
-  if (attempt.drive_id && assessment.module_key) {
-    const stageStatus = passed ? 'passed' : hasPending ? 'completed' : 'failed';
-    ops.push(
-      prisma.prStageResult.upsert({
-        where: {
-          drive_id_student_id_stage_key: {
-            drive_id: attempt.drive_id,
-            student_id: studentId,
-            stage_key: assessment.module_key,
-          },
-        },
-        create: {
-          tenant_id: tenantId,
-          drive_id: attempt.drive_id,
-          student_id: studentId,
-          stage_key: assessment.module_key,
-          status: stageStatus,
-          score: pct,
-          attempt_id: attemptId,
-        },
-        update: { status: stageStatus, score: pct, attempt_id: attemptId },
-      }),
-    );
-  }
-
   await prisma.$transaction(ops);
 
-  // When a drive stage result was written, refresh the student's global readiness (best-effort — a
-  // readiness failure must never break submission).
+  // Drive paper → recompute the student's stage result from ALL their attempts (module score rule), then
+  // refresh global readiness (best-effort — a readiness failure must never break submission).
   if (attempt.drive_id && assessment.module_key) {
+    await recomputeTestStage(tenantId, attempt.drive_id, studentId, assessment.module_key);
     try {
       await recomputeStudentReadiness(tenantId, studentId);
     } catch {
@@ -544,6 +566,155 @@ export async function submitAttempt(
     has_pending: hasPending,
     sections: sectionsPayload,
   };
+}
+
+/**
+ * Recompute a drive test stage from ALL the student's submitted attempts on the module's paper, using the
+ * module's score rule (highest / average / latest — attempts before a reset still count):
+ *  - score = rule over graded attempts' %;
+ *  - passed when score ≥ the paper cutoff (= the module's gate %);
+ *  - otherwise `pending_review` while an attempt with written answers awaits grading (not a cleared
+ *    status, so a gate holds); otherwise failed.
+ * Returns the written stage, or null when there's nothing to record yet.
+ */
+export async function recomputeTestStage(tenantId: string, driveId: string, studentId: string, moduleKey: string) {
+  const [assessment, module] = await Promise.all([
+    prisma.prAssessment.findFirst({
+      where: { tenant_id: tenantId, drive_id: driveId, module_key: moduleKey },
+      orderBy: { created_at: 'asc' },
+      select: { id: true, cutoff: true },
+    }),
+    prisma.prDriveModule.findFirst({ where: { drive_id: driveId, key: moduleKey }, select: { score_rule: true } }),
+  ]);
+  if (!assessment) return null;
+  const attempts = await prisma.prAttempt.findMany({
+    where: { tenant_id: tenantId, assessment_id: assessment.id, student_id: studentId, status: { in: ['submitted', 'graded'] } },
+    orderBy: { submitted_at: 'asc' },
+    select: { id: true, status: true, pct: true },
+  });
+  const final = attempts.filter((a): a is typeof a & { pct: number } => a.status === 'graded' && a.pct !== null);
+  const pending = attempts.some((a) => a.status === 'submitted');
+  if (!final.length && !pending) return null;
+
+  const score = ruleScore(module?.score_rule, final.map((a) => a.pct));
+  const passed = score !== null && score >= assessment.cutoff;
+  const status = passed ? 'passed' : pending ? 'pending_review' : 'failed';
+  // The attempt behind the score: the best one for "highest", otherwise the latest graded (or pending) one.
+  const source =
+    module?.score_rule === 'highest' || !module?.score_rule
+      ? final.reduce<(typeof final)[number] | null>((best, a) => (!best || a.pct > best.pct ? a : best), null)
+      : final[final.length - 1] ?? null;
+  const attemptId = source?.id ?? attempts[attempts.length - 1]?.id ?? null;
+
+  await prisma.prStageResult.upsert({
+    where: { drive_id_student_id_stage_key: { drive_id: driveId, student_id: studentId, stage_key: moduleKey } },
+    create: { tenant_id: tenantId, drive_id: driveId, student_id: studentId, stage_key: moduleKey, status, score, attempt_id: attemptId },
+    update: { status, score, attempt_id: attemptId },
+  });
+  return { status, score };
+}
+
+/**
+ * Drive test papers with written (manual / AI-evaluated) questions are scored in the drive's Grading tab.
+ * Folds the grader's marks into the student's latest submitted attempt for that module:
+ * final % = (auto marks earned + manual marks awarded) / (auto possible + manual possible), passed vs the
+ * paper cutoff (= the module's gate %). Writes the attempt as `graded` and the stage result as
+ * passed/failed, then refreshes readiness. Returns `applied: false` when the module has no paper or no
+ * written questions (e.g. GD modules), so the caller keeps its plain grade-sheet behaviour.
+ * @throws BusinessRuleError PR_GRADING_SCORE_INVALID when a score exceeds the question's marks
+ * @throws BusinessRuleError PR_GRADING_NO_ATTEMPT when the student hasn't submitted the paper
+ */
+export async function applyManualGrades(
+  tenantId: string,
+  driveId: string,
+  studentId: string,
+  moduleKey: string,
+  scores: Record<string, number>,
+): Promise<{ applied: boolean; pct?: number; status?: string }> {
+  const assessment = await prisma.prAssessment.findFirst({
+    where: { tenant_id: tenantId, drive_id: driveId, module_key: moduleKey },
+    include: { sections: { include: { questions: true } } },
+    orderBy: { created_at: 'asc' },
+  });
+  if (!assessment) return { applied: false };
+  const questions = assessment.sections.flatMap((sec) => sec.questions);
+  const written = questions.filter((q) => q.eval !== 'auto');
+  if (!written.length) return { applied: false };
+
+  for (const q of written) {
+    const v = scores[q.id];
+    if (typeof v === 'number' && v > q.marks) {
+      throw new BusinessRuleError(`A score exceeds the question's ${q.marks} mark${q.marks === 1 ? '' : 's'}`, 'PR_GRADING_SCORE_INVALID');
+    }
+  }
+
+  const attempt = await prisma.prAttempt.findFirst({
+    where: { tenant_id: tenantId, assessment_id: assessment.id, student_id: studentId, status: { in: ['submitted', 'graded'] } },
+    orderBy: { submitted_at: 'desc' },
+    include: { answers: true },
+  });
+  if (!attempt) throw new BusinessRuleError('This student has not submitted the test yet', 'PR_GRADING_NO_ATTEMPT');
+
+  const marksById = new Map(questions.map((q) => [q.id, q.marks]));
+  let autoEarned = 0;
+  let autoPossible = 0;
+  for (const ans of attempt.answers) {
+    if (ans.auto_frac === null) continue;
+    autoEarned += ans.awarded ?? 0;
+    autoPossible += marksById.get(ans.question_id) ?? 0;
+  }
+  const awardedById = new Map(written.map((q) => [q.id, Math.max(0, Math.min(q.marks, Math.round(scores[q.id] ?? 0)))]));
+  const manualEarned = [...awardedById.values()].reduce((a, b) => a + b, 0);
+  const manualPossible = written.reduce((a, q) => a + q.marks, 0);
+
+  const earned = autoEarned + manualEarned;
+  const possible = autoPossible + manualPossible;
+  const pct = possible ? Math.round((earned / possible) * 100) : 0;
+  const passed = pct >= assessment.cutoff;
+
+  await prisma.$transaction([
+    ...written.map((q) =>
+      prisma.prAnswer.updateMany({ where: { attempt_id: attempt.id, question_id: q.id }, data: { awarded: awardedById.get(q.id) ?? 0, graded: true } }),
+    ),
+    prisma.prAttempt.update({
+      where: { id: attempt.id },
+      data: { status: 'graded', earned, possible, pct, band: bandFor(pct), passed, ai_pending: 0, review_pending: 0 },
+    }),
+  ]);
+  const stage = await recomputeTestStage(tenantId, driveId, studentId, moduleKey);
+  try {
+    await recomputeStudentReadiness(tenantId, studentId);
+  } catch {
+    /* best-effort */
+  }
+  return { applied: true, pct, status: stage?.status ?? (passed ? 'passed' : 'failed') };
+}
+
+/**
+ * Reopening a graded written paper puts its attempt back in review; the stage is recomputed (it is
+ * `pending_review` unless another graded attempt already passes). No-op for modules without written questions.
+ */
+export async function reopenManualGrades(tenantId: string, driveId: string, studentId: string, moduleKey: string): Promise<void> {
+  const assessment = await prisma.prAssessment.findFirst({
+    where: { tenant_id: tenantId, drive_id: driveId, module_key: moduleKey },
+    include: { sections: { include: { questions: { select: { eval: true } } } } },
+    orderBy: { created_at: 'asc' },
+  });
+  const writtenCount = assessment?.sections.reduce((n, sec) => n + sec.questions.filter((q) => q.eval !== 'auto').length, 0) ?? 0;
+  if (!assessment || writtenCount === 0) return;
+  const attempt = await prisma.prAttempt.findFirst({
+    where: { tenant_id: tenantId, assessment_id: assessment.id, student_id: studentId, status: 'graded' },
+    orderBy: { submitted_at: 'desc' },
+    select: { id: true },
+  });
+  if (!attempt) return;
+  await prisma.prAttempt.update({ where: { id: attempt.id }, data: { status: 'submitted', review_pending: writtenCount } });
+  await recomputeTestStage(tenantId, driveId, studentId, moduleKey);
+  try {
+    await recomputeStudentReadiness(tenantId, studentId);
+  } catch {
+    /* best-effort */
+  }
 }
 
 /**

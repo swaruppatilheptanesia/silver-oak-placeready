@@ -10,7 +10,9 @@ import {
   matrixQuerySchema,
   gradingQuerySchema,
   eligibilityQuerySchema,
-  grantOverrideSchema,
+  unlockStagesSchema,
+  resetAttemptsSchema,
+  driveStudentStageParamSchema,
   eligibilityDecisionSchema,
   submitGradingSchema,
   gdScoreSchema,
@@ -76,20 +78,37 @@ router.get(
   validate(matrixQuerySchema, 'query'),
   ctrl.getStudentsMatrix,
 );
+// Stage unlocks (manual-unlock stages incl. every AI round; letting students past a gate) + attempt
+// resets. AI rounds are additionally TPO-Head-only (checked in the service — pr_overrides:approve).
 router.post(
-  '/:id/students/grant-override',
+  '/:id/students/unlock',
   staff,
   requirePermission(M, 'edit'),
   validate(driveIdParamSchema, 'params'),
-  validate(grantOverrideSchema),
-  ctrl.grantOverride,
+  validate(unlockStagesSchema),
+  ctrl.unlockStages,
 );
 router.delete(
-  '/:id/students/:studentId/override',
+  '/:id/students/:studentId/unlock/:stageKey',
   staff,
   requirePermission(M, 'edit'),
+  validate(driveStudentStageParamSchema, 'params'),
+  ctrl.revokeUnlock,
+);
+router.post(
+  '/:id/students/:studentId/stages/:stageKey/reset-attempts',
+  staff,
+  requirePermission(M, 'edit'),
+  validate(driveStudentStageParamSchema, 'params'),
+  validate(resetAttemptsSchema),
+  ctrl.resetAttempts,
+);
+router.get(
+  '/:id/students/:studentId/attempts',
+  staff,
+  requirePermission(M, 'view'),
   validate(driveStudentParamSchema, 'params'),
-  ctrl.revokeOverride,
+  ctrl.getStudentAttempts,
 );
 
 // Eligibility & approvals (approval semantics → 'approve')

@@ -34,6 +34,10 @@ const builderModuleSchema = z.object({
   attempts: z.number().int().min(1).max(99).optional().nullable(),
   mix: mixSchema.optional().nullable(),
   auto_only: z.boolean().default(true),
+  // auto = opens when the gates before it are cleared; manual = admin unlocks per student (AI is always manual).
+  unlock_mode: z.enum(['auto', 'manual']).default('auto'),
+  // How the stage score is derived from a student's attempts.
+  score_rule: z.enum(['highest', 'average', 'latest']).default('highest'),
   sort_order: z.number().int().min(0).default(0),
   // Source test type (AI modules resolve their model/prompt/reference config through it).
   test_type_id: z.string().uuid().optional().nullable(),
@@ -113,8 +117,14 @@ export const eligibilityQuerySchema = searchSchema.extend({
 
 // ---- Body payloads ----
 
-export const grantOverrideSchema = z.object({
+/** Unlock a stage for students. No stage_key = each student's next locked stage ("Allow to next gate"). */
+export const unlockStagesSchema = z.object({
   student_ids: z.array(uuidSchema).min(1).max(1000),
+  stage_key: z.string().trim().min(1).max(60).optional().nullable(),
+  reason: z.string().trim().min(1).max(300),
+});
+
+export const resetAttemptsSchema = z.object({
   reason: z.string().trim().min(1).max(300),
 });
 
@@ -145,6 +155,11 @@ export const jdExtractSchema = z
 
 export const driveIdParamSchema = z.object({ id: uuidSchema });
 export const driveStudentParamSchema = z.object({ id: uuidSchema, studentId: uuidSchema });
+export const driveStudentStageParamSchema = z.object({
+  id: uuidSchema,
+  studentId: uuidSchema,
+  stageKey: z.string().trim().min(1).max(60),
+});
 export const gradingModuleParamSchema = z.object({
   id: uuidSchema,
   studentId: uuidSchema,
@@ -159,7 +174,8 @@ export type UpdateDriveInput = z.infer<typeof updateDriveSchema>;
 export type MatrixQueryInput = z.infer<typeof matrixQuerySchema>;
 export type GradingQueryInput = z.infer<typeof gradingQuerySchema>;
 export type EligibilityQueryInput = z.infer<typeof eligibilityQuerySchema>;
-export type GrantOverrideInput = z.infer<typeof grantOverrideSchema>;
+export type UnlockStagesInput = z.infer<typeof unlockStagesSchema>;
+export type ResetAttemptsInput = z.infer<typeof resetAttemptsSchema>;
 export type EligibilityDecisionInput = z.infer<typeof eligibilityDecisionSchema>;
 export type SubmitGradingInput = z.infer<typeof submitGradingSchema>;
 export type GdScoreInput = z.infer<typeof gdScoreSchema>;

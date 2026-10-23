@@ -10,7 +10,7 @@ import {
   type EligAction,
 } from "@/services/placereadyService";
 
-/** TPO-Head override console — drive-scoped gate overrides, eligibility decisions, stage reopen, cancel. */
+/** TPO-Head override console — drive-scoped stage unlocks (incl. AI rounds), eligibility decisions, stage reopen, cancel. */
 
 const BUCKETS: { key: string; label: string }[] = [
   { key: "", label: "All" },
@@ -37,7 +37,7 @@ function cellTone(state: string): "primary" | "secondary" | "muted" {
 }
 
 type Confirm =
-  | { kind: "revoke"; sid: string; name: string }
+  | { kind: "revoke"; sid: string; name: string; stage: string }
   | { kind: "reject"; sid: string; name: string }
   | { kind: "close"; name: string };
 
@@ -49,6 +49,8 @@ export default function OverridesPage() {
   const [bucket, setBucket] = useState("");
   const [grantFor, setGrantFor] = useState<string | null>(null);
   const [reason, setReason] = useState("");
+  // "" = the student's next locked stage; else a specific stage.
+  const [grantStage, setGrantStage] = useState("");
   const [reopenFor, setReopenFor] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
 
@@ -72,13 +74,17 @@ export default function OverridesPage() {
   const invalidateElig = () => qc.invalidateQueries({ queryKey: ["pr", "drive-elig", driveId] });
 
   const grantMut = useMutation({
-    mutationFn: (v: { sid: string; reason: string }) => driveService.grantOverride(driveId, { student_ids: [v.sid], reason: v.reason }),
-    onSuccess: () => { toast.success("Gate override granted"); setGrantFor(null); setReason(""); invalidateMatrix(); },
+    mutationFn: (v: { sid: string; reason: string }) => driveService.unlockStages(driveId, { student_ids: [v.sid], stage_key: grantStage || null, reason: v.reason }),
+    onSuccess: (r) => {
+      if (r.unlocked) toast.success("Stage unlocked for the student");
+      else toast.info("Nothing to unlock — this student has no locked stage.");
+      setGrantFor(null); setReason(""); setGrantStage(""); invalidateMatrix();
+    },
     onError: (e) => toast.error(errMsg(e)),
   });
   const revokeMut = useMutation({
-    mutationFn: (sid: string) => driveService.revokeOverride(driveId, sid),
-    onSuccess: () => { toast.success("Override revoked"); setConfirm(null); invalidateMatrix(); },
+    mutationFn: (v: { sid: string; stage: string }) => driveService.revokeUnlock(driveId, v.sid, v.stage),
+    onSuccess: () => { toast.success("Unlock revoked"); setConfirm(null); invalidateMatrix(); },
     onError: (e) => { toast.error(errMsg(e)); setConfirm(null); },
   });
   const reopenMut = useMutation({
@@ -104,7 +110,7 @@ export default function OverridesPage() {
 
   const onConfirm = () => {
     if (!confirm) return;
-    if (confirm.kind === "revoke") revokeMut.mutate(confirm.sid);
+    if (confirm.kind === "revoke") revokeMut.mutate({ sid: confirm.sid, stage: confirm.stage });
     else if (confirm.kind === "reject") decideMut.mutate({ sid: confirm.sid, action: "rejected" });
     else if (confirm.kind === "close") closeMut.mutate();
   };
@@ -115,13 +121,13 @@ export default function OverridesPage() {
       <div className="mb-[22px]">
         <h1 className="font-serif text-[27px] font-semibold leading-tight text-foreground">Overrides</h1>
         <p className="mt-[7px] max-w-[620px] text-sm leading-relaxed text-muted-foreground">
-          TPO Head only — clear gates, decide eligibility, reopen a stuck stage, or cancel a drive. Actions apply to the selected drive and take effect immediately in the student app.
+          TPO Head only — unlock stages (incl. AI rounds), decide eligibility, reopen a stuck stage, or cancel a drive. Actions apply to the selected drive and take effect immediately in the student app.
         </p>
       </div>
 
       <div className="mb-[18px] flex gap-2.5 rounded-[12px] border border-[hsl(var(--secondary)/0.3)] bg-[hsl(var(--secondary)/0.08)] px-4 py-3.5">
         <Shield size={18} className="flex-none text-secondary" />
-        <span className="text-[13px] leading-relaxed text-foreground">Granting a gate override lets a student past a gate they didn't clear. Every override is scoped to one drive; a granted override needs a reason.</span>
+        <span className="text-[13px] leading-relaxed text-foreground">Unlocking a stage opens it for that student — AI rounds stay locked until you unlock them (saves AI credits), and an unlock also lets a student past a gate they didn't clear. Every unlock is scoped to one drive and needs a reason.</span>
       </div>
 
       {/* Drive picker */}
@@ -194,14 +200,14 @@ export default function OverridesPage() {
               {/* Active overrides strip */}
               {granted.length > 0 && (
                 <div className="mb-3.5 rounded-[12px] border border-[hsl(var(--primary)/0.3)] bg-[hsl(var(--primary)/0.06)] p-3.5">
-                  <div className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-primary">Active overrides · {granted.length}</div>
+                  <div className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-primary">Active unlocks · {granted.length} student{granted.length === 1 ? "" : "s"}</div>
                   <div className="flex flex-col gap-1">
-                    {granted.map((r) => (
-                      <div key={r.student_id} className="text-[12px] text-foreground">
-                        <span className="font-semibold">{r.name}</span>
-                        {r.grantReason ? <span className="text-muted-foreground"> — {r.grantReason}</span> : null}
+                    {granted.flatMap((r) => r.unlocks.map((u) => (
+                      <div key={`${r.student_id}-${u.stage}`} className="text-[12px] text-foreground">
+                        <span className="font-semibold">{r.name}</span> · {u.stage}
+                        <span className="text-muted-foreground"> — {u.reason}{u.by ? ` (${u.by})` : ""}</span>
                       </div>
-                    ))}
+                    )))}
                   </div>
                 </div>
               )}
@@ -221,11 +227,13 @@ export default function OverridesPage() {
                       expandReopen={reopenFor === r.student_id}
                       reason={grantFor === r.student_id ? reason : ""}
                       onReason={setReason}
-                      onGrantOpen={() => { setGrantFor(r.student_id); setReopenFor(null); setReason(""); }}
-                      onGrantCancel={() => { setGrantFor(null); setReason(""); }}
+                      grantStage={grantFor === r.student_id ? grantStage : ""}
+                      onGrantStage={setGrantStage}
+                      onGrantOpen={() => { setGrantFor(r.student_id); setReopenFor(null); setReason(""); setGrantStage(""); }}
+                      onGrantCancel={() => { setGrantFor(null); setReason(""); setGrantStage(""); }}
                       onGrantSubmit={() => reason.trim() && grantMut.mutate({ sid: r.student_id, reason: reason.trim() })}
                       grantBusy={grantMut.isPending && grantFor === r.student_id}
-                      onRevoke={() => setConfirm({ kind: "revoke", sid: r.student_id, name: r.name })}
+                      onRevoke={(stage) => setConfirm({ kind: "revoke", sid: r.student_id, name: r.name, stage })}
                       onReopenOpen={() => { setReopenFor(r.student_id); setGrantFor(null); }}
                       onReopenCancel={() => setReopenFor(null)}
                       onReopenStage={(stage) => reopenMut.mutate({ sid: r.student_id, stage })}
@@ -285,13 +293,13 @@ export default function OverridesPage() {
         onOpenChange={(o) => !o && setConfirm(null)}
         title={
           confirm?.kind === "close" ? `Cancel “${confirm.name}”?`
-            : confirm?.kind === "revoke" ? `Revoke ${confirm.name}'s override?`
+            : confirm?.kind === "revoke" ? `Revoke ${confirm.name}'s unlock on ${confirm.stage}?`
             : confirm?.kind === "reject" ? `Reject ${confirm?.name}?`
             : ""
         }
         description={
           confirm?.kind === "close" ? "This closes the drive for all students. This cannot be undone."
-            : confirm?.kind === "revoke" ? "The student's gate will lock again in their app."
+            : confirm?.kind === "revoke" ? "The stage locks again in the student's app if it needs an unlock or sits behind an uncleared gate."
             : "The student will be marked rejected for this drive."
         }
         confirmLabel={confirm?.kind === "close" ? "Cancel drive" : confirm?.kind === "revoke" ? "Revoke" : "Reject"}
@@ -303,7 +311,7 @@ export default function OverridesPage() {
 }
 
 function StudentRow({
-  row, stages, expandGrant, expandReopen, reason, onReason,
+  row, stages, expandGrant, expandReopen, reason, onReason, grantStage, onGrantStage,
   onGrantOpen, onGrantCancel, onGrantSubmit, grantBusy,
   onRevoke, onReopenOpen, onReopenCancel, onReopenStage, reopenBusy,
 }: {
@@ -313,11 +321,13 @@ function StudentRow({
   expandReopen: boolean;
   reason: string;
   onReason: (v: string) => void;
+  grantStage: string;
+  onGrantStage: (v: string) => void;
   onGrantOpen: () => void;
   onGrantCancel: () => void;
   onGrantSubmit: () => void;
   grantBusy: boolean;
-  onRevoke: () => void;
+  onRevoke: (stage: string) => void;
   onReopenOpen: () => void;
   onReopenCancel: () => void;
   onReopenStage: (stage: string) => void;
@@ -329,7 +339,11 @@ function StudentRow({
         <div className="min-w-[180px] flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[13.5px] font-semibold text-foreground">{row.name}</span>
-            {row.granted && <Chip tone="primary"><Check size={11} /> Override granted</Chip>}
+            {row.unlocks.map((u) => (
+              <button key={u.stage} onClick={() => onRevoke(u.stage)} title={`${u.reason} — click to revoke`}>
+                <Chip tone="primary"><Check size={11} /> {u.stage} unlocked <X size={11} /></Chip>
+              </button>
+            ))}
           </div>
           <div className="mt-0.5 text-[11.5px] text-muted-foreground">{row.roll} · {row.branch} · {row.cohort} · {row.statusLabel}</div>
           <div className="mt-2 flex flex-wrap gap-1.5">
@@ -337,20 +351,12 @@ function StudentRow({
               <Chip key={c.stage} tone={cellTone(c.state)}>{c.stage}{c.label ? ` · ${c.label}` : ""}</Chip>
             ))}
           </div>
-          {row.granted && row.grantReason && (
-            <div className="mt-2 text-[11.5px] text-muted-foreground">Reason: {row.grantReason}</div>
-          )}
+
         </div>
         <div className="flex flex-none flex-wrap gap-1.5">
-          {row.granted ? (
-            <button onClick={onRevoke} className="flex h-9 items-center gap-1.5 rounded-[9px] border border-[hsl(var(--destructive)/0.4)] px-3 text-[12px] font-semibold text-destructive">
-              <X size={14} /> Revoke
-            </button>
-          ) : (
-            <button onClick={onGrantOpen} className="flex h-9 items-center gap-1.5 rounded-[9px] border border-secondary bg-[hsl(var(--secondary)/0.1)] px-3 text-[12px] font-semibold text-secondary">
-              <Shield size={14} /> Grant override
-            </button>
-          )}
+          <button onClick={onGrantOpen} className="flex h-9 items-center gap-1.5 rounded-[9px] border border-secondary bg-[hsl(var(--secondary)/0.1)] px-3 text-[12px] font-semibold text-secondary">
+            <Shield size={14} /> Unlock stage
+          </button>
           <button onClick={expandReopen ? onReopenCancel : onReopenOpen} className="flex h-9 items-center gap-1.5 rounded-[9px] border border-border px-3 text-[12px] font-semibold text-foreground">
             <RotateCcw size={14} /> Reopen stage
           </button>
@@ -359,16 +365,21 @@ function StudentRow({
 
       {expandGrant && (
         <div className="mt-3 rounded-[11px] border border-[hsl(var(--secondary)/0.3)] bg-[hsl(var(--secondary)/0.06)] p-3">
+          <div className="mb-1.5 text-[12px] font-semibold text-foreground">Stage</div>
+          <select value={grantStage} onChange={(e) => onGrantStage(e.target.value)} className="mb-2.5 h-9 rounded-[9px] border-[1.5px] border-input bg-background px-2.5 text-[12.5px] text-foreground outline-none">
+            <option value="">Next locked stage</option>
+            {row.cells.map((c) => <option key={c.stage} value={c.stage}>{c.stage}{c.kind === "ai" ? " (AI)" : ""} · {c.label}</option>)}
+          </select>
           <div className="mb-1.5 text-[12px] font-semibold text-foreground">Reason <span className="text-destructive">*</span></div>
           <textarea
             value={reason}
             onChange={(e) => onReason(e.target.value)}
-            placeholder="Why is this override justified?"
+            placeholder="Why is this unlock justified?"
             className="min-h-[70px] w-full resize-y rounded-[10px] border-[1.5px] border-input bg-background px-3 py-2 text-[13px] text-foreground outline-none"
           />
           <div className="mt-2 flex gap-2">
             <button onClick={onGrantSubmit} disabled={!reason.trim() || grantBusy} className="flex h-9 items-center gap-1.5 rounded-[9px] bg-secondary px-4 text-[12.5px] font-semibold text-secondary-foreground disabled:opacity-50">
-              {grantBusy && <Loader2 size={14} className="animate-spin" />} Grant override
+              {grantBusy && <Loader2 size={14} className="animate-spin" />} Unlock
             </button>
             <button onClick={onGrantCancel} className="h-9 rounded-[9px] border border-border px-3.5 text-[12.5px] font-semibold text-foreground">Cancel</button>
           </div>

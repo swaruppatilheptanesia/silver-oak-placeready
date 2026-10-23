@@ -13,8 +13,11 @@ import {
   type DriveModule,
   type JdFields, type MatrixRow, type MatrixBucket, type EligAction, type EligBucket,
   type GradingRow, type GradingModule, type BuilderModulePayload, type SouStudent,
-  type InterviewSessionRow,
+  type InterviewSessionRow, type UnlockMode, type ScoreRule, type StudentAttempts,
 } from "@/services/placereadyService";
+import { useAuth } from "@/contexts/AuthContext";
+import { isHead } from "@/lib/consoleNav";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 
 const RECENCY = "Live · PlaceReady service";
@@ -178,7 +181,7 @@ function DriveList({ savedBanner, onNew, onOpen, onEdit }: {
                 <div className="mt-2 text-xs text-muted-foreground">{d.stages.length ? d.stages.join(" • ") : "No modules yet"}</div>
                 <div className="mt-2.5 flex flex-wrap gap-[18px] text-[11.5px] text-muted-foreground">
                   <span><strong className="text-foreground">{d.registered}</strong> registered · {d.eligible_count} eligible</span>
-                  <span>{Object.keys(d.gates).length ? `Gate: ${Object.entries(d.gates).map(([k, v]) => `${k} ≥ ${v}`).join(", ")}` : "No gates"}</span>
+                  <span>{Object.keys(d.gates).length ? `Gate: ${Object.entries(d.gates).map(([k, v]) => `${k} ≥ ${v}%`).join(", ")}` : "No gates"}</span>
                   <span>Window closes {fmtDate(d.close_date)}</span>
                 </div>
               </div>
@@ -208,6 +211,9 @@ interface BuilderModule {
   attempts: number;
   mix: { easy: number; medium: number; hard: number };
   autoOnly: boolean;
+  /** auto = opens when earlier gates are cleared; manual = admin unlocks per student. AI is always manual. */
+  unlockMode: UnlockMode;
+  scoreRule: ScoreRule;
   /** The source test type (master) id — UI-only, for scoping the bank picker + preventing duplicates. */
   testTypeId?: string;
 }
@@ -217,6 +223,103 @@ const DIFF_LEVELS = [
   { key: "medium" as const, label: "Medium", color: "hsl(var(--chart-3))" },
   { key: "hard" as const, label: "Hard", color: "hsl(var(--destructive))" },
 ];
+
+const smallSelectCls = "h-8 rounded-md border-[1.5px] border-input bg-background px-2 text-xs";
+
+/** How the stage score is derived from a student's attempts (SR 9). */
+function ScoreRuleSelect({ value, onChange }: { value: ScoreRule; onChange: (v: ScoreRule) => void }) {
+  return (
+    <span className="flex items-center gap-1.5" title="Which attempt's score counts for the stage when a student takes it more than once.">Score
+      <select value={value} onChange={(e) => onChange(e.target.value as ScoreRule)} className={smallSelectCls}>
+        <option value="highest">Highest</option>
+        <option value="average">Average</option>
+        <option value="latest">Latest</option>
+      </select>
+    </span>
+  );
+}
+
+/** Whether the stage opens on its own (after earlier gates) or waits for an admin unlock per student. */
+function UnlockModeSelect({ value, onChange }: { value: UnlockMode; onChange: (v: UnlockMode) => void }) {
+  return (
+    <span className="flex items-center gap-1.5" title="Manual: the stage stays locked for each student until an admin unlocks it from the Students tab.">Unlock
+      <select value={value} onChange={(e) => onChange(e.target.value as UnlockMode)} className={smallSelectCls}>
+        <option value="auto">Automatic</option>
+        <option value="manual">Manual</option>
+      </select>
+    </span>
+  );
+}
+
+/** Old drives saved before the attempts cap stored 99 = unlimited; they keep that until the admin types a number. */
+const LEGACY_UNLIMITED_ATTEMPTS = 99;
+const MAX_ATTEMPTS = 98;
+
+/** Integer attempts input (1–98). 0 = cleared field — blocked at save. A legacy 99 shows as "Unlimited (old drive)". */
+function AttemptsInput({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+  const legacy = value === LEGACY_UNLIMITED_ATTEMPTS;
+  return (
+    <input
+      type="number"
+      min={1}
+      max={MAX_ATTEMPTS}
+      value={legacy || value === 0 ? "" : value}
+      placeholder={legacy ? "Unlimited (old drive)" : "1"}
+      onChange={(e) => {
+        const n = Math.floor(Number(e.target.value));
+        onChange(e.target.value === "" || !Number.isFinite(n) ? 0 : Math.min(MAX_ATTEMPTS, Math.max(0, n)));
+      }}
+      className={cn("h-8 rounded-md border-[1.5px] border-input bg-background text-center font-mono text-xs", legacy ? "w-40" : "w-16")}
+    />
+  );
+}
+
+type VideoDurationBucket = "any" | "short" | "medium" | "long";
+
+/** "12:30" / "1:02:00" / "15" (minutes) → minutes; null when unparseable. */
+function durationMinutes(raw: string | null): number | null {
+  if (!raw) return null;
+  const parts = raw.trim().split(":").map(Number);
+  if (!parts.length || parts.some((n) => !Number.isFinite(n))) return null;
+  if (parts.length === 1) return parts[0];
+  if (parts.length === 2) return parts[0] + parts[1] / 60;
+  return parts[0] * 60 + parts[1] + parts[2] / 60;
+}
+
+function matchesDurationBucket(raw: string | null, bucket: VideoDurationBucket): boolean {
+  if (bucket === "any") return true;
+  const min = durationMinutes(raw);
+  if (min == null) return false;
+  if (bucket === "short") return min < 5;
+  if (bucket === "medium") return min >= 5 && min <= 15;
+  return min > 15;
+}
+
+const SCORE_RULE_LABEL: Record<ScoreRule, string> = { highest: "Highest", average: "Average", latest: "Latest" };
+
+type MixPreset = "easy" | "medium" | "hard" | "mix";
+const DEFAULT_MIX = { easy: 40, medium: 40, hard: 20 };
+const MIX_PRESETS: { key: MixPreset; label: string }[] = [
+  { key: "easy", label: "Easy" },
+  { key: "medium", label: "Medium" },
+  { key: "hard", label: "Hard" },
+  { key: "mix", label: "Mix" },
+];
+
+/** Single-difficulty presets are an exact 100/0/0-style mix; anything else is a custom Mix. */
+function mixPreset(mix: BuilderModule["mix"]): MixPreset {
+  if (mix.easy === 100 && mix.medium === 0 && mix.hard === 0) return "easy";
+  if (mix.easy === 0 && mix.medium === 100 && mix.hard === 0) return "medium";
+  if (mix.easy === 0 && mix.medium === 0 && mix.hard === 100) return "hard";
+  return "mix";
+}
+
+function presetMix(preset: MixPreset): BuilderModule["mix"] {
+  if (preset === "easy") return { easy: 100, medium: 0, hard: 0 };
+  if (preset === "medium") return { easy: 0, medium: 100, hard: 0 };
+  if (preset === "hard") return { easy: 0, medium: 0, hard: 100 };
+  return { ...DEFAULT_MIX };
+}
 
 const AUDIENCE_FLOW_STEPS = ["Campus drive", "Fetch students", "Review list", "Include / exclude", "Confirm & assign"];
 
@@ -230,6 +333,8 @@ function toBuilderModule(m: DriveModule): BuilderModule {
     bank: m.bank_id ?? "", attempts: m.attempts ?? 1,
     mix: { easy: m.mix_easy ?? 40, medium: m.mix_medium ?? 40, hard: m.mix_hard ?? 20 },
     autoOnly: m.auto_only,
+    unlockMode: m.kind === "ai" ? "manual" : m.unlock_mode ?? "auto",
+    scoreRule: m.score_rule ?? "highest",
     testTypeId: m.test_type_id ?? undefined,
   };
 }
@@ -310,8 +415,23 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
   // Video picker (live library)
   const [pickedVideos, setPickedVideos] = useState<Set<string>>(new Set());
   const [vpQuery, setVpQuery] = useState("");
-  const videosQuery = useQuery({ queryKey: ["pr", "videos", vpQuery], queryFn: () => videoService.listVideos({ search: vpQuery.trim() || undefined }) });
-  const videoLib = videosQuery.data ?? [];
+  const [vpCategory, setVpCategory] = useState("");
+  const [vpSubCategory, setVpSubCategory] = useState("");
+  const [vpDuration, setVpDuration] = useState<VideoDurationBucket>("any");
+  const [vpSort, setVpSort] = useState<"newest" | "title">("newest");
+  const videoCategoriesQuery = useQuery({ queryKey: ["pr", "video-categories"], queryFn: () => videoService.listCategories() });
+  const videoCategories = videoCategoriesQuery.data ?? [];
+  const vpSubCategories = videoCategories.find((c) => c.id === vpCategory)?.subcategories ?? [];
+  const videosQuery = useQuery({
+    queryKey: ["pr", "videos", { vpQuery, vpCategory, vpSubCategory }],
+    queryFn: () => videoService.listVideos({ search: vpQuery.trim() || undefined, category_id: vpCategory || undefined, sub_category_id: vpSubCategory || undefined }),
+  });
+  // Duration bucket + sort are client-side (duration is a free "mm:ss" string on the video).
+  const videoLib = useMemo(() => {
+    const rows = (videosQuery.data ?? []).filter((v) => matchesDurationBucket(v.duration, vpDuration));
+    return [...rows].sort((a, b) => (vpSort === "title" ? a.title.localeCompare(b.title) : b.created_at.localeCompare(a.created_at)));
+  }, [videosQuery.data, vpDuration, vpSort]);
+  const vpFiltered = !!(vpQuery.trim() || vpCategory || vpSubCategory || vpDuration !== "any");
 
   // seed state from the loaded drive (edit)
   useEffect(() => {
@@ -364,8 +484,11 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
         timeMin: kind === "auto" ? 30 : 15,
         bank: kind === "auto" && firstBank ? firstBank.id : "",
         attempts: 1,
-        mix: { easy: 40, medium: 40, hard: 20 },
-        autoOnly: false,
+        mix: { ...DEFAULT_MIX },
+        // ON by default — matches the backend default (auto_only: true); OFF adds written questions routed to Grading.
+        autoOnly: true,
+        unlockMode: kind === "ai" ? "manual" : "auto",
+        scoreRule: "highest",
         testTypeId: tt.id,
       },
     ]);
@@ -437,12 +560,14 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
       num_questions: m.kind === "auto" ? m.numQ : null,
       time_min: m.kind === "manual" ? null : m.timeMin,
       bank_id: m.kind === "auto" && m.bank ? m.bank : null,
-      // attempts are enforced server-side for auto tests AND ai interviews (99 = unlimited).
+      // attempts are enforced server-side for auto tests AND ai interviews (99 = legacy unlimited, old drives only).
       attempts: m.kind === "manual" ? null : m.attempts,
       mix: m.kind === "auto" ? m.mix : null,
       // manual (GD) modules must surface in the manual-grading workspace (auto_only=false);
       // auto modules honour their toggle; ai rounds are never manually graded.
       auto_only: m.kind === "manual" ? false : m.kind === "ai" ? true : m.autoOnly,
+      unlock_mode: m.kind === "ai" ? "manual" : m.unlockMode,
+      score_rule: m.scoreRule,
       sort_order: i,
       test_type_id: m.testTypeId ?? null,
     }));
@@ -467,6 +592,8 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
 
   const saveMut = useMutation({
     mutationFn: ({ publish }: { publish: boolean }) => {
+      const noAttempts = activeMods.find((m) => m.kind !== "manual" && m.attempts < 1);
+      if (noAttempts) throw new Error(`Enter the number of attempts for "${noAttempts.key}" (1–${MAX_ATTEMPTS}).`);
       const payload = buildPayload(publish);
       if (isEdit) {
         // audience/videos/publish are build-time only; update the basics + module set.
@@ -484,10 +611,12 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
 
   const reviewMods = activeMods.map((m) => {
     const bits: string[] = [];
-    if (m.kind === "auto") { bits.push(`${m.numQ} questions`, `${m.timeMin} min`, `${m.mix.easy}/${m.mix.medium}/${m.mix.hard} E·M·H`, m.attempts >= 99 ? "Unlimited attempts" : `${m.attempts} attempt${m.attempts === 1 ? "" : "s"}`); if (m.autoOnly) bits.push("Auto-graded only"); }
+    if (m.kind === "auto") { bits.push(`${m.numQ} questions`, `${m.timeMin} min`, mixPreset(m.mix) === "mix" ? `${m.mix.easy}/${m.mix.medium}/${m.mix.hard} E·M·H` : `All ${mixPreset(m.mix)}`, m.attempts >= LEGACY_UNLIMITED_ATTEMPTS ? "Unlimited attempts (old drive)" : `${m.attempts} attempt${m.attempts === 1 ? "" : "s"}`); if (m.autoOnly) bits.push("Auto-graded only"); }
     else if (m.kind === "ai") bits.push(`${m.timeMin} min`, "Adaptive · CV-aware");
     else bits.push("Manual scoring");
-    if (m.gate) bits.push(`Gate ≥ ${m.threshold}`);
+    if (m.kind !== "manual") bits.push(`${SCORE_RULE_LABEL[m.scoreRule]} score counts`);
+    bits.push(m.kind === "ai" || m.unlockMode === "manual" ? "Manual unlock" : "Opens automatically");
+    if (m.gate) bits.push(`Gate ≥ ${m.threshold}%`);
     return { key: m.key, detail: bits.join("  ·  ") };
   });
 
@@ -739,10 +868,10 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
                               </select>
                             </span>
                             <span className="flex items-center gap-1.5">Attempts
-                              <select value={m.attempts} onChange={(e) => patch(idx, { attempts: +e.target.value })} className="h-8 rounded-md border-[1.5px] border-input bg-background px-2 text-xs">
-                                {[1, 2, 3, 5, "Unlimited"].map((a) => <option key={a} value={typeof a === "number" ? a : 99}>{a}</option>)}
-                              </select>
+                              <AttemptsInput value={m.attempts} onChange={(attempts) => patch(idx, { attempts })} />
                             </span>
+                            <ScoreRuleSelect value={m.scoreRule} onChange={(scoreRule) => patch(idx, { scoreRule })} />
+                            <UnlockModeSelect value={m.unlockMode} onChange={(unlockMode) => patch(idx, { unlockMode })} />
                           </>
                         )}
                         {m.kind === "ai" && (() => {
@@ -758,31 +887,48 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
                             <>
                               <span className="flex items-center gap-1.5"><Clock size={13} /> Time (min)<input value={m.timeMin} onChange={(e) => patch(idx, { timeMin: +e.target.value || 0 })} className="h-8 w-14 rounded-md border-[1.5px] border-input bg-background text-center font-mono text-xs" /></span>
                               <span className="flex items-center gap-1.5">Attempts
-                                <select value={m.attempts} onChange={(e) => patch(idx, { attempts: +e.target.value })} className="h-8 rounded-md border-[1.5px] border-input bg-background px-2 text-xs">
-                                  {[1, 2, 3, 5, "Unlimited"].map((a) => <option key={a} value={typeof a === "number" ? a : 99}>{a}</option>)}
-                                </select>
+                                <AttemptsInput value={m.attempts} onChange={(attempts) => patch(idx, { attempts })} />
+                              </span>
+                              <ScoreRuleSelect value={m.scoreRule} onChange={(scoreRule) => patch(idx, { scoreRule })} />
+                              <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--secondary)/0.12)] px-2 py-0.5 text-[10.5px] font-bold text-secondary" title="Every AI round stays locked for a student until the TPO Head unlocks it (saves AI credits).">
+                                <Lock size={11} /> Manual unlock · TPO Head
                               </span>
                               <span className="inline-flex items-center gap-1.5">AI voice interview · {tt?.ai_model ?? "default model"} · {src}</span>
                             </>
                           );
                         })()}
-                        {m.kind === "manual" && <span>Manual scoring via GD rubric (offline)</span>}
+                        {m.kind === "manual" && (
+                          <>
+                            <span>Manual scoring via GD rubric (offline)</span>
+                            <UnlockModeSelect value={m.unlockMode} onChange={(unlockMode) => patch(idx, { unlockMode })} />
+                          </>
+                        )}
                         <span className="ml-auto flex items-center gap-2">Unlock gate
                           <button onClick={() => patch(idx, { gate: !m.gate })} className={cn("relative h-5 w-9 rounded-full transition-colors", m.gate ? "bg-primary" : "bg-muted")}>
                             <span className={cn("absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all", m.gate ? "left-[18px]" : "left-0.5")} />
                           </button>
-                          {m.gate && <>≥<input value={m.threshold} onChange={(e) => patch(idx, { threshold: +e.target.value || 0 })} className="h-8 w-14 rounded-md border-[1.5px] border-input bg-background text-center font-mono text-xs" /></>}
+                          {m.gate && <>≥<input value={m.threshold} onChange={(e) => patch(idx, { threshold: Math.min(100, +e.target.value || 0) })} className="h-8 w-14 rounded-md border-[1.5px] border-input bg-background text-center font-mono text-xs" />%</>}
                         </span>
                       </div>
 
                       {m.kind === "auto" && (() => {
                         const total = m.mix.easy + m.mix.medium + m.mix.hard;
                         const off = total !== 100;
+                        const preset = mixPreset(m.mix);
                         return (
                           <div className="mt-[11px] border-t border-dashed border-border pt-[11px]">
                             <div className="flex flex-wrap items-center gap-3.5">
-                              <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-muted-foreground"><Target size={13} /> Difficulty mix</span>
-                              {DIFF_LEVELS.map((lv) => (
+                              <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-muted-foreground"><Target size={13} /> Difficulty</span>
+                              <span className="inline-flex overflow-hidden rounded-md border border-border">
+                                {MIX_PRESETS.map((p) => (
+                                  <button key={p.key} onClick={() => { if (p.key !== preset) patch(idx, { mix: presetMix(p.key) }); }}
+                                    className={cn("px-2.5 py-1 text-[11px] font-semibold", p.key === preset ? "bg-primary text-primary-foreground" : "bg-card text-muted-foreground hover:text-foreground")}>
+                                    {p.label}
+                                  </button>
+                                ))}
+                              </span>
+                              {preset !== "mix" && <span className="text-[11px] text-muted-foreground">All {m.numQ} questions {preset}</span>}
+                              {preset === "mix" && DIFF_LEVELS.map((lv) => (
                                 <span key={lv.key} className="inline-flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
                                   <span className="h-2 w-2 rounded-full" style={{ background: lv.color }} />
                                   {lv.label}
@@ -790,12 +936,14 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
                                   <span className="font-mono text-[11px] text-foreground">{Math.round((m.numQ * m.mix[lv.key]) / 100)}</span>
                                 </span>
                               ))}
-                              <span className="ml-auto flex items-center gap-2.5">
-                                <span className={cn("font-mono text-[11px] font-bold", off ? "text-[hsl(var(--chart-3))]" : "text-foreground")}>{off ? (total > 100 ? `Over by ${total - 100}%` : `Short by ${100 - total}%`) : `${total}%`}</span>
-                                {off && (
-                                  <button onClick={() => patch(idx, { mix: { easy: 40, medium: 40, hard: 20 } })} className="rounded-md border border-border bg-card px-2.5 py-1 text-[11px] font-bold text-primary">Reset</button>
-                                )}
-                              </span>
+                              {preset === "mix" && (
+                                <span className="ml-auto flex items-center gap-2.5">
+                                  <span className={cn("font-mono text-[11px] font-bold", off ? "text-[hsl(var(--chart-3))]" : "text-foreground")}>{off ? (total > 100 ? `Over by ${total - 100}%` : `Short by ${100 - total}%`) : `${total}%`}</span>
+                                  {off && (
+                                    <button onClick={() => patch(idx, { mix: { ...DEFAULT_MIX } })} className="rounded-md border border-border bg-card px-2.5 py-1 text-[11px] font-bold text-primary">Reset</button>
+                                  )}
+                                </span>
+                              )}
                             </div>
                             <div className="mt-2.5 flex h-1.5 overflow-hidden rounded-full bg-[hsl(var(--muted)/0.35)]">
                               {DIFF_LEVELS.map((lv) => (
@@ -824,7 +972,7 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
                 <div className="flex flex-wrap items-center gap-2">
                   {activeMods.map((m, i) => (
                     <span key={m.key} className="flex items-center gap-2">
-                      <span className="rounded-full border border-border bg-card px-3 py-1.5 text-[12px] font-semibold text-foreground">{i + 1}. {m.key}{m.gate && <span className="ml-1.5 rounded-full bg-[hsl(var(--secondary)/0.12)] px-1.5 py-0.5 text-[10px] font-bold text-secondary">≥{m.threshold}</span>}</span>
+                      <span className="rounded-full border border-border bg-card px-3 py-1.5 text-[12px] font-semibold text-foreground">{i + 1}. {m.key}{m.gate && <span className="ml-1.5 rounded-full bg-[hsl(var(--secondary)/0.12)] px-1.5 py-0.5 text-[10px] font-bold text-secondary">≥{m.threshold}%</span>}</span>
                       {i < activeMods.length - 1 && <ArrowRight size={14} className="text-muted-foreground" />}
                     </span>
                   ))}
@@ -865,11 +1013,29 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
                   <input value={vpQuery} onChange={(e) => setVpQuery(e.target.value)} placeholder="Search videos…"
                     className="h-10 w-full rounded-[11px] border-[1.5px] border-input bg-card pl-[38px] pr-3 text-[13px] text-foreground outline-none" />
                 </div>
+                <select value={vpCategory} onChange={(e) => { setVpCategory(e.target.value); setVpSubCategory(""); }} className="h-10 rounded-[11px] border-[1.5px] border-input bg-card px-3 text-[13px] text-foreground outline-none">
+                  <option value="">All categories</option>
+                  {videoCategories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+                <select value={vpSubCategory} onChange={(e) => setVpSubCategory(e.target.value)} disabled={!vpCategory || vpSubCategories.length === 0} className="h-10 rounded-[11px] border-[1.5px] border-input bg-card px-3 text-[13px] text-foreground outline-none disabled:opacity-50">
+                  <option value="">All sub-categories</option>
+                  {vpSubCategories.map((sc) => <option key={sc.id} value={sc.id}>{sc.name}</option>)}
+                </select>
+                <select value={vpDuration} onChange={(e) => setVpDuration(e.target.value as VideoDurationBucket)} className="h-10 rounded-[11px] border-[1.5px] border-input bg-card px-3 text-[13px] text-foreground outline-none">
+                  <option value="any">Any duration</option>
+                  <option value="short">Under 5 min</option>
+                  <option value="medium">5–15 min</option>
+                  <option value="long">Over 15 min</option>
+                </select>
+                <select value={vpSort} onChange={(e) => setVpSort(e.target.value as "newest" | "title")} className="h-10 rounded-[11px] border-[1.5px] border-input bg-card px-3 text-[13px] text-foreground outline-none">
+                  <option value="newest">Recently added</option>
+                  <option value="title">Title A–Z</option>
+                </select>
                 <span className="text-xs text-muted-foreground">{pickedVideos.size} selected</span>
               </div>
 
               {videosQuery.isLoading && <div className="rounded-[12px] border border-dashed border-border p-7 text-center text-[13px] text-muted-foreground">Loading videos…</div>}
-              {!videosQuery.isLoading && videoLib.length === 0 && <div className="rounded-[12px] border border-dashed border-border p-7 text-center text-[13px] text-muted-foreground">No videos in the library yet.</div>}
+              {!videosQuery.isLoading && videoLib.length === 0 && <div className="rounded-[12px] border border-dashed border-border p-7 text-center text-[13px] text-muted-foreground">{vpFiltered ? "No videos match these filters." : "No videos in the library yet."}</div>}
 
               <div className="flex flex-col gap-2">
                 {videoLib.map((v) => {
@@ -1069,14 +1235,18 @@ function DriveDetail({ id, onBack, onEdit, onGd, onDone }: {
       </div>
 
       {tab === "funnel" && <FunnelTab id={id} />}
-      {tab === "students" && <StudentsMatrixTab id={id} eligible={drive.eligible} threshold={drive.threshold} registered={drive.registered} />}
+      {tab === "students" && <StudentsMatrixTab id={id} eligible={drive.eligible} threshold={drive.threshold} registered={drive.registered} modules={drive.modules} />}
       {tab === "eligibility" && <EligibilityTab id={id} />}
       {tab === "modules" && (
         <div className="flex flex-col gap-2.5">
           {drive.modules.map((m) => (
             <div key={m.id} className="flex items-center justify-between gap-3 rounded-[11px] border border-border bg-card px-4 py-3.5">
               <span className="text-[13.5px] font-semibold text-foreground">{m.key}</span>
-              <span className={cn("text-xs font-medium", m.is_gate ? "text-secondary" : "text-muted-foreground")}>{m.is_gate ? `Gated · pass ≥ ${m.gate_threshold}` : "Not gated"}</span>
+              <span className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                {m.kind !== "manual" && <span>{SCORE_RULE_LABEL[m.score_rule ?? "highest"]} score counts</span>}
+                <span>{m.kind === "ai" || m.unlock_mode === "manual" ? "Manual unlock" : "Opens automatically"}</span>
+                <span className={cn("font-medium", m.is_gate ? "text-secondary" : "text-muted-foreground")}>{m.is_gate ? `Gated · pass ≥ ${m.gate_threshold}%` : "Not gated"}</span>
+              </span>
             </div>
           ))}
           {drive.modules.length === 0 && <div className="rounded-[11px] border border-dashed border-border p-6 text-center text-[13px] text-muted-foreground">No modules configured.</div>}
@@ -1114,10 +1284,17 @@ function FunnelTab({ id }: { id: string }) {
 
 /* ------------------------- STUDENTS MATRIX TAB ------------------------- */
 
-function StudentsMatrixTab({ id, eligible, threshold, registered }: { id: string; eligible: string; threshold: number; registered: number }) {
+function StudentsMatrixTab({ id, eligible, threshold, registered, modules }: { id: string; eligible: string; threshold: number; registered: number; modules: DriveModule[] }) {
   const qc = useQueryClient();
+  const { user } = useAuth();
+  const head = !!user && isHead(user.role);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [reason, setReason] = useState("");
+  // "" = each student's next locked stage ("Allow to next gate"); else a specific stage.
+  const [unlockStage, setUnlockStage] = useState("");
+  const [attemptsFor, setAttemptsFor] = useState<{ id: string; name: string } | null>(null);
+  const stageOptions = [...modules].filter((m) => m.enabled).sort((a, b) => a.sort_order - b.sort_order).filter((m) => head || m.kind !== "ai");
+  const aiStages = new Set(modules.filter((m) => m.kind === "ai").map((m) => m.key));
   const [query, setQuery] = useState("");
   const [bucket, setBucket] = useState<"all" | MatrixBucket>("all");
   const [branch, setBranch] = useState("");
@@ -1137,14 +1314,23 @@ function StudentsMatrixTab({ id, eligible, threshold, registered }: { id: string
   const cut = threshold || 60;
 
   const grantMut = useMutation({
-    mutationFn: () => driveService.grantOverride(id, { student_ids: [...sel], reason: reason.trim() || "Approved by TPO" }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["pr", "matrix", id] }); setSel(new Set()); setReason(""); toast.success("Gate override granted"); },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Failed to grant override"),
+    mutationFn: () => driveService.unlockStages(id, { student_ids: [...sel], stage_key: unlockStage || null, reason: reason.trim() || "Approved by TPO" }),
+    onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey: ["pr", "matrix", id] });
+      setSel(new Set());
+      setReason("");
+      const extra = [
+        r.skipped ? `${r.skipped} had nothing locked` : "",
+        r.skipped_ai ? `${r.skipped_ai} waiting on an AI round (TPO Head only)` : "",
+      ].filter(Boolean).join(" · ");
+      toast.success(`Unlocked for ${r.unlocked} student${r.unlocked === 1 ? "" : "s"}${extra ? ` · ${extra}` : ""}`);
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Failed to unlock"),
   });
   const revokeMut = useMutation({
-    mutationFn: (studentId: string) => driveService.revokeOverride(id, studentId),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["pr", "matrix", id] }); toast.success("Override revoked"); },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Failed to revoke override"),
+    mutationFn: (v: { studentId: string; stage: string }) => driveService.revokeUnlock(id, v.studentId, v.stage),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["pr", "matrix", id] }); toast.success("Unlock revoked"); },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Failed to revoke unlock"),
   });
 
   const shownIds = rows.map((r) => r.student_id);
@@ -1184,9 +1370,13 @@ function StudentsMatrixTab({ id, eligible, threshold, registered }: { id: string
       {sel.size > 0 && (
         <div className="mb-4 flex flex-wrap items-center gap-3 rounded-[13px] border border-[hsl(var(--primary)/0.3)] bg-[hsl(var(--primary)/0.07)] px-4 py-3">
           <span className="text-[12.5px] font-bold text-primary">{sel.size} selected</span>
-          <span className="text-xs text-muted-foreground">Let these students through the current gate without meeting the cut-off.</span>
+          <span className="text-xs text-muted-foreground">Unlock</span>
+          <select value={unlockStage} onChange={(e) => setUnlockStage(e.target.value)} className="h-[38px] rounded-[10px] border-[1.5px] border-input bg-card px-2.5 text-[12.5px] text-foreground outline-none">
+            <option value="">Next locked stage</option>
+            {stageOptions.map((m) => <option key={m.key} value={m.key}>{m.key}{m.kind === "ai" ? " (AI)" : ""}</option>)}
+          </select>
           <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (logged to audit)" className="h-[38px] min-w-[220px] flex-1 rounded-[10px] border-[1.5px] border-input bg-card px-3 text-[12.5px] text-foreground outline-none" />
-          <button onClick={() => grantMut.mutate()} disabled={grantMut.isPending} className="h-[38px] rounded-[10px] bg-primary px-[18px] text-[12.5px] font-semibold text-primary-foreground">Allow to next gate</button>
+          <button onClick={() => grantMut.mutate()} disabled={grantMut.isPending} className="h-[38px] rounded-[10px] bg-primary px-[18px] text-[12.5px] font-semibold text-primary-foreground">{unlockStage ? "Unlock stage" : "Allow to next stage"}</button>
           <button onClick={() => setSel(new Set())} className="h-[38px] rounded-[10px] border border-border px-3.5 text-[12.5px] font-semibold text-muted-foreground">Clear</button>
         </div>
       )}
@@ -1205,9 +1395,17 @@ function StudentsMatrixTab({ id, eligible, threshold, registered }: { id: string
                   <div className="text-sm font-semibold text-foreground">{r.name}</div>
                   <div className="mt-0.5 text-[11.5px] text-muted-foreground">{[r.roll, r.branch, r.cohort].filter(Boolean).join(" · ")}</div>
                 </div>
-                {r.granted && (
-                  <button onClick={() => revokeMut.mutate(r.student_id)} title={r.grantReason ?? undefined} className="flex-none rounded-full border border-[hsl(var(--secondary)/0.4)] bg-[hsl(var(--secondary)/0.12)] px-2.5 py-[5px] text-[10.5px] font-bold text-secondary">Gate override · revoke</button>
-                )}
+                {r.unlocks.map((u) => {
+                  const canRevoke = head || !aiStages.has(u.stage);
+                  return (
+                    <button key={u.stage} disabled={!canRevoke || revokeMut.isPending} onClick={() => revokeMut.mutate({ studentId: r.student_id, stage: u.stage })}
+                      title={`${u.reason}${u.by ? ` — ${u.by}` : ""}`}
+                      className="flex flex-none items-center gap-1 rounded-full border border-[hsl(var(--secondary)/0.4)] bg-[hsl(var(--secondary)/0.12)] px-2.5 py-[5px] text-[10.5px] font-bold text-secondary disabled:opacity-70">
+                      <Lock size={10} /> {u.stage} unlocked{canRevoke ? " · revoke" : ""}
+                    </button>
+                  );
+                })}
+                <button onClick={() => setAttemptsFor({ id: r.student_id, name: r.name })} className="flex-none rounded-[9px] border border-border px-3 py-1.5 text-[11.5px] font-semibold text-foreground">Attempts</button>
                 <div className="flex-none text-right"><div className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Stages</div><div className="font-mono text-lg font-bold text-foreground">{r.cleared}</div></div>
                 <span className={cn("rounded-full px-2.5 py-1 text-[10.5px] font-bold", bucketPill(r.bucket))}>{r.statusLabel}</span>
               </div>
@@ -1223,7 +1421,132 @@ function StudentsMatrixTab({ id, eligible, threshold, registered }: { id: string
         </div>
       )}
       <Pager page={page} total={total} pageSize={PAGE_SIZE} onPage={setPage} noun="students" />
+      {attemptsFor && <StudentAttemptsDialog driveId={id} student={attemptsFor} onClose={() => setAttemptsFor(null)} />}
     </>
+  );
+}
+
+const ATTEMPT_STATUS_LABEL: Record<string, string> = {
+  graded: "Graded", submitted: "Submitted", pending_review: "Awaiting review", in_progress: "In progress",
+  scored: "Scored", completed: "Completed · scoring", active: "In progress", expired: "Expired",
+};
+const fmtWhen = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
+
+/**
+ * One student's attempts on a drive, per stage: every attempt (kept as history), the score rule and the
+ * resulting stage score, the unlock, and "Reset attempts" (gives the full budget again — audited). AI
+ * rounds are managed by the TPO Head only.
+ */
+function StudentAttemptsDialog({ driveId, student, onClose }: { driveId: string; student: { id: string; name: string }; onClose: () => void }) {
+  const qc = useQueryClient();
+  const [resetFor, setResetFor] = useState<string | null>(null);
+  const [resetReason, setResetReason] = useState("");
+  const q = useQuery({
+    queryKey: ["pr", "student-attempts", driveId, student.id],
+    queryFn: () => driveService.getStudentAttempts(driveId, student.id),
+  });
+  const data: StudentAttempts | undefined = q.data;
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["pr", "student-attempts", driveId, student.id] });
+    qc.invalidateQueries({ queryKey: ["pr", "matrix", driveId] });
+  };
+  const resetMut = useMutation({
+    mutationFn: (stage: string) => driveService.resetAttempts(driveId, student.id, stage, { reason: resetReason.trim() }),
+    onSuccess: () => { toast.success("Attempts reset — the student can start again"); setResetFor(null); setResetReason(""); refresh(); },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Failed to reset attempts"),
+  });
+  const revokeMut = useMutation({
+    mutationFn: (stage: string) => driveService.revokeUnlock(driveId, student.id, stage),
+    onSuccess: () => { toast.success("Unlock revoked"); refresh(); },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Failed to revoke unlock"),
+  });
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Attempts · {student.name}</DialogTitle>
+        </DialogHeader>
+        {q.isLoading && <div className="p-6 text-center text-[13px] text-muted-foreground">Loading attempts…</div>}
+        {q.isError && <div className="p-6 text-center text-[13px] text-destructive">{q.error instanceof Error ? q.error.message : "Failed to load attempts"}</div>}
+        {data && (
+          <div className="flex flex-col gap-3">
+            {data.stages.map((st) => {
+              const aiLocked = st.kind === "ai" && !data.can_manage_ai;
+              const exhausted = st.attempts_allowed !== null && st.attempts_used >= st.attempts_allowed;
+              return (
+                <div key={st.stage_key} className="rounded-[12px] border border-border bg-card p-3.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[13.5px] font-semibold text-foreground">{st.stage_key}</span>
+                    <span className="rounded-full border border-border px-2 py-0.5 text-[10px] font-semibold uppercase text-muted-foreground">{st.kind === "ai" ? "AI" : st.kind === "manual" ? "Manual" : "Test"}</span>
+                    <span className="ml-auto text-[11.5px] text-muted-foreground">
+                      {st.status === "notStarted" ? "Not started" : ATTEMPT_STATUS_LABEL[st.status] ?? st.status}
+                      {st.score != null && <> · <strong className="font-mono text-foreground">{st.score}%</strong></>}
+                    </span>
+                  </div>
+                  {st.kind !== "manual" && (
+                    <div className="mt-1.5 text-[11.5px] text-muted-foreground">
+                      {st.attempts_allowed === null ? `${st.attempts_used} used · unlimited (old drive)` : `${st.attempts_used} of ${st.attempts_allowed} attempts used`}
+                      {" · "}{SCORE_RULE_LABEL[st.score_rule]} score counts
+                    </div>
+                  )}
+                  {st.manual_unlock && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11.5px]">
+                      {st.unlock ? (
+                        <>
+                          <span className="text-secondary"><Lock size={11} className="mr-1 inline" />Unlocked {fmtWhen(st.unlock.at)}{st.unlock.by ? ` by ${st.unlock.by}` : ""} — {st.unlock.reason}</span>
+                          {!aiLocked && <button onClick={() => revokeMut.mutate(st.stage_key)} disabled={revokeMut.isPending} className="font-semibold text-destructive">Revoke</button>}
+                        </>
+                      ) : (
+                        <span className="text-muted-foreground">Awaiting unlock{st.kind === "ai" ? " by the TPO Head" : ""} — unlock it from the Students list.</span>
+                      )}
+                    </div>
+                  )}
+                  {st.attempts.length > 0 && (
+                    <table className="mt-2.5 w-full text-[12px]">
+                      <thead><tr className="text-left text-[10.5px] uppercase tracking-wide text-muted-foreground"><th className="py-1">#</th><th>Started</th><th>Finished</th><th>Status</th><th className="text-right">Score</th></tr></thead>
+                      <tbody>
+                        {st.attempts.map((a) => (
+                          <tr key={a.id} className={cn("border-t border-dashed border-border", !a.counted && "text-muted-foreground")}>
+                            <td className="py-1 font-mono">{a.no}{!a.counted && <span className="ml-1 text-[10px]" title="Before an attempt reset — doesn't count against the budget">(pre-reset)</span>}</td>
+                            <td>{fmtWhen(a.started_at)}</td>
+                            <td>{fmtWhen(a.finished_at)}</td>
+                            <td>{ATTEMPT_STATUS_LABEL[a.status] ?? a.status}</td>
+                            <td className="text-right font-mono">{a.score != null ? `${a.score}%` : "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                  {st.resets.length > 0 && (
+                    <div className="mt-2 text-[11px] text-muted-foreground">
+                      {st.resets.map((r, i) => <div key={i}>Reset {fmtWhen(r.at)}{r.by ? ` by ${r.by}` : ""} — {r.reason}</div>)}
+                    </div>
+                  )}
+                  {st.kind !== "manual" && !aiLocked && (
+                    resetFor === st.stage_key ? (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                        <input autoFocus value={resetReason} onChange={(e) => setResetReason(e.target.value)} placeholder="Reason for the reset (logged to audit)"
+                          className="h-9 min-w-[220px] flex-1 rounded-[9px] border-[1.5px] border-input bg-background px-3 text-[12.5px] text-foreground outline-none" />
+                        <button onClick={() => resetMut.mutate(st.stage_key)} disabled={!resetReason.trim() || resetMut.isPending}
+                          className="h-9 rounded-[9px] bg-destructive px-3.5 text-[12px] font-semibold text-destructive-foreground disabled:opacity-50">Confirm reset</button>
+                        <button onClick={() => { setResetFor(null); setResetReason(""); }} className="h-9 rounded-[9px] border border-border px-3 text-[12px] font-semibold text-muted-foreground">Cancel</button>
+                      </div>
+                    ) : (
+                      <button onClick={() => { setResetFor(st.stage_key); setResetReason(""); }}
+                        className={cn("mt-2.5 rounded-[9px] border px-3 py-1.5 text-[11.5px] font-semibold", exhausted ? "border-primary text-primary" : "border-border text-foreground")}>
+                        Reset attempts{exhausted ? " (all used)" : ""}
+                      </button>
+                    )
+                  )}
+                  {aiLocked && <div className="mt-2 text-[11px] text-muted-foreground">Only the TPO Head can unlock or reset AI rounds.</div>}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -1335,7 +1658,7 @@ function EligibilityTab({ id }: { id: string }) {
                     return (
                       <span key={s.stage} className={cn("inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold",
                         pass === null ? "bg-[hsl(var(--muted)/0.4)] text-muted-foreground" : pass ? "bg-[hsl(var(--primary)/0.12)] text-primary" : "bg-[hsl(var(--destructive)/0.12)] text-destructive")}>
-                        {s.stage} <span className="font-mono">{s.score ?? "—"}</span>{s.gate != null && <span className="text-[10px] font-normal opacity-70">/ ≥{s.gate}</span>}
+                        {s.stage} <span className="font-mono">{s.score ?? "—"}</span>{s.gate != null && <span className="text-[10px] font-normal opacity-70">/ ≥{s.gate}%</span>}
                       </span>
                     );
                   })}
@@ -1484,7 +1807,10 @@ function GradingTab({ id, modules }: { id: string; modules: string[] }) {
             const anyBad = parsed.some((p) => p.bad);
             const total = parsed.reduce((a, p) => a + (p.ok ? +p.v : 0), 0);
             const tmax = activeMod.questions.reduce((a, qq) => a + qq.marks, 0);
-            const canSubmit = !activeMod.done && activeMod.questions.length > 0 && nScored === activeMod.questions.length && !anyBad;
+            const notSubmitted = activeMod.questions.length > 0 && activeMod.submitted === false;
+            const auto = activeMod.auto && activeMod.auto.possible > 0 ? activeMod.auto : null;
+            const projectedPct = auto && tmax + auto.possible > 0 ? Math.round(((auto.earned + total) / (auto.possible + tmax)) * 100) : null;
+            const canSubmit = !activeMod.done && !notSubmitted && activeMod.questions.length > 0 && nScored === activeMod.questions.length && !anyBad;
             return (
               <>
                 <div className="mb-3 rounded-[14px] border border-border bg-card p-5">
@@ -1508,7 +1834,15 @@ function GradingTab({ id, modules }: { id: string; modules: string[] }) {
                   {activeMod.done && <button onClick={() => reopenMut.mutate({ studentId: active.student_id, moduleKey: activeMod.module_key })} className="text-xs font-semibold text-primary">Edit scores</button>}
                 </div>
 
-                {activeMod.questions.length === 0 ? (
+                {auto && (
+                  <div className="mb-2.5 rounded-[11px] border border-border bg-accent px-3.5 py-2.5 text-[12px] text-muted-foreground">
+                    Auto-graded part: <strong className="font-mono text-foreground">{auto.earned}/{auto.possible}</strong> marks · written answers below: <strong className="font-mono text-foreground">{total}/{tmax}</strong>
+                    {projectedPct != null && <> · final score <strong className="font-mono text-foreground">{projectedPct}%</strong></>}
+                  </div>
+                )}
+                {notSubmitted ? (
+                  <div className="rounded-[14px] border border-dashed border-border bg-card p-10 text-center text-[13px] text-muted-foreground">This student hasn't submitted the test yet.</div>
+                ) : activeMod.questions.length === 0 ? (
                   <div className="rounded-[14px] border border-dashed border-border bg-card p-10 text-center text-[13px] text-muted-foreground">No captured answers for this module yet.</div>
                 ) : (
                   <div className="flex flex-col gap-2.5">

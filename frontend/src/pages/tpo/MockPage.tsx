@@ -32,6 +32,16 @@ function relTime(iso?: string | null) {
   return `${Math.round(h / 24)}d ago`;
 }
 
+/** Session status → label / chip tone (in_progress is not reviewable yet). */
+function sessionLabel(status: string): string {
+  return status === "reviewed" ? "Reviewed" : status === "submitted" ? "Awaiting review" : "In progress";
+}
+function sessionTone(status: string): string {
+  if (status === "reviewed") return "bg-[hsl(var(--primary)/0.12)] text-primary";
+  if (status === "submitted") return "bg-[hsl(var(--chart-3)/0.18)] text-[hsl(var(--chart-3))]";
+  return "bg-muted text-muted-foreground";
+}
+
 export default function MockPage() {
   const [tab, setTab] = useState<"pi" | "reviews">("pi");
   const tabBtn = (k: "pi" | "reviews", l: string) => (
@@ -232,7 +242,7 @@ function ReviewsTab() {
   const [groupId, setGroupId] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [statusF, setStatusF] = useState<"all" | "submitted" | "reviewed">("all");
+  const [statusF, setStatusF] = useState<"all" | "submitted" | "reviewed" | "in_progress">("all");
 
   const { data: interviews = [] } = useQuery({ queryKey: ["pr", "mock-interviews"], queryFn: () => mockService.listInterviews() });
   const groups = interviews.filter((p) => p.status !== "Draft");
@@ -255,6 +265,7 @@ function ReviewsTab() {
     { k: "all", l: "All", n: sessions.length },
     { k: "submitted", l: "Awaiting review", n: sessions.filter((s) => s.status === "submitted").length },
     { k: "reviewed", l: "Reviewed", n: sessions.filter((s) => s.status === "reviewed").length },
+    { k: "in_progress", l: "In progress", n: sessions.filter((s) => s.status === "in_progress").length },
   ] as const;
   const rows = sessions.filter((s) =>
     (statusF === "all" || s.status === statusF) &&
@@ -304,7 +315,7 @@ function ReviewsTab() {
                     <span className="flex h-[42px] w-[42px] flex-none items-center justify-center rounded-[11px] bg-accent text-accent-foreground font-mono text-sm font-bold">{m.student_name.slice(0, 1).toUpperCase()}</span>
                     <span className="min-w-[190px] flex-1"><span className="block text-sm font-semibold text-foreground">{m.student_name}</span><span className="mt-1 block text-[11.5px] text-muted-foreground">{m.student_roll}</span></span>
                     <span className="min-w-[150px] flex-none text-xs text-muted-foreground">{m.answer_count} answers{m.overall_score != null ? ` · scored ${m.overall_score}` : ""}<span className="mt-0.5 block">{relTime(m.submitted_at)}</span></span>
-                    <span className={cn("rounded-full px-2.5 py-[3px] text-[11px] font-semibold", m.status === "reviewed" ? "bg-[hsl(var(--primary)/0.12)] text-primary" : "bg-[hsl(var(--chart-3)/0.18)] text-[hsl(var(--chart-3))]")}>{m.status === "reviewed" ? "Reviewed" : "Awaiting review"}</span>
+                    <span className={cn("rounded-full px-2.5 py-[3px] text-[11px] font-semibold", sessionTone(m.status))}>{sessionLabel(m.status)}</span>
                   </button>
                 ))}
               </div>
@@ -342,6 +353,7 @@ function SessionReview({ sid, onBack }: { sid: string; onBack: () => void }) {
   });
 
   const reviewed = data?.status === "reviewed";
+  const inProgress = data?.status === "in_progress";
 
   return (
     <>
@@ -356,7 +368,7 @@ function SessionReview({ sid, onBack }: { sid: string; onBack: () => void }) {
               <div className="mt-1 text-xs text-muted-foreground">{[data.student.roll, data.student.institute, data.student.course, data.student.branch].filter(Boolean).join(" · ")}</div>
             </div>
             <div className="flex-none text-right">
-              <span className={cn("rounded-full px-2.5 py-[3px] text-[11px] font-semibold", reviewed ? "bg-[hsl(var(--primary)/0.12)] text-primary" : "bg-[hsl(var(--chart-3)/0.18)] text-[hsl(var(--chart-3))]")}>{reviewed ? "Reviewed" : "Awaiting review"}</span>
+              <span className={cn("rounded-full px-2.5 py-[3px] text-[11px] font-semibold", sessionTone(data.status))}>{sessionLabel(data.status)}</span>
               <div className="mt-2 font-mono text-[11.5px] text-muted-foreground">{data.interview.name}{reviewed && data.overall_score != null ? ` · ${data.overall_score}/100` : ""}</div>
             </div>
           </div>
@@ -417,7 +429,10 @@ function SessionReview({ sid, onBack }: { sid: string; onBack: () => void }) {
             </div>
           )}
 
-          {!reviewed && (
+          {inProgress && (
+            <div className="mt-4 rounded-[14px] border border-dashed border-border bg-card p-4 text-[12.5px] text-muted-foreground">The student is still recording — you can review once they submit.</div>
+          )}
+          {!reviewed && !inProgress && (
             <div className="mt-4 flex flex-wrap items-center gap-3 rounded-[14px] border border-border bg-card px-[18px] py-3.5">
               <label className="flex items-center gap-2 text-[12.5px] font-semibold text-foreground">Overall rating
                 <input type="number" min={0} max={100} value={rating} onChange={(e) => setRating(Math.max(0, Math.min(100, +e.target.value || 0)))} className={cn(inputCls, "w-[80px] text-center font-mono font-bold")} /><span className="text-muted-foreground">/ 100</span>

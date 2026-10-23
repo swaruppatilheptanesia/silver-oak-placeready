@@ -1,3 +1,4 @@
+import 'package:camera/camera.dart' show XFile;
 import 'package:dio/dio.dart';
 
 import '../mock/assessment_fixtures.dart';
@@ -204,20 +205,54 @@ class PrService {
   }
 
   /// Upload one question's recording (multipart). `POST /pr/mock-interviews/sessions/:sid/answers`.
+  /// Sends bytes (works on web, where the recording is a `blob:` URL, and on phones) with an explicit
+  /// video content type — the backend only accepts video/* or audio/* parts.
   Future<void> uploadMockAnswer(
     String sessionId,
     String questionId,
-    String filePath, {
+    XFile file, {
     int? durationSec,
   }) async {
+    final (mime, ext) = _recordingType(file);
+    final slash = mime.indexOf('/');
     final form = FormData.fromMap({
       'question_id': questionId,
       'duration_sec': ?durationSec,
-      'file': await MultipartFile.fromFile(filePath),
+      'file': MultipartFile.fromBytes(
+        await file.readAsBytes(),
+        filename: 'answer$ext',
+        contentType: DioMediaType(mime.substring(0, slash), mime.substring(slash + 1)),
+      ),
     });
     final res = await _dio.post('/pr/mock-interviews/sessions/$sessionId/answers', data: form);
     _ensureOk(res);
   }
+
+  /// (mime, extension) for a camera recording — from the XFile's mime (web) or its file extension (phones).
+  static (String, String) _recordingType(XFile file) {
+    const byExt = {'.webm': 'video/webm', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.m4a': 'audio/mp4'};
+    final reported = (file.mimeType ?? '').split(';').first.trim().toLowerCase();
+    if (reported.startsWith('video/') || reported.startsWith('audio/')) {
+      final ext = byExt.entries.firstWhere((e) => e.value == reported, orElse: () => const MapEntry('.mp4', '')).key;
+      return (reported, ext);
+    }
+    final name = (file.name.isNotEmpty ? file.name : file.path).toLowerCase();
+    for (final e in byExt.entries) {
+      if (name.endsWith(e.key)) return (e.value, e.key);
+    }
+    return ('video/mp4', '.mp4');
+  }
+
+  /// A student's own submitted session (+ reviewer score/comments once reviewed).
+  /// `GET /pr/mock-interviews/sessions/:sid/mine`.
+  Future<MockSessionDetailDto> myMockSession(String sessionId) async {
+    final res = await _dio.get('/pr/mock-interviews/sessions/$sessionId/mine');
+    _ensureOk(res);
+    return MockSessionDetailDto.fromJson(Map<String, dynamic>.from(res.data as Map));
+  }
+
+  /// Absolute URL for a stored recording (`/api/pr/media/<file>`), resolved against the API origin.
+  String mediaUrl(String path) => Uri.parse(_dio.options.baseUrl).resolve(path).toString();
 
   /// Finalize a session once all answers are recorded. `POST /pr/mock-interviews/sessions/:sid/submit`.
   Future<void> submitMockSession(String sessionId) async {
@@ -372,10 +407,15 @@ class PrStageDto {
   final String status; // passed | completed | failed | active | locked | notStarted | dropped | readonly
   final bool isGate;
   final bool locked;
+  /// Why it's locked: 'gate' (an earlier gate isn't cleared) or 'manual' (waiting for a TPO unlock).
+  final String? lockReason;
+  /// Which attempt counts for the stage score: highest | average | latest.
+  final String scoreRule;
   final int gateThreshold;
   final int? score;
   final String? assessmentId;
   final PrStageInterviewDto? interview; // present on kind=='ai' stages (detail read)
+  final PrStageInterviewDto? attempts; // attempt budget on test (assessment-linked) stages (detail read)
 
   PrStageDto({
     required this.key,
@@ -383,10 +423,13 @@ class PrStageDto {
     required this.status,
     required this.isGate,
     required this.locked,
+    this.lockReason,
+    this.scoreRule = 'highest',
     required this.gateThreshold,
     this.score,
     this.assessmentId,
     this.interview,
+    this.attempts,
   });
 
   bool get cleared => status == 'passed' || status == 'completed';
@@ -398,11 +441,16 @@ class PrStageDto {
         status: (j['status'] as String?) ?? 'notStarted',
         isGate: j['is_gate'] == true,
         locked: j['locked'] == true,
+        lockReason: j['lock_reason'] as String?,
+        scoreRule: (j['score_rule'] as String?) ?? 'highest',
         gateThreshold: (j['gate_threshold'] as num?)?.toInt() ?? 0,
         score: (j['score'] as num?)?.toInt(),
         assessmentId: j['assessment_id'] as String?,
         interview: j['interview'] is Map
             ? PrStageInterviewDto.fromJson(Map<String, dynamic>.from(j['interview'] as Map))
+            : null,
+        attempts: j['attempts'] is Map
+            ? PrStageInterviewDto.fromJson(Map<String, dynamic>.from(j['attempts'] as Map))
             : null,
       );
 }
@@ -762,19 +810,85 @@ class MockQuestionDto {
       MockQuestionDto(id: (j['id'] as String?) ?? '', prompt: (j['prompt'] as String?) ?? '');
 }
 
-/// The payload returned when a student starts a mock-interview session.
+/// An answer already recorded in a session (returned on start/resume).
+class MockAnswerRefDto {
+  final String questionId;
+  final int? durationSec;
+  MockAnswerRefDto({required this.questionId, this.durationSec});
+  factory MockAnswerRefDto.fromJson(Map<String, dynamic> j) => MockAnswerRefDto(
+        questionId: (j['question_id'] as String?) ?? '',
+        durationSec: (j['duration_sec'] as num?)?.toInt(),
+      );
+}
+
+/// The payload returned when a student starts (or resumes) a mock-interview session.
 class MockSessionStartDto {
   final String sessionId;
-  final String status;
+  final String status; // in_progress | submitted | reviewed
   final int timeLimitSec;
   final List<MockQuestionDto> questions;
-  MockSessionStartDto({required this.sessionId, required this.status, required this.timeLimitSec, required this.questions});
+  final List<MockAnswerRefDto> answers;
+  MockSessionStartDto({required this.sessionId, required this.status, required this.timeLimitSec, required this.questions, this.answers = const []});
+  bool get recordable => status == 'in_progress';
   factory MockSessionStartDto.fromJson(Map<String, dynamic> j) => MockSessionStartDto(
         sessionId: (j['session_id'] as String?) ?? '',
         status: (j['status'] as String?) ?? 'in_progress',
         timeLimitSec: (j['time_limit_sec'] as num?)?.toInt() ?? 120,
         questions: ((j['questions'] as List?) ?? const [])
             .map((q) => MockQuestionDto.fromJson(Map<String, dynamic>.from(q as Map)))
+            .toList(),
+        answers: ((j['answers'] as List?) ?? const [])
+            .map((a) => MockAnswerRefDto.fromJson(Map<String, dynamic>.from(a as Map)))
+            .toList(),
+      );
+}
+
+/// A reviewer comment on one answer.
+class MockCommentDto {
+  final String body;
+  final String? author;
+  MockCommentDto({required this.body, this.author});
+  factory MockCommentDto.fromJson(Map<String, dynamic> j) =>
+      MockCommentDto(body: (j['body'] as String?) ?? '', author: j['author_name'] as String?);
+}
+
+/// One recorded answer in the student's own session view.
+class MockSessionAnswerDto {
+  final String prompt;
+  final String? mediaUrl;
+  final String mediaKind;
+  final int? durationSec;
+  final List<MockCommentDto> comments;
+  MockSessionAnswerDto({required this.prompt, this.mediaUrl, required this.mediaKind, this.durationSec, this.comments = const []});
+  factory MockSessionAnswerDto.fromJson(Map<String, dynamic> j) => MockSessionAnswerDto(
+        prompt: (j['prompt'] as String?) ?? '',
+        mediaUrl: j['media_url'] as String?,
+        mediaKind: (j['media_kind'] as String?) ?? 'video',
+        durationSec: (j['duration_sec'] as num?)?.toInt(),
+        comments: ((j['comments'] as List?) ?? const [])
+            .map((c) => MockCommentDto.fromJson(Map<String, dynamic>.from(c as Map)))
+            .toList(),
+      );
+}
+
+/// A student's own session — answers always; score + comments only once reviewed.
+class MockSessionDetailDto {
+  final String id;
+  final String interviewName;
+  final String status; // in_progress | submitted | reviewed
+  final int? overallScore;
+  final DateTime? reviewedAt;
+  final List<MockSessionAnswerDto> answers;
+  MockSessionDetailDto({required this.id, required this.interviewName, required this.status, this.overallScore, this.reviewedAt, this.answers = const []});
+  bool get reviewed => status == 'reviewed';
+  factory MockSessionDetailDto.fromJson(Map<String, dynamic> j) => MockSessionDetailDto(
+        id: (j['id'] as String?) ?? '',
+        interviewName: ((j['interview'] as Map?)?['name'] as String?) ?? 'Mock interview',
+        status: (j['status'] as String?) ?? 'submitted',
+        overallScore: (j['overall_score'] as num?)?.toInt(),
+        reviewedAt: DateTime.tryParse((j['reviewed_at'] as String?) ?? ''),
+        answers: ((j['answers'] as List?) ?? const [])
+            .map((a) => MockSessionAnswerDto.fromJson(Map<String, dynamic>.from(a as Map)))
             .toList(),
       );
 }

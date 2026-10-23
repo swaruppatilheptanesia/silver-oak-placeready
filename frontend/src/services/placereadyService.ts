@@ -183,6 +183,9 @@ export const questionBankService = {
     apiClient.delete<{ success: boolean }>(`/pr/questions/${questionId}`).then((r) => unwrap(r, "Failed to delete question")),
   bulkImport: (bankId: string, questions: QuestionInput[]) =>
     apiClient.post<{ created: number }>(`/pr/question-banks/${bankId}/bulk-import`, { questions }).then((r) => unwrap(r, "Bulk import failed")),
+  /** Copy questions (by id, from other banks) into this bank — independent copies. */
+  copyQuestions: (bankId: string, questionIds: string[]) =>
+    apiClient.post<{ created: number }>(`/pr/question-banks/${bankId}/copy-questions`, { question_ids: questionIds }).then((r) => unwrap(r, "Failed to copy questions")),
 };
 
 // ============================ Practice Videos ============================
@@ -243,6 +246,48 @@ export interface JdFields {
 }
 
 /** A persisted drive module (stage). */
+export type UnlockMode = "auto" | "manual";
+export type ScoreRule = "highest" | "average" | "latest";
+
+export interface UnlockResult {
+  unlocked: number;
+  skipped: number;
+  /** "Next locked stage" targets that were AI rounds the caller (not TPO Head) can't unlock. */
+  skipped_ai: number;
+}
+
+export interface StudentAttemptRow {
+  id: string;
+  no: number;
+  started_at: string;
+  finished_at: string | null;
+  score: number | null;
+  status: string;
+  /** Counts against the budget (started after the latest reset). */
+  counted: boolean;
+}
+export interface StudentStageAttempts {
+  stage_key: string;
+  kind: "auto" | "ai" | "manual";
+  manual_unlock: boolean;
+  score_rule: ScoreRule;
+  attempts_allowed: number | null;
+  attempts_used: number;
+  status: string;
+  score: number | null;
+  unlock: { reason: string; by: string | null; at: string } | null;
+  resets: { reason: string; by: string | null; at: string }[];
+  attempts: StudentAttemptRow[];
+}
+export interface StudentAttempts {
+  student_id: string;
+  name: string;
+  roll: string;
+  /** Caller may unlock/reset AI rounds (TPO Head). */
+  can_manage_ai: boolean;
+  stages: StudentStageAttempts[];
+}
+
 export interface DriveModule {
   id: string;
   tenant_id: string;
@@ -260,6 +305,9 @@ export interface DriveModule {
   mix_medium: number | null;
   mix_hard: number | null;
   auto_only: boolean;
+  /** auto = opens when earlier gates are cleared; manual = admin unlocks per student (AI is always manual). */
+  unlock_mode: UnlockMode;
+  score_rule: ScoreRule;
   sort_order: number;
   /** Source test type (AI modules resolve their model/prompt/PDF config through it). */
   test_type_id: string | null;
@@ -313,6 +361,8 @@ export interface BuilderModulePayload {
   attempts?: number | null;
   mix?: { easy: number; medium: number; hard: number } | null;
   auto_only?: boolean;
+  unlock_mode?: UnlockMode;
+  score_rule?: ScoreRule;
   sort_order?: number;
   test_type_id?: string | null;
 }
@@ -385,9 +435,20 @@ export interface DriveOverview {
 
 export interface MatrixCell {
   stage: string;
+  kind: "auto" | "ai" | "manual";
   gate: number | null;
   state: string;
   label: string;
+  /** Stage needs an admin unlock per student (every AI round + manual-unlock modules). */
+  manual: boolean;
+  /** The student holds an admin unlock on this stage. */
+  unlocked: boolean;
+}
+export interface StageUnlockInfo {
+  stage: string;
+  reason: string;
+  by: string | null;
+  at: string;
 }
 export type MatrixBucket = "inprogress" | "cleared" | "dropped" | "notstarted";
 export interface MatrixRow {
@@ -403,6 +464,7 @@ export interface MatrixRow {
   statusLabel: string;
   granted: boolean;
   grantReason: string | null;
+  unlocks: StageUnlockInfo[];
 }
 export interface MatrixResponse extends PrPaginated<MatrixRow> {
   bucket_counts: Record<string, number>;
@@ -457,6 +519,10 @@ export interface GradingModule {
   released: boolean;
   scores: Record<string, number>;
   questions_available: boolean;
+  /** The student has a submitted attempt for this module's paper. */
+  submitted?: boolean;
+  /** Auto-scored part of the latest submitted attempt (test papers with written questions). */
+  auto?: { earned: number; possible: number } | null;
   questions: GradingQuestion[];
 }
 export interface GradingRow {
@@ -518,10 +584,15 @@ export const driveService = {
     apiClient.get<DriveOverview>(`/pr/drives/${id}/overview`).then((r) => unwrap(r, "Failed to load drive overview")),
   getStudentsMatrix: (id: string, params: { page?: number; limit?: number; search?: string; bucket?: string; branch?: string } = {}) =>
     apiClient.get<MatrixResponse>(`/pr/drives/${id}/students${toQuery(params)}`).then((r) => unwrap(r, "Failed to load students")),
-  grantOverride: (id: string, body: { student_ids: string[]; reason: string }) =>
-    apiClient.post<{ granted: number }>(`/pr/drives/${id}/students/grant-override`, body).then((r) => unwrap(r, "Failed to grant override")),
-  revokeOverride: (id: string, studentId: string) =>
-    apiClient.delete<{ success: boolean }>(`/pr/drives/${id}/students/${studentId}/override`).then((r) => unwrap(r, "Failed to revoke override")),
+  /** Unlock `stage_key` (or, when omitted, each student's next locked stage) for students. */
+  unlockStages: (id: string, body: { student_ids: string[]; stage_key?: string | null; reason: string }) =>
+    apiClient.post<UnlockResult>(`/pr/drives/${id}/students/unlock`, body).then((r) => unwrap(r, "Failed to unlock")),
+  revokeUnlock: (id: string, studentId: string, stageKey: string) =>
+    apiClient.delete<{ success: boolean }>(`/pr/drives/${id}/students/${studentId}/unlock/${encodeURIComponent(stageKey)}`).then((r) => unwrap(r, "Failed to revoke unlock")),
+  resetAttempts: (id: string, studentId: string, stageKey: string, body: { reason: string }) =>
+    apiClient.post<{ id: string; reset_at: string }>(`/pr/drives/${id}/students/${studentId}/stages/${encodeURIComponent(stageKey)}/reset-attempts`, body).then((r) => unwrap(r, "Failed to reset attempts")),
+  getStudentAttempts: (id: string, studentId: string) =>
+    apiClient.get<StudentAttempts>(`/pr/drives/${id}/students/${studentId}/attempts`).then((r) => unwrap(r, "Failed to load attempts")),
   getEligibility: (id: string, params: { bucket?: string; search?: string; branch?: string; page?: number; limit?: number } = {}) =>
     apiClient.get<EligibilityResponse>(`/pr/drives/${id}/eligibility${toQuery(params)}`).then((r) => unwrap(r, "Failed to load eligibility")),
   decideEligibility: (id: string, studentId: string, body: { action: EligAction }) =>

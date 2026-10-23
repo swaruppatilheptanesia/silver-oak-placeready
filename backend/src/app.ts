@@ -76,8 +76,17 @@ app.use(express.urlencoded({ extended: true }));
 // Public static media (mock-interview recordings). Mounted ABOVE `authenticate` so <video src> and
 // the mobile app can fetch a clip without a bearer (file names are unguessable uuids). Mirrors SOU's
 // public /api/uploads mount.
+// helmet()'s default `Cross-Origin-Resource-Policy: same-origin` would make the browser block the
+// console (:5174) from playing clips served here (:4100) — override CORP on this mount only (mirrors SOU).
 fs.mkdirSync(env.mediaDir, { recursive: true });
-app.use('/api/pr/media', express.static(env.mediaDir));
+app.use(
+  '/api/pr/media',
+  express.static(env.mediaDir, {
+    setHeaders: (res) => {
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    },
+  }),
+);
 
 // Health check (public)
 app.get('/health', (_req, res) => {

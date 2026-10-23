@@ -8,6 +8,7 @@ import 'drive_detail_screen.dart';
 import 'practice_videos_screen.dart';
 import 'practice_hub_screen.dart';
 import 'mock_interview_screen.dart';
+import 'mock_review_screen.dart';
 
 /// Student Home — "Today": greeting, a live "To do" built from the student's drives, practice
 /// (hub + videos + interview), and the live readiness summary.
@@ -365,7 +366,14 @@ class _InterviewCardState extends State<_InterviewCard> {
           for (final it in _items) ...[
             InkWell(
               borderRadius: BorderRadius.circular(11),
-              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => MockInterviewScreen(interviewId: it.id, interviewName: it.name))).then((_) => _load()),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => it.sessionId != null && (it.sessionStatus == 'submitted' || it.sessionStatus == 'reviewed')
+                      ? MockReviewScreen(sessionId: it.sessionId!, interviewName: it.name)
+                      : MockInterviewScreen(interviewId: it.id, interviewName: it.name),
+                ),
+              ).then((_) => _load()),
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
                 decoration: BoxDecoration(color: PRColors.background, border: Border.all(color: PRColors.border), borderRadius: BorderRadius.circular(11)),

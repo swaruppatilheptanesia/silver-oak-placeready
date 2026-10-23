@@ -41,6 +41,11 @@ export const bulkImportSchema = z.object({
   questions: z.array(createQuestionSchema).min(1).max(1000),
 });
 
+/** Copy questions (by id, from any other bank of the tenant) into a bank — e.g. building a subset bank. */
+export const copyQuestionsSchema = z.object({
+  question_ids: z.array(z.string().uuid()).min(1).max(1000),
+});
+
 // ---- Params ----
 export const bankIdParamSchema = z.object({ id: z.string().uuid() });
 export const questionIdParamSchema = z.object({ questionId: z.string().uuid() });
@@ -51,3 +56,4 @@ export type QueryBanksInput = z.infer<typeof queryBanksSchema>;
 export type CreateQuestionInput = z.infer<typeof createQuestionSchema>;
 export type UpdateQuestionInput = z.infer<typeof updateQuestionSchema>;
 export type BulkImportInput = z.infer<typeof bulkImportSchema>;
+export type CopyQuestionsInput = z.infer<typeof copyQuestionsSchema>;

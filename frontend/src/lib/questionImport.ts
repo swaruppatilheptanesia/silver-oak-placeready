@@ -1,7 +1,7 @@
 import ExcelJS from "exceljs";
-import type { QuestionInput, QuestionOption, QuestionTypeDef } from "@/services/placereadyService";
+import type { Question, QuestionInput, QuestionOption, QuestionTypeDef } from "@/services/placereadyService";
 
-const HEADERS = ["Question", "Question Type", "Difficulty", "Marks", "Options", "Correct", "Reference / Extra", "Language"];
+export const QUESTION_HEADERS = ["Question", "Question Type", "Difficulty", "Marks", "Options", "Correct", "Reference / Extra", "Language"];
 const DIFFICULTIES = ["easy", "medium", "hard", "open"];
 
 /** One filled example row per family so the user sees exactly how each type is authored. */
@@ -28,7 +28,7 @@ const GUIDE_INTRO: string[][] = [
 ];
 
 /** Hard rules the importer enforces (shown as a Rules block on the Guide sheet). */
-const GUIDE_RULES: string[] = [
+export const GUIDE_RULES: string[] = [
   "• Question and Question Type are required on every row. Fully blank rows are skipped.",
   "• Question Type must be one of the accepted values listed below — use the key (e.g. single_choice) or its display name. Any other value is rejected.",
   "• Difficulty must be exactly one of: easy, medium, hard, open (blank = medium). Any other value is rejected.",
@@ -39,8 +39,8 @@ const GUIDE_RULES: string[] = [
   "• True/False expects Correct = True or False; Yes/No expects Yes or No.",
   "• Rows that break a rule are skipped and reported after upload; the valid rows still import.",
 ];
-const GUIDE_HEADER = ["Question Type(s)", "Options column", "Correct column", "Reference / Extra column", "Language column"];
-const GUIDE_ROWS: string[][] = [
+export const GUIDE_HEADER = ["Question Type(s)", "Options column", "Correct column", "Reference / Extra column", "Language column"];
+export const GUIDE_ROWS: string[][] = [
   ["single_choice, multiple_choice, dropdown, data_interpretation, logical", "The choices, e.g. A|B|C|D", "Correct option letter(s) or number(s): B  or  A|C", "—", "—"],
   ["true_false", "leave blank", "True  or  False", "—", "—"],
   ["yes_no", "leave blank", "Yes  or  No", "—", "—"],
@@ -67,19 +67,14 @@ function groupTypesByCategory(catalog: QuestionTypeDef[]): [string, string[]][] 
   return Array.from(map.entries());
 }
 
-/** Download a guided .xlsx template: a Questions sheet (header + example per type) + a Guide sheet
- *  (rules + accepted Question Type values from the live catalog + per-column meaning per type). */
-export async function downloadQuestionTemplate(catalog: QuestionTypeDef[] = []) {
-  const wb = new ExcelJS.Workbook();
+/** Column rules for one question type key (from GUIDE_ROWS): [Options, Correct, Reference, Language]. */
+export function columnRulesFor(typeKey: string): string[] | null {
+  const row = GUIDE_ROWS.find((r) => r[0].split(",").map((k) => k.trim()).includes(typeKey));
+  return row ? row.slice(1) : null;
+}
 
-  const ws = wb.addWorksheet("Questions");
-  ws.addRow(HEADERS);
-  EXAMPLE_ROWS.forEach((r) => ws.addRow(r));
-  ws.getRow(1).font = { bold: true };
-  ws.columns.forEach((col, i) => {
-    col.width = i === 0 ? 46 : i === 4 || i === 6 ? 40 : 16;
-  });
-
+/** Add the Guide sheet (rules + accepted type values from the live catalog + per-type column meaning). */
+function addGuideSheet(wb: ExcelJS.Workbook, catalog: QuestionTypeDef[]) {
   const guide = wb.addWorksheet("Guide");
   GUIDE_INTRO.forEach((r) => guide.addRow(r));
 
@@ -105,15 +100,95 @@ export async function downloadQuestionTemplate(catalog: QuestionTypeDef[] = []) 
   guide.columns.forEach((col, i) => {
     col.width = i === 0 ? 48 : 62;
   });
+}
 
+/** A "Questions" sheet with the import header + column widths. */
+function addQuestionsSheet(wb: ExcelJS.Workbook, rows: (string | number)[][]) {
+  const ws = wb.addWorksheet("Questions");
+  ws.addRow(QUESTION_HEADERS);
+  rows.forEach((r) => ws.addRow(r));
+  ws.getRow(1).font = { bold: true };
+  ws.columns.forEach((col, i) => {
+    col.width = i === 0 ? 46 : i === 4 || i === 6 ? 40 : 16;
+  });
+}
+
+async function saveWorkbook(wb: ExcelJS.Workbook, filename: string) {
   const buf = await wb.xlsx.writeBuffer();
   const blob = new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = "question-import-template.xlsx";
+  a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+/** Download a guided .xlsx template: a Questions sheet (header + example per type) + a Guide sheet
+ *  (rules + accepted Question Type values from the live catalog + per-column meaning per type). */
+export async function downloadQuestionTemplate(catalog: QuestionTypeDef[] = []) {
+  const wb = new ExcelJS.Workbook();
+  addQuestionsSheet(wb, EXAMPLE_ROWS);
+  addGuideSheet(wb, catalog);
+  await saveWorkbook(wb, "question-import-template.xlsx");
+}
+
+/** 0-based option index → the import's option token (A..Z, then 1-based numbers). */
+function indexToken(i: number): string {
+  return i < 26 ? String.fromCharCode(65 + i) : String(i + 1);
+}
+
+const asText = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
+const asList = (v: unknown) => (Array.isArray(v) ? v.map(asText).filter(Boolean) : []);
+
+/**
+ * One bank question → an import-template row. The exact inverse of `parseRows`, so a downloaded bank
+ * re-imports to the same questions.
+ */
+export function questionToRow(q: Pick<Question, "text" | "question_type_key" | "difficulty" | "marks" | "options" | "correct" | "reference_answer">, catalog: QuestionTypeDef[]): (string | number)[] {
+  const key = q.question_type_key;
+  const fam = familyOf(key, catalog);
+  const c = (q.correct && typeof q.correct === "object" ? q.correct : {}) as Record<string, unknown>;
+  const opts = Array.isArray(q.options) ? q.options : [];
+  const ref = q.reference_answer ?? "";
+  // [Question, Type, Difficulty, Marks, Options, Correct, Reference / Extra, Language]
+  const row = (options: string, correct: string, reference: string, lang = "", text = q.text) =>
+    [text, key, q.difficulty, q.marks, options, correct, reference, lang];
+
+  if (key === "true_false" || key === "yes_no") {
+    return row("", opts.find((o) => o.is_correct)?.text ?? "", "");
+  }
+  if (fam === "single" || fam === "multi") {
+    const correct = opts.map((o, i) => (o.is_correct ? indexToken(i) : "")).filter(Boolean).join("|");
+    return row(opts.map((o) => o.text).join("|"), correct, "");
+  }
+  if (fam === "short") return row("", [asText(c.answer), ...asList(c.alternates)].filter(Boolean).join("|"), "");
+  if (fam === "long" || fam === "upload") return row("", "", ref);
+  if (fam === "match") {
+    const pairs = Array.isArray(c.pairs) ? (c.pairs as { left?: unknown; right?: unknown }[]) : [];
+    return row(pairs.map((p) => `${asText(p.left)}=${asText(p.right)}`).join("|"), "", "");
+  }
+  if (fam === "order") return row(asList(c.items).join("|"), "", "");
+  if (fam === "code" || fam === "sql") return row("", "", asText(c.starter), fam === "sql" ? "" : asText(c.lang));
+  if (fam === "passage") {
+    const sub = asText(c.sub) || q.text;
+    return row(asList(c.subOptions).join("|"), indexToken(typeof c.subCorrect === "number" ? c.subCorrect : 0), asText(c.passage), "", sub);
+  }
+  if (fam === "rating") {
+    const labels = [asText(c.lowLabel), asText(c.highLabel)].filter(Boolean).join("|");
+    return row("", asText(c.max) || "5", labels);
+  }
+  if (fam === "record") return row("", "", asText(c.recordLimit) || "2 min");
+  return row("", "", ref);
+}
+
+/** Download a whole bank as an editable .xlsx in the import format (Questions + Guide sheets). */
+export async function downloadQuestionBank(bankName: string, questions: Question[], catalog: QuestionTypeDef[]) {
+  const wb = new ExcelJS.Workbook();
+  addQuestionsSheet(wb, questions.map((q) => questionToRow(q, catalog)));
+  addGuideSheet(wb, catalog);
+  const safe = bankName.replace(/[\\/:*?"<>|]+/g, " ").trim() || "question-bank";
+  await saveWorkbook(wb, `${safe}.xlsx`);
 }
 
 export interface ParsedImport {

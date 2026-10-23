@@ -93,3 +93,11 @@ export async function bulkImport(req: Request, res: Response, next: NextFunction
     next(err);
   }
 }
+
+export async function copyQuestions(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.status(201).json(await service.copyQuestions(param(req, 'id')!, req.user!.tenant_id, req.validated!.body as any));
+  } catch (err) {
+    next(err);
+  }
+}

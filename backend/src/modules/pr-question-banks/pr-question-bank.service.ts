@@ -10,6 +10,7 @@ import type {
   CreateQuestionInput,
   UpdateQuestionInput,
   BulkImportInput,
+  CopyQuestionsInput,
 } from './pr-question-bank.schema';
 
 export function getQuestionTypeCatalog() {
@@ -191,6 +192,41 @@ export async function bulkImport(bankId: string, tenantId: string, input: BulkIm
   await requireBank(bankId, tenantId);
   const result = await prisma.prQuestion.createMany({
     data: input.questions.map((q) => questionData(tenantId, bankId, q)),
+  });
+  await prisma.prQuestionBank.update({ where: { id: bankId }, data: { updated_at: new Date() } });
+  return { created: result.count };
+}
+
+/**
+ * Copy questions from other banks of the tenant into `bankId` (independent copies — editing one never
+ * touches the source). Ids already in the target bank or outside the tenant are ignored. Copies are
+ * appended after the bank's current last question.
+ */
+export async function copyQuestions(bankId: string, tenantId: string, input: CopyQuestionsInput) {
+  await requireBank(bankId, tenantId);
+  const ids = Array.from(new Set(input.question_ids));
+  const [sources, last] = await Promise.all([
+    prisma.prQuestion.findMany({
+      where: { tenant_id: tenantId, id: { in: ids }, bank_id: { not: bankId } },
+      orderBy: [{ sort_order: 'asc' }, { created_at: 'asc' }],
+    }),
+    prisma.prQuestion.findFirst({ where: { bank_id: bankId }, orderBy: { sort_order: 'desc' }, select: { sort_order: true } }),
+  ]);
+  if (!sources.length) return { created: 0 };
+  const base = (last?.sort_order ?? 0) + 1;
+  const result = await prisma.prQuestion.createMany({
+    data: sources.map((q, i) =>
+      questionData(tenantId, bankId, {
+        text: q.text,
+        question_type_key: q.question_type_key,
+        difficulty: q.difficulty as CreateQuestionInput['difficulty'],
+        options: (Array.isArray(q.options) ? q.options : []) as CreateQuestionInput['options'],
+        correct: q.correct,
+        marks: q.marks,
+        reference_answer: q.reference_answer,
+        sort_order: base + i,
+      }),
+    ),
   });
   await prisma.prQuestionBank.update({ where: { id: bankId }, data: { updated_at: new Date() } });
   return { created: result.count };

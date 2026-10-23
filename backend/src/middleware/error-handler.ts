@@ -1,3 +1,4 @@
+import multer from 'multer';
 import { Request, Response, NextFunction } from 'express';
 import { ZodError } from 'zod';
 import { Prisma } from '@prisma/client';
@@ -82,6 +83,18 @@ export function errorHandler(
       error: {
         code: 'DATABASE_VALIDATION_ERROR',
         message: 'Invalid data provided',
+      },
+    });
+    return;
+  }
+
+  // Upload limits (multer) — a client problem, not a server fault.
+  if (err instanceof multer.MulterError) {
+    const tooLarge = err.code === 'LIMIT_FILE_SIZE';
+    res.status(tooLarge ? 413 : 400).json({
+      error: {
+        code: tooLarge ? 'UPLOAD_TOO_LARGE' : 'UPLOAD_INVALID',
+        message: tooLarge ? 'The file is too large to upload.' : err.message,
       },
     });
     return;

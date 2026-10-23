@@ -8,7 +8,7 @@ import { BusinessRuleError, NotFoundError } from '../../shared/errors';
 import { paginate } from '../../shared/utils/pagination';
 import { getAiModel, DEFAULT_REALTIME_MODEL } from '../../shared/ai-models';
 import { getFeatureFlags } from '../pr-config/pr-config.service';
-import { buildStudentStages } from '../pr-drives/pr-drive.service';
+import { buildStudentStages, loadLatestResets, loadUnlocks } from '../pr-drives/stage-lock';
 import {
   buildInterviewSystemPrompt,
   buildReferenceExcerpt,
@@ -203,12 +203,13 @@ function mapSessionForStudent(s: PrInterviewSession) {
  */
 export async function getMyInterviewState(tenantId: string, studentId: string, driveId: string) {
   await sweepInterviewSessions().catch(() => {});
-  const [modules, sessions] = await Promise.all([
+  const [modules, sessions, latestResets] = await Promise.all([
     prisma.prDriveModule.findMany({ where: { tenant_id: tenantId, drive_id: driveId, kind: 'ai', enabled: true } }),
     prisma.prInterviewSession.findMany({
       where: { tenant_id: tenantId, drive_id: driveId, student_id: studentId },
       orderBy: { created_at: 'desc' },
     }),
+    loadLatestResets(tenantId, driveId, studentId),
   ]);
   const data = modules
     .sort((a, b) => a.sort_order - b.sort_order)
@@ -219,7 +220,10 @@ export async function getMyInterviewState(tenantId: string, studentId: string, d
         module_key: m.key,
         time_min: m.time_min ?? DEFAULT_TIME_MIN,
         attempts_allowed: attemptsAllowed(m.attempts),
-        attempts_used: mine.filter((s) => ATTEMPT_CONSUMING.includes(s.status)).length,
+        attempts_used: mine.filter((s) => {
+          const reset = latestResets.get(m.key);
+          return ATTEMPT_CONSUMING.includes(s.status) && (!reset || s.created_at > reset);
+        }).length,
         last_session: lastScored ? mapSessionForStudent(lastScored) : null,
       };
     });
@@ -263,13 +267,25 @@ export async function startInterviewSession(tenantId: string, studentId: string,
   const results = await prisma.prStageResult.findMany({
     where: { tenant_id: tenantId, student_id: studentId, drive_id: drive.id },
   });
+  // Every AI round needs a TPO Head unlock for this student (saves AI credits) — see stage-lock.ts.
+  const [unlocks, latestResets] = await Promise.all([
+    loadUnlocks(tenantId, drive.id, studentId),
+    loadLatestResets(tenantId, drive.id, studentId),
+  ]);
   const built = buildStudentStages(
     drive.modules,
     new Map(results.map((r) => [r.stage_key, { status: r.status, score: r.score }])),
+    undefined,
+    unlocks,
   );
   const stage = built.stages.find((s) => s.key === module.key);
   if (stage?.locked) {
-    throw new BusinessRuleError('This stage is locked until you clear the gate stage before it.', 'PR_INTERVIEW_STAGE_LOCKED');
+    throw new BusinessRuleError(
+      stage.lock_reason === 'manual'
+        ? "Your TPO Head hasn't unlocked this interview for you yet."
+        : 'This stage is locked until you clear the gate stage before it.',
+      'PR_INTERVIEW_STAGE_LOCKED',
+    );
   }
 
   // Lazy sweep so a stale session never wrongly consumes (created) or lingers past its time (active).
@@ -288,7 +304,9 @@ export async function startInterviewSession(tenantId: string, studentId: string,
   });
 
   const allowed = attemptsAllowed(module.attempts);
-  const used = sessions.filter((s) => ATTEMPT_CONSUMING.includes(s.status)).length;
+  // Sessions before an admin attempt reset on this stage don't count against the budget.
+  const reset = latestResets.get(module.key);
+  const used = sessions.filter((s) => ATTEMPT_CONSUMING.includes(s.status) && (!reset || s.created_at > reset)).length;
   if (allowed !== null && used >= allowed) {
     throw new BusinessRuleError(
       `You have used all ${allowed} attempt${allowed === 1 ? '' : 's'} for this interview.`,

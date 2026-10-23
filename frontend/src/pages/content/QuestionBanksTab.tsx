@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Plus, Pencil, Trash2, ArrowLeft, Upload, Download, Search, BookOpen, ChevronRight, ChevronUp, ChevronDown, Check } from "lucide-react";
+import { Plus, Pencil, Trash2, ArrowLeft, Upload, Download, Search, BookOpen, ChevronRight, ChevronUp, ChevronDown, Check, Copy, Sparkles, Filter } from "lucide-react";
 import {
   questionBankService,
   testTypeService,
@@ -9,7 +9,17 @@ import {
   type QuestionInput,
   type QuestionOption,
   type QuestionTypeDef,
+  type QuestionBankListItem,
 } from "@/services/placereadyService";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -22,7 +32,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { downloadQuestionTemplate, parseQuestionFile, type ParsedImport } from "@/lib/questionImport";
+import { columnRulesFor, downloadQuestionBank, downloadQuestionTemplate, parseQuestionFile, QUESTION_HEADERS, type ParsedImport } from "@/lib/questionImport";
 import { Pager } from "@/components/pr/Pager";
 
 const DIFFICULTIES = ["easy", "medium", "hard", "open"];
@@ -374,6 +384,61 @@ function BankList({ onOpen }: { onOpen: (id: string) => void }) {
 
 // ---------------------------------------------------------------- Bank editor
 
+// ---------------------------------------------------------------- Question type multi-select
+
+type TypeOption = { key: string; label: string; count: number };
+
+/** The question types present in a list of questions, with counts (most common first). */
+function typeOptionsFor(questions: Pick<Question, "question_type_key">[], catalog: QuestionTypeDef[]): TypeOption[] {
+  const counts = new Map<string, number>();
+  questions.forEach((q) => counts.set(q.question_type_key, (counts.get(q.question_type_key) ?? 0) + 1));
+  return [...counts.entries()]
+    .map(([key, count]) => ({ key, label: qTypeLabel(key, catalog), count }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+}
+
+/** Multi-select "Question type" filter — empty selection = all types. */
+function TypeMultiSelect({ options, value, onChange }: { options: TypeOption[]; value: Set<string>; onChange: (v: Set<string>) => void }) {
+  const label =
+    value.size === 0 ? "All question types" : value.size === 1 ? options.find((o) => value.has(o.key))?.label ?? "1 type" : `${value.size} question types`;
+  const toggle = (key: string) => {
+    const next = new Set(value);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    onChange(next);
+  };
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          className={`flex h-10 items-center gap-2 rounded-[11px] border-[1.5px] px-3.5 text-[13px] font-semibold ${
+            value.size ? "border-primary text-primary" : "border-input bg-card text-foreground"
+          }`}
+        >
+          <Filter size={14} /> {label} <ChevronDown size={14} />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="max-h-[360px] w-64 overflow-y-auto">
+        <DropdownMenuLabel>Question type</DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        {options.map((o) => (
+          <DropdownMenuCheckboxItem key={o.key} checked={value.has(o.key)} onSelect={(e) => e.preventDefault()} onCheckedChange={() => toggle(o.key)}>
+            <span className="flex-1">{o.label}</span>
+            <span className="ml-2 font-mono text-[11px] text-muted-foreground">{o.count}</span>
+          </DropdownMenuCheckboxItem>
+        ))}
+        {options.length === 0 && <div className="px-2 py-1.5 text-[12px] text-muted-foreground">No questions yet.</div>}
+        {value.size > 0 && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => onChange(new Set())}>Clear selection</DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) {
   const qc = useQueryClient();
   const { data: bank, isLoading } = useQuery({
@@ -389,6 +454,8 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
   const [nameDraft, setNameDraft] = useState("");
   const [qSearch, setQSearch] = useState("");
   const [diffFilter, setDiffFilter] = useState("all");
+  const [typeFilter, setTypeFilter] = useState<Set<string>>(new Set());
+  const [copyOpen, setCopyOpen] = useState(false);
   const [qPage, setQPage] = useState(1);
 
   const invalidate = () => {
@@ -400,7 +467,7 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
     if (bank) setNameDraft(bank.name);
   }, [bank]);
 
-  useEffect(() => setQPage(1), [qSearch, diffFilter]);
+  useEffect(() => setQPage(1), [qSearch, diffFilter, typeFilter]);
 
   const updateBank = useMutation({
     mutationFn: (body: { name?: string; test_type_id?: string }) => questionBankService.updateBank(bankId, body),
@@ -429,11 +496,13 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
     const s = qSearch.trim().toLowerCase();
     return list.filter((q) => {
       if (diffFilter !== "all" && q.difficulty !== diffFilter) return false;
+      if (typeFilter.size > 0 && !typeFilter.has(q.question_type_key)) return false;
       if (s && !q.text.toLowerCase().includes(s) && !qTypeLabel(q.question_type_key, catalog).toLowerCase().includes(s))
         return false;
       return true;
     });
-  }, [bank, qSearch, diffFilter, catalog]);
+  }, [bank, qSearch, diffFilter, typeFilter, catalog]);
+  const typeOptions = useMemo(() => typeOptionsFor(bank?.questions ?? [], catalog), [bank, catalog]);
 
   const qTotalPages = Math.max(1, Math.ceil(filteredQuestions.length / Q_PAGE_SIZE));
   const qCurrentPage = Math.min(qPage, qTotalPages);
@@ -447,7 +516,7 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
     else setNameDraft(bank.name);
   };
 
-  const bothPanelsClosed = !draft.open && !bulkOpen;
+  const bothPanelsClosed = !draft.open && !bulkOpen && !copyOpen;
 
   const diffBtn = (active: boolean) =>
     `h-9 rounded-[9px] border px-3.5 text-[12.5px] font-semibold capitalize ${
@@ -496,6 +565,14 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
           <div className="self-end text-[12.5px] text-muted-foreground">
             <strong className="text-[16px] text-foreground">{bank.questions.length}</strong> questions
           </div>
+          <button
+            onClick={() => downloadQuestionBank(bank.name, bank.questions, catalog).catch(() => toast.error("Could not build the download."))}
+            disabled={bank.questions.length === 0}
+            title="Download every question in the import format — edit it and re-import"
+            className="flex h-11 items-center gap-1.5 self-end rounded-[11px] border border-border bg-card px-3.5 text-[12.5px] font-semibold text-foreground disabled:opacity-40"
+          >
+            <Download size={15} /> Download
+          </button>
         </div>
       </div>
 
@@ -512,6 +589,7 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
                 className="h-10 w-full rounded-[11px] border-[1.5px] border-input bg-card pl-9 pr-3.5 text-[13px] text-foreground outline-none"
               />
             </div>
+            <TypeMultiSelect options={typeOptions} value={typeFilter} onChange={setTypeFilter} />
             <div className="flex flex-wrap gap-2.5">
               {DIFF_FILTERS.map((d) => (
                 <button key={d} onClick={() => setDiffFilter(d)} className={diffBtn(diffFilter === d)}>
@@ -523,7 +601,7 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
 
           {filteredQuestions.length === 0 ? (
             <div className="mb-3.5 rounded-[13px] border border-dashed border-border bg-card p-[26px] text-center text-[13px] text-muted-foreground">
-              No questions match this search or difficulty.
+              No questions match this search or these filters.
             </div>
           ) : (
             <div className="mb-4 flex flex-col gap-2.5">
@@ -625,9 +703,22 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
         />
       )}
 
+      {/* Inline copy-from-bank panel */}
+      {copyOpen && (
+        <CopyFromBankPanel
+          bankId={bankId}
+          catalog={catalog}
+          onClose={() => setCopyOpen(false)}
+          onDone={() => {
+            setCopyOpen(false);
+            invalidate();
+          }}
+        />
+      )}
+
       {/* CTA tiles */}
       {bothPanelsClosed && (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <button
             onClick={() => setDraft({ open: true })}
             className="flex h-12 items-center justify-center gap-2 rounded-[12px] border-[1.5px] border-dashed border-border bg-card px-5 text-[13.5px] font-semibold text-primary hover:bg-accent"
@@ -639,6 +730,12 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
             className="flex h-12 items-center justify-center gap-2 rounded-[12px] border-[1.5px] border-dashed border-border bg-card px-5 text-[13.5px] font-semibold text-primary hover:bg-accent"
           >
             <Upload size={16} /> Bulk upload
+          </button>
+          <button
+            onClick={() => setCopyOpen(true)}
+            className="flex h-12 items-center justify-center gap-2 rounded-[12px] border-[1.5px] border-dashed border-border bg-card px-5 text-[13.5px] font-semibold text-primary hover:bg-accent"
+          >
+            <Copy size={16} /> Add from existing bank
           </button>
         </div>
       )}
@@ -1250,6 +1347,341 @@ function QuestionDraftPanel({
   );
 }
 
+// ---------------------------------------------------------------- Copy questions from another bank (SR 33)
+
+function CopyFromBankPanel({
+  bankId,
+  catalog,
+  onClose,
+  onDone,
+}: {
+  bankId: string;
+  catalog: QuestionTypeDef[];
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [sourceId, setSourceId] = useState("");
+  const [search, setSearch] = useState("");
+  const [diff, setDiff] = useState("all");
+  const [types, setTypes] = useState<Set<string>>(new Set());
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [page, setPage] = useState(1);
+
+  const banksQ = useQuery({ queryKey: ["pr", "banks", "all"], queryFn: () => questionBankService.listBanks() });
+  const banks: QuestionBankListItem[] = (banksQ.data ?? []).filter((b) => b.id !== bankId && b.questions_count > 0);
+  const sourceQ = useQuery({
+    queryKey: ["pr", "bank", sourceId],
+    queryFn: () => questionBankService.getBank(sourceId),
+    enabled: !!sourceId,
+  });
+  const sourceQuestions = sourceQ.data?.questions ?? [];
+
+  useEffect(() => {
+    setPicked(new Set());
+    setTypes(new Set());
+    setDiff("all");
+    setSearch("");
+  }, [sourceId]);
+  useEffect(() => setPage(1), [search, diff, types, sourceId]);
+
+  const shown = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return sourceQuestions.filter(
+      (q) =>
+        (diff === "all" || q.difficulty === diff) &&
+        (types.size === 0 || types.has(q.question_type_key)) &&
+        (!term || q.text.toLowerCase().includes(term)),
+    );
+  }, [sourceQuestions, search, diff, types]);
+  const typeOptions = useMemo(() => typeOptionsFor(sourceQuestions, catalog), [sourceQuestions, catalog]);
+  const pageRows = shown.slice((page - 1) * Q_PAGE_SIZE, page * Q_PAGE_SIZE);
+  const allShownPicked = shown.length > 0 && shown.every((q) => picked.has(q.id));
+
+  const toggle = (id: string) =>
+    setPicked((prev) => {
+      const n = new Set(prev);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+  const toggleShown = () =>
+    setPicked((prev) => {
+      const n = new Set(prev);
+      if (allShownPicked) shown.forEach((q) => n.delete(q.id));
+      else shown.forEach((q) => n.add(q.id));
+      return n;
+    });
+
+  const copyMut = useMutation({
+    mutationFn: () => questionBankService.copyQuestions(bankId, [...picked]),
+    onSuccess: (res) => {
+      toast.success(`Added ${res.created} question${res.created === 1 ? "" : "s"} to this bank`);
+      onDone();
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  return (
+    <div className="flex flex-col gap-4 rounded-[14px] border-[1.5px] border-primary/40 bg-card p-5">
+      <div>
+        <div className="text-[13px] font-bold text-foreground">Add questions from an existing bank</div>
+        <div className="mt-1 text-[12px] leading-[1.5] text-muted-foreground">
+          Pick a bank, filter, and tick the questions to copy into this one. Copies are independent — editing them never changes the original bank. Use this to build a subset bank.
+        </div>
+      </div>
+
+      <Select value={sourceId} onValueChange={setSourceId}>
+        <SelectTrigger className="h-10 max-w-[520px] rounded-[11px] border-[1.5px] border-input bg-background text-[13px]">
+          <SelectValue placeholder={banksQ.isLoading ? "Loading banks…" : "Choose a bank to copy from…"} />
+        </SelectTrigger>
+        <SelectContent>
+          {banks.map((b) => (
+            <SelectItem key={b.id} value={b.id}>
+              {b.name} · {b.test_type.label} · {b.questions_count} q{b.tags.length ? ` · ${b.tags.join(", ")}` : ""}
+            </SelectItem>
+          ))}
+          {!banksQ.isLoading && banks.length === 0 && <div className="px-2 py-1.5 text-[12px] text-muted-foreground">No other banks with questions.</div>}
+        </SelectContent>
+      </Select>
+
+      {sourceId && (
+        <>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative min-w-[200px] max-w-[320px] flex-1">
+              <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search questions…"
+                className="h-10 w-full rounded-[11px] border-[1.5px] border-input bg-background pl-9 pr-3.5 text-[13px] text-foreground outline-none"
+              />
+            </div>
+            <TypeMultiSelect options={typeOptions} value={types} onChange={setTypes} />
+            <select value={diff} onChange={(e) => setDiff(e.target.value)} className="h-10 rounded-[11px] border-[1.5px] border-input bg-background px-3 text-[13px] capitalize text-foreground">
+              {DIFF_FILTERS.map((d) => (
+                <option key={d} value={d}>
+                  {d === "all" ? "All difficulties" : d}
+                </option>
+              ))}
+            </select>
+            <button onClick={toggleShown} disabled={shown.length === 0} className="h-10 rounded-[11px] border border-dashed border-border px-3.5 text-[12.5px] font-semibold text-muted-foreground disabled:opacity-40">
+              {allShownPicked ? "Clear shown" : `Select all ${shown.length} shown`}
+            </button>
+          </div>
+
+          {sourceQ.isLoading ? (
+            <div className="text-[13px] text-muted-foreground">Loading questions…</div>
+          ) : shown.length === 0 ? (
+            <div className="rounded-[12px] border border-dashed border-border p-6 text-center text-[13px] text-muted-foreground">No questions match these filters.</div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {pageRows.map((q) => {
+                const on = picked.has(q.id);
+                return (
+                  <button
+                    key={q.id}
+                    onClick={() => toggle(q.id)}
+                    className={`flex items-start gap-3 rounded-[11px] border-[1.5px] p-3 text-left ${on ? "border-primary bg-primary/5" : "border-border bg-background"}`}
+                  >
+                    <span className={`mt-0.5 flex h-5 w-5 flex-none items-center justify-center rounded-[6px] border-[1.5px] ${on ? "border-primary bg-primary text-primary-foreground" : "border-input"}`}>
+                      {on && <Check size={13} />}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[13px] font-medium text-foreground">{q.text}</span>
+                      <span className="mt-1 flex flex-wrap gap-2 text-[11px] text-muted-foreground">
+                        <span>{qTypeLabel(q.question_type_key, catalog)}</span>
+                        <span className={`rounded-full px-2 py-px text-[10.5px] font-semibold capitalize ${diffPillClass(q.difficulty)}`}>{q.difficulty}</span>
+                        <span>{q.marks} mark{q.marks === 1 ? "" : "s"}</span>
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+              <Pager page={page} total={shown.length} pageSize={Q_PAGE_SIZE} onPage={setPage} noun="questions" />
+            </div>
+          )}
+        </>
+      )}
+
+      <div className="flex flex-wrap items-center gap-3">
+        <Button onClick={() => copyMut.mutate()} disabled={picked.size === 0 || copyMut.isPending}>
+          {copyMut.isPending ? "Adding…" : `Add ${picked.size} question${picked.size === 1 ? "" : "s"}`}
+        </Button>
+        <Button variant="outline" onClick={onClose}>
+          Cancel
+        </Button>
+        {picked.size > 0 && <span className="text-[12px] text-muted-foreground">{picked.size} selected across filters</span>}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- AI prompt guide (SR 3)
+
+type PromptDifficulty = "mix" | "easy" | "medium" | "hard";
+
+const PROMPT_EXAMPLES: { label: string; topic: string; audience: string; types: string[]; difficulty: PromptDifficulty; count: number }[] = [
+  {
+    label: "Aptitude MCQs",
+    topic: "Quantitative aptitude — percentages, ratios, profit & loss, time & work",
+    audience: "final-year engineering students preparing for campus placements",
+    types: ["single_choice", "numerical"],
+    difficulty: "mix",
+    count: 15,
+  },
+  {
+    label: "Technical (mixed types)",
+    topic: "Data structures and algorithms — arrays, linked lists, stacks, trees, sorting",
+    audience: "final-year B.Tech CSE students",
+    types: ["single_choice", "multiple_choice", "true_false", "fill_blank", "coding"],
+    difficulty: "mix",
+    count: 15,
+  },
+  {
+    label: "Communication / HR",
+    topic: "Workplace communication, teamwork and HR situational questions",
+    audience: "students attending their first job interviews",
+    types: ["long_answer", "single_choice", "likert"],
+    difficulty: "medium",
+    count: 10,
+  },
+];
+
+const DIFFICULTY_TEXT: Record<PromptDifficulty, string> = {
+  mix: "a mix of difficulties — about 40% easy, 40% medium and 20% hard —",
+  easy: "easy",
+  medium: "medium-difficulty",
+  hard: "hard",
+};
+
+/** Build a copy-ready prompt that makes any AI reply in the exact bulk-import CSV format. */
+function buildQuestionPrompt(opts: { topic: string; audience: string; types: string[]; difficulty: PromptDifficulty; count: number }, catalog: QuestionTypeDef[]): string {
+  const typeLines = opts.types.map((key) => {
+    const name = catalog.find((t) => t.key === key)?.name ?? key;
+    const rules = columnRulesFor(key);
+    const cols = ["Options", "Correct", "Reference / Extra", "Language"];
+    const detail = rules
+      ? cols.map((c, i) => `${c}: ${!rules[i] || rules[i] === "—" ? "leave empty" : rules[i]}`).join("; ")
+      : "Options/Correct as for a normal question";
+    return `- ${key} (${name}) → ${detail}`;
+  });
+  return [
+    "You are an expert question setter for campus placement assessments.",
+    `Create ${opts.count} ${DIFFICULTY_TEXT[opts.difficulty]} questions on: "${opts.topic.trim() || "<your topic>"}".`,
+    opts.audience.trim() ? `The candidates are ${opts.audience.trim()}.` : "",
+    `Use these question types (spread the questions across them): ${opts.types.join(", ")}.`,
+    "",
+    "OUTPUT FORMAT — follow exactly:",
+    "- Reply with ONLY CSV text. No explanation, no markdown, no code fences.",
+    `- The first line must be exactly this header: ${QUESTION_HEADERS.join(",")}`,
+    "- One question per line. Wrap EVERY field in double quotes; write a double quote inside a field as two double quotes.",
+    "- Never put a line break inside a field (write starter code on one line, using \\n for new lines if needed).",
+    "- Question Type must be one of the exact keys listed below (e.g. single_choice).",
+    "- Difficulty must be exactly easy, medium, hard or open.",
+    "- Marks is a whole number (1 for objective questions, 2–5 for descriptive or coding).",
+    "- Inside one field, separate multiple values with a vertical bar | — never with commas.",
+    "- Leave a field as \"\" when it does not apply to that type.",
+    "",
+    "COLUMNS FOR EACH QUESTION TYPE:",
+    ...typeLines,
+    "",
+    "QUALITY RULES:",
+    "- Exactly one unambiguous correct answer for single-answer questions; mark all correct options for multiple-answer questions.",
+    "- Plausible distractors of similar length and style; never use 'All of the above' or 'None of the above'.",
+    "- The difficulty label must honestly match the question.",
+    "- No duplicate or near-duplicate questions; vary the sub-topics.",
+    "- Questions must be self-contained (no images, tables or external links).",
+    "- For numerical / integer answers, put only the number in Correct (no units).",
+    "- Keep the language clear, correct Indian-English suitable for the candidates.",
+  ]
+    .filter((l, i, arr) => !(l === "" && arr[i - 1] === ""))
+    .join("\n");
+}
+
+function AiPromptGuide({ catalog }: { catalog: QuestionTypeDef[] }) {
+  const [open, setOpen] = useState(false);
+  const [topic, setTopic] = useState("");
+  const [audience, setAudience] = useState("");
+  const [types, setTypes] = useState<Set<string>>(new Set(["single_choice"]));
+  const [difficulty, setDifficulty] = useState<PromptDifficulty>("mix");
+  const [count, setCount] = useState(10);
+
+  const allTypes: TypeOption[] = useMemo(() => catalog.map((t) => ({ key: t.key, label: t.name, count: 0 })), [catalog]);
+  const prompt = useMemo(
+    () => buildQuestionPrompt({ topic, audience, types: [...types], difficulty, count }, catalog),
+    [topic, audience, types, difficulty, count, catalog],
+  );
+  const loadExample = (ex: (typeof PROMPT_EXAMPLES)[number]) => {
+    setTopic(ex.topic);
+    setAudience(ex.audience);
+    setTypes(new Set(ex.types));
+    setDifficulty(ex.difficulty);
+    setCount(ex.count);
+  };
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(prompt);
+      toast.success("Prompt copied — paste it into ChatGPT, Claude or Gemini");
+    } catch {
+      toast.error("Could not copy — select the text and copy it manually.");
+    }
+  };
+
+  if (!open) {
+    return (
+      <button onClick={() => setOpen(true)} className="flex items-center gap-2 self-start text-[12.5px] font-semibold text-primary hover:underline">
+        <Sparkles size={14} /> Generate questions with AI — prompt guide
+      </button>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-3 rounded-[12px] border border-border bg-accent p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <Sparkles size={15} className="text-primary" />
+        <span className="text-[13px] font-bold text-foreground">Generate questions with AI</span>
+        <button onClick={() => setOpen(false)} className="ml-auto text-[12px] font-semibold text-muted-foreground">
+          Hide
+        </button>
+      </div>
+      <div className="text-[12px] leading-[1.5] text-muted-foreground">
+        1. Fill in the topic and pick the question types. 2. Copy the prompt into any AI assistant. 3. Paste its CSV reply into the box below — every row is checked before import.
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <span className="text-[11.5px] font-semibold text-muted-foreground">Examples:</span>
+        {PROMPT_EXAMPLES.map((ex) => (
+          <button key={ex.label} onClick={() => loadExample(ex)} className="rounded-full border border-border bg-card px-3 py-1 text-[11.5px] font-semibold text-foreground hover:border-primary">
+            {ex.label}
+          </button>
+        ))}
+      </div>
+      <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+        <Input value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="Topic / subject, e.g. Percentages and ratios" />
+        <Input value={audience} onChange={(e) => setAudience(e.target.value)} placeholder="Audience (optional), e.g. final-year B.Tech CSE" />
+      </div>
+      <div className="flex flex-wrap items-center gap-2.5">
+        <TypeMultiSelect options={allTypes} value={types} onChange={(v) => setTypes(v.size ? v : new Set(["single_choice"]))} />
+        <select value={difficulty} onChange={(e) => setDifficulty(e.target.value as PromptDifficulty)} className="h-10 rounded-[11px] border-[1.5px] border-input bg-background px-3 text-[13px] text-foreground">
+          <option value="mix">Mixed difficulty</option>
+          <option value="easy">Easy</option>
+          <option value="medium">Medium</option>
+          <option value="hard">Hard</option>
+        </select>
+        <span className="flex items-center gap-1.5 text-[12.5px] text-muted-foreground">
+          Questions
+          <input type="number" min={1} max={100} value={count} onChange={(e) => setCount(Math.max(1, Math.min(100, Math.floor(Number(e.target.value)) || 1)))} className="h-10 w-20 rounded-[11px] border-[1.5px] border-input bg-background text-center font-mono text-[13px] text-foreground" />
+        </span>
+      </div>
+      <textarea readOnly value={prompt} className="min-h-[220px] w-full rounded-[11px] border-[1.5px] border-input bg-background p-3 font-mono text-[11.5px] leading-[1.55] text-foreground outline-none" />
+      <div className="flex flex-wrap items-center gap-3">
+        <Button onClick={copy}>
+          <Copy size={14} className="mr-1.5" /> Copy prompt
+        </Button>
+        <span className="text-[11.5px] text-muted-foreground">Tip: ask for 10–25 questions at a time for the best quality, then repeat for more.</span>
+      </div>
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- Inline bulk upload
 
 function BulkUploadPanel({
@@ -1380,6 +1812,7 @@ function BulkUploadPanel({
       {/* Paste area (hidden once a file is chosen) */}
       {!fileName && (
         <>
+          <AiPromptGuide catalog={catalog} />
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}

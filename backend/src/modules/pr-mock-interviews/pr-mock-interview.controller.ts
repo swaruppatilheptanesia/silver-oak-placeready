@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
+import fs from 'fs';
 import path from 'path';
 import { randomUUID } from 'crypto';
 import * as service from './pr-mock-interview.service';
@@ -38,19 +39,41 @@ const EXT_BY_MIME: Record<string, string> = {
   'audio/x-wav': '.wav',
   'audio/webm': '.weba',
 };
+const MEDIA_EXTS = new Set(Object.values(EXT_BY_MIME));
+/** Base mime without parameters (`video/webm;codecs=vp9` → `video/webm`). */
+const baseMime = (m: string) => m.split(';')[0].trim().toLowerCase();
+/** Some clients (older app builds, browsers) send `application/octet-stream`; trust a known media extension then. */
+function isMediaUpload(file: Express.Multer.File): boolean {
+  const mime = baseMime(file.mimetype);
+  if (mime.startsWith('video/') || mime.startsWith('audio/')) return true;
+  return mime === 'application/octet-stream' && MEDIA_EXTS.has(path.extname(file.originalname).toLowerCase());
+}
+const AUDIO_EXTS = new Set(['.mp3', '.m4a', '.aac', '.wav', '.weba']);
+function mediaKindOf(file: Express.Multer.File): 'audio' | 'video' {
+  const mime = baseMime(file.mimetype);
+  if (mime.startsWith('audio/')) return 'audio';
+  if (mime.startsWith('video/')) return 'video';
+  return AUDIO_EXTS.has(path.extname(file.originalname).toLowerCase()) ? 'audio' : 'video';
+}
+/** Best-effort delete of an uploaded file we're not going to keep. */
+function discard(file?: Express.Multer.File) {
+  if (file?.path) fs.promises.unlink(file.path).catch(() => {});
+}
+
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, env.mediaDir),
   filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname) || EXT_BY_MIME[file.mimetype] || '';
+    const ext = path.extname(file.originalname) || EXT_BY_MIME[baseMime(file.mimetype)] || '';
     cb(null, `${randomUUID()}${ext}`);
   },
 });
 export const uploadMedia = multer({
   storage,
-  limits: { fileSize: 60 * 1024 * 1024 }, // 60 MB
+  // A 5-minute 480p phone clip runs ~75–110 MB; 200 MB leaves headroom for the longest allowed answer.
+  limits: { fileSize: 200 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
-    if (file.mimetype.startsWith('video/') || file.mimetype.startsWith('audio/')) cb(null, true);
-    else cb(new Error('Only video/* or audio/* uploads are allowed'));
+    if (isMediaUpload(file)) cb(null, true);
+    else cb(new ValidationError('Only video or audio recordings can be uploaded', [{ field: 'file', message: `Unsupported file type ${file.mimetype}`, code: 'PR_MOCK_FILE_TYPE' }]));
   },
 }).single('file');
 
@@ -145,11 +168,14 @@ export async function start(req: Request, res: Response, next: NextFunction) {
 export async function answer(req: Request, res: Response, next: NextFunction) {
   try {
     const parsed = answerMetaSchema.safeParse(req.body);
-    if (!parsed.success) return next(new ValidationError('Invalid answer metadata', [{ message: 'question_id is required', code: 'PR_MOCK_ANSWER_INVALID' }]));
+    if (!parsed.success) {
+      discard(req.file);
+      return next(new ValidationError('Invalid answer metadata', [{ message: 'question_id is required', code: 'PR_MOCK_ANSWER_INVALID' }]));
+    }
     if (!req.file) return next(new ValidationError('A recording file is required', [{ message: 'file is required', code: 'PR_MOCK_FILE_REQUIRED' }]));
     const studentId = requireStudentId(req);
     const media_url = `/api/pr/media/${req.file.filename}`;
-    const media_kind = req.file.mimetype.startsWith('audio/') ? 'audio' : 'video';
+    const media_kind = mediaKindOf(req.file);
     res.status(201).json(
       await service.saveAnswer(req.user!.tenant_id, studentId, param(req, 'sid'), {
         question_id: parsed.data.question_id,
@@ -159,6 +185,7 @@ export async function answer(req: Request, res: Response, next: NextFunction) {
       }),
     );
   } catch (err) {
+    discard(req.file); // session locked / not found / wrong question — don't keep the orphan file
     next(err);
   }
 }
