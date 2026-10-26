@@ -13,6 +13,7 @@ import StudentsPage from "@/pages/tpo/StudentsPage";
 import DrivesPage from "@/pages/tpo/DrivesPage";
 import NudgesPage from "@/pages/tpo/NudgesPage";
 import ReportsPage from "@/pages/tpo/ReportsPage";
+import StudentHistoryPage from "@/pages/tpo/StudentHistoryPage";
 import OverridesPage from "@/pages/tpo/OverridesPage";
 import MockPage from "@/pages/tpo/MockPage";
 import DataDeletionApprovals from "@/pages/tpo/DataDeletionApprovals";
@@ -59,6 +60,7 @@ export default function App() {
               <Route path="/videos" element={<VideosPage />} />
               <Route path="/mock" element={<MockPage />} />
               <Route path="/students" element={<StudentsPage />} />
+              <Route path="/students/:studentId/history" element={<StudentHistoryPage />} />
               <Route path="/nudges" element={<NudgesPage />} />
               <Route path="/reports" element={<ReportsPage />} />
               <Route path="/overrides" element={<OverridesPage />} />
@@ -75,7 +77,9 @@ export default function App() {
               {/* Faculty console */}
               <Route path="/faculty" element={<FacultyOverview />} />
               <Route path="/faculty/students" element={<FacultyStudentsPage />} />
+              <Route path="/faculty/students/:studentId/history" element={<StudentHistoryPage />} />
               <Route path="/faculty/review" element={<FacultyReviewPage />} />
+              <Route path="/faculty/reports" element={<ReportsPage />} />
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

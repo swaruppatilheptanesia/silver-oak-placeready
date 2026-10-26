@@ -123,6 +123,17 @@ class _DrivesScreenState extends State<DrivesScreen> {
           Text(progress, style: const TextStyle(fontSize: 11.5, color: PRColors.muted)),
           Text(d.status, style: const TextStyle(fontSize: 11.5, color: PRColors.muted)),
         ]),
+        // SR 22 — this drive's own readiness score.
+        if (graded && d.driveReadiness != null) ...[
+          const SizedBox(height: 10),
+          Row(children: [
+            const Text('DRIVE READINESS', style: PR.labelCaps),
+            const Spacer(),
+            Text('${d.driveReadiness!.overall}', style: PR.mono(14, color: PRColors.band(d.driveReadiness!.overall))),
+            const SizedBox(width: 8),
+            Pill.tone(d.driveReadiness!.band, PRColors.band(d.driveReadiness!.overall)),
+          ]),
+        ],
       ]),
     );
   }

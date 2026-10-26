@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import * as ctrl from './pr-video.controller';
 import { requirePermission } from '../../middleware/permission';
+import { requireRole } from '../../middleware/role';
 import { validate } from '../../middleware/validate';
 import {
   createCategorySchema,
@@ -13,6 +14,7 @@ import {
   categoryIdParamSchema,
   subCategoryIdParamSchema,
   videoIdParamSchema,
+  videoProgressSchema,
 } from './pr-video.schema';
 
 const M = 'pr_practice_videos';
@@ -54,6 +56,14 @@ router.delete(
 // Videos
 router.get('/', requirePermission(M, 'view'), validate(queryVideosSchema, 'query'), ctrl.listVideos);
 router.post('/', requirePermission(M, 'create'), validate(createVideoSchema), ctrl.createVideo);
+router.post(
+  '/:videoId/progress',
+  requireRole('student'),
+  requirePermission(M, 'view'),
+  validate(videoIdParamSchema, 'params'),
+  validate(videoProgressSchema),
+  ctrl.recordProgress,
+);
 router.put('/:videoId', requirePermission(M, 'edit'), validate(videoIdParamSchema, 'params'), validate(updateVideoSchema), ctrl.updateVideo);
 router.delete('/:videoId', requirePermission(M, 'delete'), validate(videoIdParamSchema, 'params'), ctrl.deleteVideo);
 

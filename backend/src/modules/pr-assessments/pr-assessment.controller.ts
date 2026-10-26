@@ -96,7 +96,8 @@ export async function submitAttempt(req: Request, res: Response, next: NextFunct
 /** GET /pr/assessments/attempts/:attemptId — the stored scored result. */
 export async function getAttemptResult(req: Request, res: Response, next: NextFunction) {
   try {
-    res.json(await service.getAttemptResult(param(req, 'attemptId')!, req.user!.tenant_id));
+    const own = req.user!.role === 'student' ? req.user!.student_id ?? '__none__' : undefined;
+    res.json(await service.getAttemptResult(param(req, 'attemptId')!, req.user!.tenant_id, own));
   } catch (err) {
     next(err);
   }

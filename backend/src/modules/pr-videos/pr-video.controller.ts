@@ -1,5 +1,7 @@
 import { NextFunction, Request, Response } from 'express';
 import * as service from './pr-video.service';
+import { BusinessRuleError } from '../../shared/errors';
+import type { VideoProgressInput } from './pr-video.schema';
 
 function param(req: Request, key: string) {
   const v = req.params[key];
@@ -83,6 +85,17 @@ export async function updateVideo(req: Request, res: Response, next: NextFunctio
 export async function deleteVideo(req: Request, res: Response, next: NextFunction) {
   try {
     res.json(await service.deleteVideo(param(req, 'videoId')!, tid(req)));
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** POST /pr/videos/:videoId/progress — the calling student's viewing progress. */
+export async function recordProgress(req: Request, res: Response, next: NextFunction) {
+  try {
+    const studentId = req.user!.student_id;
+    if (!studentId) throw new BusinessRuleError('No student profile for this account', 'PR_STUDENT_PROFILE_MISSING');
+    res.json(await service.recordVideoProgress(tid(req), studentId, param(req, 'videoId')!, req.validated!.body as VideoProgressInput));
   } catch (err) {
     next(err);
   }

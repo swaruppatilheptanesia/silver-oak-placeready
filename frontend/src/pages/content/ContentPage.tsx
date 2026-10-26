@@ -3,15 +3,17 @@ import { PageContainer } from "@/components/pr/kit";
 import { cn } from "@/lib/utils";
 import QuestionBanksTab from "./QuestionBanksTab";
 import TestTypesTab from "./TestTypesTab";
+import SkillsTab from "./SkillsTab";
 
 // NOTE: "Question Types" is intentionally hidden per product decision — the tab is not
 // rendered, but QuestionTypesTab.tsx is kept for when it's re-surfaced. The Assessment
 // Builder now lives behind the "New bank" button inside the Question Banks tab.
-type Tab = "banks" | "types";
+type Tab = "banks" | "types" | "skills";
 
 const TABS: { k: Tab; label: string }[] = [
   { k: "banks", label: "Question Banks" },
   { k: "types", label: "Test Type Master" },
+  { k: "skills", label: "Skills" },
 ];
 
 export default function ContentPage() {
@@ -44,6 +46,7 @@ export default function ContentPage() {
 
       {tab === "banks" && <QuestionBanksTab />}
       {tab === "types" && <TestTypesTab />}
+      {tab === "skills" && <SkillsTab />}
     </PageContainer>
   );
 }

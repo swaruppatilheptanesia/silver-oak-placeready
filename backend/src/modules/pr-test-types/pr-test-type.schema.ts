@@ -9,7 +9,13 @@ export const createTestTypeSchema = z.object({
   ai_prompt: z.string().trim().max(8000).optional().nullable(),
   ai_reference_docs: z.array(z.string().trim().min(1)).optional().default([]),
   ai_model: z.string().trim().max(60).optional().nullable(),
-  ai_source_bank_id: z.string().uuid().optional().nullable(),
+  ai_source_bank_id: z.string().uuid().optional().nullable(), // legacy single bank — superseded by ai_source_bank_ids
+  // AI only — question banks feeding the interview, in order (SR 31/32).
+  ai_source_bank_ids: z
+    .array(z.string().uuid())
+    .max(10)
+    .optional()
+    .refine((ids) => !ids || new Set(ids).size === ids.length, { message: 'A bank can be added only once' }),
 });
 
 export const updateTestTypeSchema = createTestTypeSchema.partial();

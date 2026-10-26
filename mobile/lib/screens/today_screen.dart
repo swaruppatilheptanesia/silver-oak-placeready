@@ -398,7 +398,7 @@ class _InterviewCardState extends State<_InterviewCard> {
   }
 }
 
-/// Live readiness summary — the student's own score + band (drive-graded only). Taps to Progress.
+/// Live readiness summary — the student's own score + band (drive-graded only). Taps to My Readiness.
 class _ReadinessRow extends StatefulWidget {
   final VoidCallback onTap;
   const _ReadinessRow({required this.onTap});

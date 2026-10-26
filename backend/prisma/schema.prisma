@@ -16,22 +16,23 @@ datasource db {
 }
 
 model PrTestType {
-  id                String   @id @default(uuid())
-  tenant_id         String
-  name              String   @db.VarChar(120)
-  label             String   @db.VarChar(120)
-  description       String?  @db.Text
-  is_standard       Boolean  @default(false)
-  is_active         Boolean  @default(true)
-  is_ai             Boolean  @default(false)
-  evaluation        String   @default("auto") @db.VarChar(10) // auto | ai | manual — drives the module kind
-  ai_prompt         String?  @db.Text
-  ai_reference_docs String[] @default([]) // legacy, unused — superseded by PrAiDoc rows
-  ai_model          String?  @db.VarChar(60) // ai only — model registry id (src/shared/ai-models.ts)
-  ai_source_bank_id String? // ai only — pr_question_banks id used as the question source
-  created_by        String?
-  created_at        DateTime @default(now())
-  updated_at        DateTime @updatedAt
+  id                 String   @id @default(uuid())
+  tenant_id          String
+  name               String   @db.VarChar(120)
+  label              String   @db.VarChar(120)
+  description        String?  @db.Text
+  is_standard        Boolean  @default(false)
+  is_active          Boolean  @default(true)
+  is_ai              Boolean  @default(false)
+  evaluation         String   @default("auto") @db.VarChar(10) // auto | ai | manual — drives the module kind
+  ai_prompt          String?  @db.Text
+  ai_reference_docs  String[] @default([]) // legacy, unused — superseded by PrAiDoc rows
+  ai_model           String?  @db.VarChar(60) // ai only — model registry id (src/shared/ai-models.ts)
+  ai_source_bank_id  String? // ai only — legacy mirror of ai_source_bank_ids[0]
+  ai_source_bank_ids String[] @default([]) // ai only — pr_question_banks ids used as the question source, in order
+  created_by         String?
+  created_at         DateTime @default(now())
+  updated_at         DateTime @updatedAt
 
   question_banks PrQuestionBank[]
   ai_docs        PrAiDoc[]
@@ -93,6 +94,8 @@ model PrQuestion {
   marks             Int      @default(1)
   reference_answer  String?  @db.Text
   sort_order        Int      @default(0)
+  skill_ids         String[] @default([]) // pr_skills ids (fixed skill master)
+  mandatory_order   Int? // null = not mandatory; n = position among the bank's mandatory questions
   created_at        DateTime @default(now())
   updated_at        DateTime @updatedAt
 
@@ -101,6 +104,37 @@ model PrQuestion {
   @@index([tenant_id])
   @@index([bank_id])
   @@map("pr_questions")
+}
+
+// Saved AI interview prompts (prompt library), shared with the tenant's TPO staff. Built-in examples live in
+// code (pr-prompt-templates/builtin-prompts.ts).
+model PrPromptTemplate {
+  id              String   @id @default(uuid())
+  tenant_id       String
+  name            String   @db.VarChar(120)
+  category        String   @default("other") @db.VarChar(20) // hr | technical | communication | other
+  body            String   @db.Text
+  created_by      String?
+  created_by_name String?  @db.VarChar(200)
+  created_at      DateTime @default(now())
+  updated_at      DateTime @updatedAt
+
+  @@index([tenant_id])
+  @@map("pr_prompt_templates")
+}
+
+// Skill master — questions are tagged with these for skill-wise reports.
+model PrSkill {
+  id         String   @id @default(uuid())
+  tenant_id  String
+  name       String   @db.VarChar(80)
+  is_active  Boolean  @default(true)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@unique([tenant_id, name])
+  @@index([tenant_id])
+  @@map("pr_skills")
 }
 
 // General Practice Videos taxonomy: Category → Sub-category → Video.
@@ -218,7 +252,8 @@ model PrDriveModule {
   gate_threshold Int     @default(60) // pass % when is_gate
   num_questions  Int? // auto only
   time_min       Int? // per-section timer
-  bank_id        String? // pr_question_banks id (auto only)
+  bank_id        String? // legacy mirror of bank_sources[0].bank_id (auto only)
+  bank_sources   Json    @default("[]") // [{ bank_id, num_questions }] in section order (auto only)
   attempts       Int? // 1 | 2 | 3 | 5 | 99 (99 = Unlimited)
   test_type_id   String? // pr_test_types id — resolves AI config robustly (key==label breaks on rename)
   mix_easy       Int? // difficulty mix %, must sum to 100 (auto only)
@@ -513,6 +548,60 @@ model PrReadiness {
   @@unique([tenant_id, student_id])
   @@index([tenant_id])
   @@map("pr_readiness")
+}
+
+// Readiness over time (SR 43 Student History). A row is appended whenever a recompute changes the
+// student's overall score or band — PrReadiness itself only holds the latest value.
+model PrReadinessSnapshot {
+  id          String   @id @default(uuid())
+  tenant_id   String
+  student_id  String
+  overall     Int
+  band        String   @db.VarChar(40)
+  pillars     Json     @default("{}")
+  computed_at DateTime @default(now())
+
+  @@index([tenant_id, student_id, computed_at])
+  @@map("pr_readiness_snapshots")
+}
+
+// Cached AI report summaries (SR 37). kind 'student' = SWOT + verdict for one student, either for one
+// drive (drive_id) or across all drives (drive_id null); kind 'drive' = cohort summary for a drive
+// (drive_id null = all drives, scope_key = the report filter scope). `input_hash` is a hash of the data
+// the summary was written from — a different hash means the summary is stale.
+model PrAiSummary {
+  id           String   @id @default(uuid())
+  tenant_id    String
+  kind         String   @db.VarChar(10) // student | drive
+  scope_key    String   @db.VarChar(300) // drive id or 'all' (+ filter scope for kind 'drive')
+  student_id   String   @default("") // '' for kind 'drive'
+  input_hash   String   @db.VarChar(64)
+  model        String   @db.VarChar(60)
+  content      Json
+  generated_at DateTime @default(now())
+
+  @@unique([tenant_id, kind, scope_key, student_id])
+  @@index([tenant_id, student_id])
+  @@map("pr_ai_summaries")
+}
+
+// Per-student practice-video viewing (SR 44 Practice reports). Upserted by the student app as the
+// video plays; PrDriveVideo keeps only per-drive counters.
+model PrVideoView {
+  id              String   @id @default(uuid())
+  tenant_id       String
+  student_id      String
+  video_id        String
+  progress_pct    Int      @default(0)
+  completed       Boolean  @default(false)
+  views           Int      @default(1)
+  first_viewed_at DateTime @default(now())
+  last_viewed_at  DateTime @default(now())
+
+  @@unique([student_id, video_id])
+  @@index([tenant_id, student_id])
+  @@index([tenant_id, video_id])
+  @@map("pr_video_views")
 }
 
 // An in-app nudge composed by staff to a targeted student cohort. Recipients are materialized at send time.

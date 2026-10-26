@@ -32,6 +32,14 @@ class PrService {
     return StudentDriveDto.fromJson(Map<String, dynamic>.from(res.data as Map));
   }
 
+  /// The student's own per-drive report (readiness, rounds, skills, what to work on, mocks, videos).
+  /// `GET /pr/drives/:id/my-report` (SR 22).
+  Future<DriveReportDto> myDriveReport(String id) async {
+    final res = await _dio.get('/pr/drives/$id/my-report');
+    _ensureOk(res);
+    return DriveReportDto.fromJson(Map<String, dynamic>.from(res.data as Map));
+  }
+
   /// The student's own Group Discussion feedback for a drive (read-only). `GET /pr/drives/:id/gd/mine`.
   Future<GdFeedbackDto> myGdFeedback(String driveId) async {
     final res = await _dio.get('/pr/drives/$driveId/gd/mine');
@@ -155,6 +163,15 @@ class PrService {
     });
     _ensureOk(res);
     return PrVideoPage.fromJson(Map<String, dynamic>.from(res.data as Map));
+  }
+
+  /// Record that the student opened a practice video (feeds the TPO Practice report).
+  /// Best-effort — never throws. `POST /pr/videos/:id/progress`.
+  Future<void> recordVideoView(String videoId) async {
+    if (videoId.isEmpty) return;
+    try {
+      await _dio.post('/pr/videos/$videoId/progress', data: {'progress_pct': 0});
+    } catch (_) {}
   }
 
   /// Practice video categories (+ subcategories). `GET /pr/videos/categories`.
@@ -533,6 +550,7 @@ class StudentDriveDto {
   final int clearedCount;
   final int totalStages;
   final bool gateCleared;
+  final DriveReadinessDto? driveReadiness; // this drive's own readiness (null until a stage is scored)
   final List<PrStageDto> stages;
   final List<DriveVideoDto> videos;
 
@@ -547,6 +565,7 @@ class StudentDriveDto {
     required this.clearedCount,
     required this.totalStages,
     required this.gateCleared,
+    this.driveReadiness,
     required this.stages,
     required this.videos,
   });
@@ -562,6 +581,7 @@ class StudentDriveDto {
         clearedCount: (j['cleared_count'] as num?)?.toInt() ?? 0,
         totalStages: (j['total_stages'] as num?)?.toInt() ?? 0,
         gateCleared: j['gate_cleared'] == true,
+        driveReadiness: j['drive_readiness'] is Map ? DriveReadinessDto.fromJson(Map<String, dynamic>.from(j['drive_readiness'] as Map)) : null,
         stages: ((j['stages'] as List?) ?? const [])
             .map((s) => PrStageDto.fromJson(Map<String, dynamic>.from(s as Map)))
             .toList(),
@@ -574,16 +594,18 @@ class StudentDriveDto {
 /// A practice video attached to a drive ("Train for this drive").
 class DriveVideoDto {
   final String id;
+  final String videoId; // the practice video's id (for view tracking); `id` is the drive-video link
   final String title;
   final String url;
   final String source;
   final String? duration;
   final String? note;
 
-  DriveVideoDto({required this.id, required this.title, required this.url, required this.source, this.duration, this.note});
+  DriveVideoDto({required this.id, this.videoId = '', required this.title, required this.url, required this.source, this.duration, this.note});
 
   factory DriveVideoDto.fromJson(Map<String, dynamic> j) => DriveVideoDto(
         id: (j['id'] as String?) ?? '',
+        videoId: (j['video_id'] as String?) ?? '',
         title: (j['title'] as String?) ?? 'Video',
         url: (j['url'] as String?) ?? '',
         source: (j['source'] as String?) ?? '',
@@ -1061,6 +1083,204 @@ class PrVideoPage {
       totalPages: (p['total_pages'] as num?)?.toInt() ?? 1,
       hasNext: p['has_next'] == true,
       hasPrev: p['has_prev'] == true,
+    );
+  }
+}
+
+
+// ---------------------------------------------------------------------------
+// Per-drive report (SR 22)
+// ---------------------------------------------------------------------------
+
+List<Map<String, dynamic>> _maps(dynamic v) => ((v as List?) ?? const []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+List<String> _strs(dynamic v) => ((v as List?) ?? const []).whereType<String>().toList();
+int? _int(dynamic v) => (v as num?)?.toInt();
+
+/// One drive's own readiness score + band (drive list / detail).
+class DriveReadinessDto {
+  final int overall;
+  final String band;
+  DriveReadinessDto({required this.overall, required this.band});
+  factory DriveReadinessDto.fromJson(Map<String, dynamic> j) =>
+      DriveReadinessDto(overall: _int(j['overall']) ?? 0, band: (j['band'] as String?) ?? '');
+}
+
+class ReportRoundDto {
+  final String stageKey;
+  final String kind; // ai | gd
+  final int? score;
+  final List<({String label, int score10})> dims;
+  final String? summary;
+  final List<String> strengths;
+  final List<String> improvements;
+  ReportRoundDto({required this.stageKey, required this.kind, this.score, required this.dims, this.summary, required this.strengths, required this.improvements});
+  factory ReportRoundDto.fromJson(Map<String, dynamic> j) => ReportRoundDto(
+        stageKey: (j['stage_key'] as String?) ?? '',
+        kind: (j['kind'] as String?) ?? 'ai',
+        score: _int(j['score']),
+        dims: _maps(j['dims']).map((d) => (label: (d['label'] as String?) ?? '', score10: _int(d['score10']) ?? 0)).toList(),
+        summary: j['summary'] as String?,
+        strengths: _strs(j['strengths']),
+        improvements: _strs(j['improvements']),
+      );
+}
+
+class SkillScoreDto {
+  final String skill;
+  final num earned;
+  final int possible;
+  final int pct;
+  final bool weak;
+  SkillScoreDto({required this.skill, required this.earned, required this.possible, required this.pct, required this.weak});
+  factory SkillScoreDto.fromJson(Map<String, dynamic> j) => SkillScoreDto(
+        skill: (j['skill'] as String?) ?? '',
+        earned: (j['earned'] as num?) ?? 0,
+        possible: _int(j['possible']) ?? 0,
+        pct: _int(j['pct']) ?? 0,
+        weak: j['weak'] == true,
+      );
+}
+
+class TestSkillsDto {
+  final String test;
+  final num earned;
+  final int possible;
+  final int pct;
+  final List<SkillScoreDto> skills;
+  TestSkillsDto({required this.test, required this.earned, required this.possible, required this.pct, required this.skills});
+  factory TestSkillsDto.fromJson(Map<String, dynamic> j) => TestSkillsDto(
+        test: (j['test'] as String?) ?? '',
+        earned: (j['earned'] as num?) ?? 0,
+        possible: _int(j['possible']) ?? 0,
+        pct: _int(j['pct']) ?? 0,
+        skills: _maps(j['skills']).map(SkillScoreDto.fromJson).toList(),
+      );
+}
+
+class AiSwotDto {
+  final String verdict;
+  final List<String> strengths, weaknesses, opportunities, threats;
+  final String observation;
+  AiSwotDto({required this.verdict, required this.strengths, required this.weaknesses, required this.opportunities, required this.threats, required this.observation});
+  factory AiSwotDto.fromJson(Map<String, dynamic> j) {
+    final swot = Map<String, dynamic>.from((j['swot'] as Map?) ?? const {});
+    return AiSwotDto(
+      verdict: (j['verdict'] as String?) ?? '',
+      strengths: _strs(swot['strengths']),
+      weaknesses: _strs(swot['weaknesses']),
+      opportunities: _strs(swot['opportunities']),
+      threats: _strs(swot['threats']),
+      observation: (j['observation'] as String?) ?? '',
+    );
+  }
+}
+
+class DriveReportMockDto {
+  final String sessionId;
+  final String name;
+  final String status; // in_progress | submitted | reviewed
+  final int? score;
+  final DateTime? submittedAt;
+  DriveReportMockDto({required this.sessionId, required this.name, required this.status, this.score, this.submittedAt});
+  factory DriveReportMockDto.fromJson(Map<String, dynamic> j) => DriveReportMockDto(
+        sessionId: (j['session_id'] as String?) ?? '',
+        name: (j['name'] as String?) ?? 'Mock interview',
+        status: (j['status'] as String?) ?? '',
+        score: _int(j['score']),
+        submittedAt: DateTime.tryParse((j['submitted_at'] as String?) ?? ''),
+      );
+}
+
+class DriveReportVideoDto {
+  final String videoId;
+  final String title;
+  final String url;
+  final String? duration;
+  final bool opened;
+  DriveReportVideoDto({required this.videoId, required this.title, required this.url, this.duration, required this.opened});
+  factory DriveReportVideoDto.fromJson(Map<String, dynamic> j) => DriveReportVideoDto(
+        videoId: (j['video_id'] as String?) ?? '',
+        title: (j['title'] as String?) ?? 'Video',
+        url: (j['url'] as String?) ?? '',
+        duration: j['duration'] as String?,
+        opened: j['opened'] == true,
+      );
+}
+
+/// `GET /pr/drives/:id/my-report` — everything about one drive for the student.
+class DriveReportDto {
+  final String driveId;
+  final String driveName;
+  final String company;
+  final int threshold;
+  final bool assessed;
+  final int? overall;
+  final String? band;
+  final List<ReadinessPillarDto> pillars;
+  final bool? meetsThreshold;
+  final int? gap;
+  final int clearedCount;
+  final int totalStages;
+  final List<({String stage, int score})> testScores;
+  final int? written;
+  final int? live;
+  final List<ReportRoundDto> rounds;
+  final List<TestSkillsDto> skills;
+  final List<({String title, String detail})> workOn;
+  final AiSwotDto? aiSummary;
+  final List<DriveReportMockDto> mocks;
+  final List<DriveReportVideoDto> videos;
+
+  DriveReportDto({
+    required this.driveId,
+    required this.driveName,
+    required this.company,
+    required this.threshold,
+    required this.assessed,
+    this.overall,
+    this.band,
+    required this.pillars,
+    this.meetsThreshold,
+    this.gap,
+    required this.clearedCount,
+    required this.totalStages,
+    required this.testScores,
+    this.written,
+    this.live,
+    required this.rounds,
+    required this.skills,
+    required this.workOn,
+    this.aiSummary,
+    required this.mocks,
+    required this.videos,
+  });
+
+  factory DriveReportDto.fromJson(Map<String, dynamic> j) {
+    final drive = Map<String, dynamic>.from((j['drive'] as Map?) ?? const {});
+    final r = Map<String, dynamic>.from((j['readiness'] as Map?) ?? const {});
+    final p = Map<String, dynamic>.from((j['progress'] as Map?) ?? const {});
+    return DriveReportDto(
+      driveId: (drive['id'] as String?) ?? '',
+      driveName: (drive['name'] as String?) ?? 'Drive',
+      company: (drive['company'] as String?) ?? '',
+      threshold: _int(drive['threshold']) ?? 0,
+      assessed: r['assessed'] == true,
+      overall: _int(r['overall']),
+      band: r['band'] as String?,
+      pillars: _maps(r['pillars']).map(ReadinessPillarDto.fromJson).toList(),
+      meetsThreshold: r['meets_threshold'] as bool?,
+      gap: _int(r['gap']),
+      clearedCount: _int(p['cleared_count']) ?? 0,
+      totalStages: _int(p['total_stages']) ?? 0,
+      testScores: _maps(j['test_scores']).map((t) => (stage: (t['stage'] as String?) ?? '', score: _int(t['score']) ?? 0)).toList(),
+      written: _int(j['written']),
+      live: _int(j['live']),
+      rounds: _maps(j['rounds']).map(ReportRoundDto.fromJson).toList(),
+      skills: _maps(j['skills']).map(TestSkillsDto.fromJson).toList(),
+      workOn: _maps(j['work_on']).map((w) => (title: (w['title'] as String?) ?? '', detail: (w['detail'] as String?) ?? '')).toList(),
+      aiSummary: j['ai_summary'] is Map ? AiSwotDto.fromJson(Map<String, dynamic>.from(j['ai_summary'] as Map)) : null,
+      mocks: _maps(j['mocks']).map(DriveReportMockDto.fromJson).toList(),
+      videos: _maps(j['videos']).map(DriveReportVideoDto.fromJson).toList(),
     );
   }
 }

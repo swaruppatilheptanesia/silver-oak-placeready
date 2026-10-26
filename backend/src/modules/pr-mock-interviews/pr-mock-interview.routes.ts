@@ -26,6 +26,7 @@ router.post('/sessions/:sid/submit', student, validate(sessionParamSchema, 'para
 router.get('/sessions/:sid/mine', student, validate(sessionParamSchema, 'params'), ctrl.mySession);
 
 // --- Staff: review (specific /sessions paths before the generic /:id) ------
+router.get('/review-queue', staff, requirePermission('pr_mock_interviews', 'view'), ctrl.reviewQueue);
 router.get('/sessions/:sid', staff, requirePermission('pr_mock_interviews', 'view'), validate(sessionParamSchema, 'params'), ctrl.session);
 router.post('/sessions/:sid/comments', staff, requirePermission('pr_mock_interviews', 'edit'), validate(sessionParamSchema, 'params'), validate(commentSchema), ctrl.addComment);
 router.delete('/sessions/:sid/comments/:cid', staff, requirePermission('pr_mock_interviews', 'edit'), validate(sessionCommentParamSchema, 'params'), ctrl.deleteComment);

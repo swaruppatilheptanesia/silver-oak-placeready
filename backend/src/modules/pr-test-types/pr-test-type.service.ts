@@ -55,6 +55,7 @@ function mapTestType(row: Prisma.PrTestTypeGetPayload<{ include: typeof testType
     ai_reference_docs: row.ai_reference_docs,
     ai_model: row.ai_model,
     ai_source_bank_id: row.ai_source_bank_id,
+    ai_source_bank_ids: sourceBankIdsOf(row),
     docs: row.ai_docs,
     banks_count: row._count.question_banks,
     created_at: row.created_at,
@@ -62,14 +63,36 @@ function mapTestType(row: Prisma.PrTestTypeGetPayload<{ include: typeof testType
   };
 }
 
+/** Ordered AI source banks of a test type (legacy single bank → one-element list). */
+export function sourceBankIdsOf(row: { ai_source_bank_ids: string[]; ai_source_bank_id: string | null }): string[] {
+  if (row.ai_source_bank_ids?.length) return row.ai_source_bank_ids;
+  return row.ai_source_bank_id ? [row.ai_source_bank_id] : [];
+}
+
+/**
+ * The source-bank columns to write for a payload: `ai_source_bank_ids` wins; a legacy `ai_source_bank_id`
+ * alone maps to a one-element list. The single column is kept as a mirror of the first bank.
+ * Returns {} when the payload doesn't touch the source banks.
+ */
+function sourceBankPatch(data: { ai_source_bank_id?: string | null; ai_source_bank_ids?: string[] }) {
+  const ids = data.ai_source_bank_ids !== undefined
+    ? data.ai_source_bank_ids
+    : data.ai_source_bank_id !== undefined
+      ? (data.ai_source_bank_id ? [data.ai_source_bank_id] : [])
+      : undefined;
+  if (ids === undefined) return {};
+  return { ai_source_bank_ids: ids, ai_source_bank_id: ids[0] ?? null };
+}
+
 /** Reject an unknown model id / a bank outside the tenant before they're persisted. */
-async function assertAiConfigValid(tenantId: string, data: { ai_model?: string | null; ai_source_bank_id?: string | null }) {
+async function assertAiConfigValid(tenantId: string, data: { ai_model?: string | null; ai_source_bank_id?: string | null; ai_source_bank_ids?: string[] }) {
   if (data.ai_model != null && !getAiModel(data.ai_model)) {
     throw new BusinessRuleError(`Unknown AI model "${data.ai_model}"`, 'PR_AI_MODEL_UNKNOWN');
   }
-  if (data.ai_source_bank_id != null) {
-    const bank = await prisma.prQuestionBank.findFirst({ where: { id: data.ai_source_bank_id, tenant_id: tenantId } });
-    if (!bank) throw new NotFoundError('Question bank', 'PR_QUESTION_BANK_NOT_FOUND');
+  const ids = Array.from(new Set([...(data.ai_source_bank_ids ?? []), ...(data.ai_source_bank_id ? [data.ai_source_bank_id] : [])]));
+  if (ids.length) {
+    const found = await prisma.prQuestionBank.count({ where: { id: { in: ids }, tenant_id: tenantId } });
+    if (found !== ids.length) throw new NotFoundError('Question bank', 'PR_QUESTION_BANK_NOT_FOUND');
   }
 }
 
@@ -105,7 +128,8 @@ export async function createTestType(tenantId: string, userId: string, data: Cre
         ai_prompt: data.ai_prompt ?? null,
         ai_reference_docs: data.ai_reference_docs ?? [],
         ai_model: data.ai_model ?? null,
-        ai_source_bank_id: data.ai_source_bank_id ?? null,
+        ai_source_bank_id: null,
+        ...sourceBankPatch(data),
         is_standard: false,
         created_by: userId,
       },
@@ -142,7 +166,7 @@ export async function updateTestType(id: string, tenantId: string, data: UpdateT
         ...(data.ai_prompt !== undefined ? { ai_prompt: data.ai_prompt } : {}),
         ...(data.ai_reference_docs !== undefined ? { ai_reference_docs: data.ai_reference_docs } : {}),
         ...(data.ai_model !== undefined ? { ai_model: data.ai_model } : {}),
-        ...(data.ai_source_bank_id !== undefined ? { ai_source_bank_id: data.ai_source_bank_id } : {}),
+        ...sourceBankPatch(data),
       },
       include: testTypeInclude,
     });

@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Plus, Pencil, Trash2, ArrowLeft, Upload, Download, Search, BookOpen, ChevronRight, ChevronUp, ChevronDown, Check, Copy, Sparkles, Filter } from "lucide-react";
+import { Plus, Pencil, Trash2, ArrowLeft, Upload, Download, Search, BookOpen, ChevronRight, ChevronUp, ChevronDown, Check, Copy, Sparkles, Filter, Star, ArrowUp, ArrowDown, Tag } from "lucide-react";
 import {
   questionBankService,
+  skillService,
   testTypeService,
   type Question,
+  type Skill,
   type QuestionInput,
   type QuestionOption,
   type QuestionTypeDef,
@@ -41,7 +43,7 @@ const BANK_PAGE_SIZE = 12;
 const Q_PAGE_SIZE = 8;
 
 const SAMPLE_CSV = [
-  "Question,Question Type,Difficulty,Marks,Options,Correct,Reference / Extra,Language",
+  "Question,Question Type,Difficulty,Marks,Options,Correct,Reference / Extra,Language,Skills,Mandatory",
   "What is the time complexity of binary search?,single_choice,medium,1,O(n)|O(log n)|O(n log n)|O(1),B,,",
   "Which of these are prime numbers?,multiple_choice,easy,1,2|3|4|9,A|B,,",
   "A prime number is divisible only by 1 and itself.,true_false,easy,1,,True,,",
@@ -386,7 +388,7 @@ function BankList({ onOpen }: { onOpen: (id: string) => void }) {
 
 // ---------------------------------------------------------------- Question type multi-select
 
-type TypeOption = { key: string; label: string; count: number };
+type TypeOption = { key: string; label: string; count?: number };
 
 /** The question types present in a list of questions, with counts (most common first). */
 function typeOptionsFor(questions: Pick<Question, "question_type_key">[], catalog: QuestionTypeDef[]): TypeOption[] {
@@ -397,10 +399,28 @@ function typeOptionsFor(questions: Pick<Question, "question_type_key">[], catalo
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
 }
 
-/** Multi-select "Question type" filter — empty selection = all types. */
-function TypeMultiSelect({ options, value, onChange }: { options: TypeOption[]; value: Set<string>; onChange: (v: Set<string>) => void }) {
+/** Multi-select filter / picker (question types by default) — empty selection = all. */
+function TypeMultiSelect({
+  options,
+  value,
+  onChange,
+  heading = "Question type",
+  allLabel = "All question types",
+  noun = "question types",
+  emptyText = "No questions yet.",
+  icon = <Filter size={14} />,
+}: {
+  options: TypeOption[];
+  value: Set<string>;
+  onChange: (v: Set<string>) => void;
+  heading?: string;
+  allLabel?: string;
+  noun?: string;
+  emptyText?: string;
+  icon?: React.ReactNode;
+}) {
   const label =
-    value.size === 0 ? "All question types" : value.size === 1 ? options.find((o) => value.has(o.key))?.label ?? "1 type" : `${value.size} question types`;
+    value.size === 0 ? allLabel : value.size === 1 ? options.find((o) => value.has(o.key))?.label ?? `1 ${noun}` : `${value.size} ${noun}`;
   const toggle = (key: string) => {
     const next = new Set(value);
     if (next.has(key)) next.delete(key);
@@ -415,19 +435,19 @@ function TypeMultiSelect({ options, value, onChange }: { options: TypeOption[]; 
             value.size ? "border-primary text-primary" : "border-input bg-card text-foreground"
           }`}
         >
-          <Filter size={14} /> {label} <ChevronDown size={14} />
+          {icon} {label} <ChevronDown size={14} />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="max-h-[360px] w-64 overflow-y-auto">
-        <DropdownMenuLabel>Question type</DropdownMenuLabel>
+        <DropdownMenuLabel>{heading}</DropdownMenuLabel>
         <DropdownMenuSeparator />
         {options.map((o) => (
           <DropdownMenuCheckboxItem key={o.key} checked={value.has(o.key)} onSelect={(e) => e.preventDefault()} onCheckedChange={() => toggle(o.key)}>
             <span className="flex-1">{o.label}</span>
-            <span className="ml-2 font-mono text-[11px] text-muted-foreground">{o.count}</span>
+            {o.count !== undefined && <span className="ml-2 font-mono text-[11px] text-muted-foreground">{o.count}</span>}
           </DropdownMenuCheckboxItem>
         ))}
-        {options.length === 0 && <div className="px-2 py-1.5 text-[12px] text-muted-foreground">No questions yet.</div>}
+        {options.length === 0 && <div className="px-2 py-1.5 text-[12px] text-muted-foreground">{emptyText}</div>}
         {value.size > 0 && (
           <>
             <DropdownMenuSeparator />
@@ -447,6 +467,7 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
   });
   const { data: catalog = [] } = useQuery({ queryKey: ["pr", "question-types"], queryFn: () => questionBankService.questionTypes() });
   const { data: testTypes = [] } = useQuery({ queryKey: ["pr", "test-types"], queryFn: () => testTypeService.list() });
+  const { data: skills = [] } = useQuery({ queryKey: ["pr", "skills"], queryFn: () => skillService.list() });
 
   const [draft, setDraft] = useState<{ open: boolean; editing?: Question }>({ open: false });
   const [bulkOpen, setBulkOpen] = useState(false);
@@ -455,6 +476,8 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
   const [qSearch, setQSearch] = useState("");
   const [diffFilter, setDiffFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState<Set<string>>(new Set());
+  const [skillFilter, setSkillFilter] = useState<Set<string>>(new Set());
+  const [mandatoryOnly, setMandatoryOnly] = useState(false);
   const [copyOpen, setCopyOpen] = useState(false);
   const [qPage, setQPage] = useState(1);
 
@@ -467,7 +490,7 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
     if (bank) setNameDraft(bank.name);
   }, [bank]);
 
-  useEffect(() => setQPage(1), [qSearch, diffFilter, typeFilter]);
+  useEffect(() => setQPage(1), [qSearch, diffFilter, typeFilter, skillFilter, mandatoryOnly]);
 
   const updateBank = useMutation({
     mutationFn: (body: { name?: string; test_type_id?: string }) => questionBankService.updateBank(bankId, body),
@@ -475,6 +498,12 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
       toast.success("Bank updated");
       invalidate();
     },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const reorderMandatory = useMutation({
+    mutationFn: (ids: string[]) => questionBankService.reorderMandatory(bankId, ids),
+    onSuccess: () => invalidate(),
     onError: (e: Error) => toast.error(e.message),
   });
 
@@ -497,12 +526,35 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
     return list.filter((q) => {
       if (diffFilter !== "all" && q.difficulty !== diffFilter) return false;
       if (typeFilter.size > 0 && !typeFilter.has(q.question_type_key)) return false;
+      if (skillFilter.size > 0 && !(q.skill_ids ?? []).some((id) => skillFilter.has(id))) return false;
+      if (mandatoryOnly && q.mandatory_order == null) return false;
       if (s && !q.text.toLowerCase().includes(s) && !qTypeLabel(q.question_type_key, catalog).toLowerCase().includes(s))
         return false;
       return true;
     });
-  }, [bank, qSearch, diffFilter, typeFilter, catalog]);
+  }, [bank, qSearch, diffFilter, typeFilter, skillFilter, mandatoryOnly, catalog]);
   const typeOptions = useMemo(() => typeOptionsFor(bank?.questions ?? [], catalog), [bank, catalog]);
+  const skillNameById = useMemo(() => new Map(skills.map((sk) => [sk.id, sk.name])), [skills]);
+  // Skills used in this bank, with counts (most common first).
+  const skillOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    (bank?.questions ?? []).forEach((q) => (q.skill_ids ?? []).forEach((id) => counts.set(id, (counts.get(id) ?? 0) + 1)));
+    return [...counts.entries()]
+      .map(([key, count]) => ({ key, label: skillNameById.get(key) ?? "Unknown skill", count }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  }, [bank, skillNameById]);
+  // The bank's mandatory questions in their order (SR 29/30).
+  const mandatoryList = useMemo(
+    () => (bank?.questions ?? []).filter((q) => q.mandatory_order != null).sort((a, b) => a.mandatory_order! - b.mandatory_order!),
+    [bank],
+  );
+  const moveMandatory = (idx: number, dir: -1 | 1) => {
+    const ids = mandatoryList.map((q) => q.id);
+    const j = idx + dir;
+    if (j < 0 || j >= ids.length) return;
+    [ids[idx], ids[j]] = [ids[j], ids[idx]];
+    reorderMandatory.mutate(ids);
+  };
 
   const qTotalPages = Math.max(1, Math.ceil(filteredQuestions.length / Q_PAGE_SIZE));
   const qCurrentPage = Math.min(qPage, qTotalPages);
@@ -566,7 +618,7 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
             <strong className="text-[16px] text-foreground">{bank.questions.length}</strong> questions
           </div>
           <button
-            onClick={() => downloadQuestionBank(bank.name, bank.questions, catalog).catch(() => toast.error("Could not build the download."))}
+            onClick={() => downloadQuestionBank(bank.name, bank.questions, catalog, skills).catch(() => toast.error("Could not build the download."))}
             disabled={bank.questions.length === 0}
             title="Download every question in the import format — edit it and re-import"
             className="flex h-11 items-center gap-1.5 self-end rounded-[11px] border border-border bg-card px-3.5 text-[12.5px] font-semibold text-foreground disabled:opacity-40"
@@ -575,6 +627,30 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
           </button>
         </div>
       </div>
+
+      {/* Mandatory questions, in the order tests ask them (SR 29/30) */}
+      {mandatoryList.length > 0 && (
+        <div className="mb-[18px] rounded-[var(--radius)] border border-border bg-card p-4 shadow-sm">
+          <div className="mb-2.5 flex flex-wrap items-center gap-2">
+            <Star size={15} className="text-primary" />
+            <span className="text-[13px] font-bold text-foreground">Mandatory questions ({mandatoryList.length})</span>
+            <span className="text-[12px] text-muted-foreground">Always included in tests from this bank, asked first in this order. Use the arrows to reorder.</span>
+          </div>
+          <div className="flex max-h-[260px] flex-col gap-1.5 overflow-y-auto">
+            {mandatoryList.map((q, i) => (
+              <div key={q.id} className="flex items-center gap-2.5 rounded-[9px] border border-border bg-background px-3 py-2">
+                <span className="w-7 flex-none font-mono text-[12px] font-bold text-primary">#{i + 1}</span>
+                <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">{q.text}</span>
+                <span className={diffPillClass(q.difficulty)}>{q.difficulty}</span>
+                <button onClick={() => moveMandatory(i, -1)} disabled={i === 0 || reorderMandatory.isPending} title="Move up"
+                  className="flex h-7 w-7 items-center justify-center rounded-md border border-border text-foreground disabled:opacity-30"><ArrowUp size={13} /></button>
+                <button onClick={() => moveMandatory(i, 1)} disabled={i === mandatoryList.length - 1 || reorderMandatory.isPending} title="Move down"
+                  className="flex h-7 w-7 items-center justify-center rounded-md border border-border text-foreground disabled:opacity-30"><ArrowDown size={13} /></button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Question filters + list */}
       {bank.questions.length > 0 && (
@@ -590,6 +666,18 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
               />
             </div>
             <TypeMultiSelect options={typeOptions} value={typeFilter} onChange={setTypeFilter} />
+            {skillOptions.length > 0 && (
+              <TypeMultiSelect options={skillOptions} value={skillFilter} onChange={setSkillFilter}
+                heading="Skill" allLabel="All skills" noun="skills" icon={<Tag size={14} />} />
+            )}
+            {mandatoryList.length > 0 && (
+              <button onClick={() => setMandatoryOnly((v) => !v)}
+                className={`flex h-10 items-center gap-1.5 rounded-[11px] border-[1.5px] px-3.5 text-[13px] font-semibold ${
+                  mandatoryOnly ? "border-primary text-primary" : "border-input bg-card text-foreground"
+                }`}>
+                <Star size={14} /> Mandatory only
+              </button>
+            )}
             <div className="flex flex-wrap gap-2.5">
               {DIFF_FILTERS.map((d) => (
                 <button key={d} onClick={() => setDiffFilter(d)} className={diffBtn(diffFilter === d)}>
@@ -621,6 +709,16 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
                           <span className="inline-flex items-center rounded-full border border-primary/35 bg-primary/[0.08] px-2 py-0.5 text-[10px] font-bold text-primary">
                             {bank.test_type.label}
                           </span>
+                          {q.mandatory_order != null && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-primary px-2 py-0.5 text-[10px] font-bold text-primary-foreground">
+                              <Star size={10} /> Mandatory #{mandatoryList.findIndex((m) => m.id === q.id) + 1}
+                            </span>
+                          )}
+                          {(q.skill_ids ?? []).map((id) => (
+                            <span key={id} className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2 py-0.5 text-[10px] font-semibold text-foreground">
+                              <Tag size={10} /> {skillNameById.get(id) ?? "Unknown skill"}
+                            </span>
+                          ))}
                         </div>
                         <div className="text-[13.5px] leading-[1.45] text-foreground">{q.text}</div>
                         {hasOpts ? (
@@ -680,6 +778,7 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
           catalog={catalog}
           testTypes={testTypes}
           bankTestTypeId={bank.test_type.id}
+          skills={skills}
           editing={draft.editing}
           onClose={() => setDraft({ open: false })}
           onSaved={() => {
@@ -695,6 +794,7 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
           bankId={bankId}
           catalog={catalog}
           bankTestTypeLabel={bank.test_type.label}
+          skills={skills}
           onClose={() => setBulkOpen(false)}
           onDone={() => {
             setBulkOpen(false);
@@ -759,6 +859,7 @@ function QuestionDraftPanel({
   catalog,
   testTypes,
   bankTestTypeId,
+  skills,
   editing,
   onClose,
   onSaved,
@@ -767,6 +868,7 @@ function QuestionDraftPanel({
   catalog: QuestionTypeDef[];
   testTypes: { id: string; label: string }[];
   bankTestTypeId: string;
+  skills: Skill[];
   editing?: Question;
   onClose: () => void;
   onSaved: () => void;
@@ -782,6 +884,12 @@ function QuestionDraftPanel({
   const [difficulty, setDifficulty] = useState(editing?.difficulty ?? "medium");
   const [marks, setMarks] = useState(editing?.marks ?? 1);
   const [referenceAnswer, setReferenceAnswer] = useState(editing?.reference_answer ?? "");
+  const [skillIds, setSkillIds] = useState<Set<string>>(new Set(editing?.skill_ids ?? []));
+  const [mandatory, setMandatory] = useState(editing?.mandatory_order != null);
+  // Active skills, plus any inactive ones this question is already tagged with (so they stay visible).
+  const skillPickerOptions = skills
+    .filter((sk) => sk.is_active || skillIds.has(sk.id))
+    .map((sk) => ({ key: sk.id, label: sk.is_active ? sk.name : `${sk.name} (inactive)` }));
   // choice
   const [options, setOptions] = useState<QuestionOption[]>(
     editing?.options?.length ? editing.options : defaultOptionsFor(initialType),
@@ -924,7 +1032,7 @@ function QuestionDraftPanel({
 
   const save = useMutation({
     mutationFn: () => {
-      const body = buildBody();
+      const body = { ...buildBody(), skill_ids: [...skillIds], mandatory };
       return editing ? questionBankService.updateQuestion(editing.id, body) : questionBankService.addQuestion(bankId, body);
     },
     onSuccess: () => {
@@ -1329,6 +1437,21 @@ function QuestionDraftPanel({
             className="h-9 w-[70px] rounded-[9px] border-[1.5px] border-input bg-background text-center font-mono text-[13px] text-foreground outline-none focus:border-primary"
           />
         </div>
+        <div>
+          <div className="mb-2.5 text-[12px] font-semibold text-foreground">Skills</div>
+          <TypeMultiSelect options={skillPickerOptions} value={skillIds} onChange={setSkillIds}
+            heading="Skill" allLabel="No skills" noun="skills" icon={<Tag size={14} />}
+            emptyText="No skills yet — add them in the Skills tab." />
+        </div>
+        <div>
+          <div className="mb-2.5 text-[12px] font-semibold text-foreground">Mandatory</div>
+          <button type="button" onClick={() => setMandatory((v) => !v)} className="flex h-10 items-center gap-2.5 text-[12px] text-muted-foreground">
+            <span className={`relative h-5 w-9 rounded-full transition-colors ${mandatory ? "bg-primary" : "bg-muted"}`}>
+              <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${mandatory ? "left-[18px]" : "left-0.5"}`} />
+            </span>
+            {mandatory ? "Always included, asked first" : "Picked at random"}
+          </button>
+        </div>
       </div>
 
       <div className="flex gap-2.5">
@@ -1555,7 +1678,11 @@ const DIFFICULTY_TEXT: Record<PromptDifficulty, string> = {
 };
 
 /** Build a copy-ready prompt that makes any AI reply in the exact bulk-import CSV format. */
-function buildQuestionPrompt(opts: { topic: string; audience: string; types: string[]; difficulty: PromptDifficulty; count: number }, catalog: QuestionTypeDef[]): string {
+function buildQuestionPrompt(
+  opts: { topic: string; audience: string; types: string[]; difficulty: PromptDifficulty; count: number },
+  catalog: QuestionTypeDef[],
+  skillNames: string[] = [],
+): string {
   const typeLines = opts.types.map((key) => {
     const name = catalog.find((t) => t.key === key)?.name ?? key;
     const rules = columnRulesFor(key);
@@ -1581,6 +1708,10 @@ function buildQuestionPrompt(opts: { topic: string; audience: string; types: str
     "- Marks is a whole number (1 for objective questions, 2–5 for descriptive or coding).",
     "- Inside one field, separate multiple values with a vertical bar | — never with commas.",
     "- Leave a field as \"\" when it does not apply to that type.",
+    skillNames.length
+      ? `- Skills: tag each question with 1–2 of these exact skill names, separated by |: ${skillNames.join(", ")}. Never invent other skill names.`
+      : "- Leave Skills empty.",
+    "- Leave Mandatory empty.",
     "",
     "COLUMNS FOR EACH QUESTION TYPE:",
     ...typeLines,
@@ -1598,7 +1729,7 @@ function buildQuestionPrompt(opts: { topic: string; audience: string; types: str
     .join("\n");
 }
 
-function AiPromptGuide({ catalog }: { catalog: QuestionTypeDef[] }) {
+function AiPromptGuide({ catalog, skillNames }: { catalog: QuestionTypeDef[]; skillNames: string[] }) {
   const [open, setOpen] = useState(false);
   const [topic, setTopic] = useState("");
   const [audience, setAudience] = useState("");
@@ -1606,10 +1737,10 @@ function AiPromptGuide({ catalog }: { catalog: QuestionTypeDef[] }) {
   const [difficulty, setDifficulty] = useState<PromptDifficulty>("mix");
   const [count, setCount] = useState(10);
 
-  const allTypes: TypeOption[] = useMemo(() => catalog.map((t) => ({ key: t.key, label: t.name, count: 0 })), [catalog]);
+  const allTypes: TypeOption[] = useMemo(() => catalog.map((t) => ({ key: t.key, label: t.name })), [catalog]);
   const prompt = useMemo(
-    () => buildQuestionPrompt({ topic, audience, types: [...types], difficulty, count }, catalog),
-    [topic, audience, types, difficulty, count, catalog],
+    () => buildQuestionPrompt({ topic, audience, types: [...types], difficulty, count }, catalog, skillNames),
+    [topic, audience, types, difficulty, count, catalog, skillNames],
   );
   const loadExample = (ex: (typeof PROMPT_EXAMPLES)[number]) => {
     setTopic(ex.topic);
@@ -1688,18 +1819,21 @@ function BulkUploadPanel({
   bankId,
   catalog,
   bankTestTypeLabel,
+  skills,
   onClose,
   onDone,
 }: {
   bankId: string;
   catalog: QuestionTypeDef[];
   bankTestTypeLabel: string;
+  skills: Skill[];
   onClose: () => void;
   onDone: () => void;
 }) {
   const [text, setText] = useState("");
   const [fileName, setFileName] = useState<string | null>(null);
   const [parsed, setParsed] = useState<ParsedImport | null>(null);
+  const activeSkillNames = useMemo(() => skills.filter((sk) => sk.is_active).map((sk) => sk.name), [skills]);
 
   const importMutation = useMutation({
     mutationFn: () => questionBankService.bulkImport(bankId, parsed!.questions),
@@ -1722,7 +1856,7 @@ function BulkUploadPanel({
     const id = setTimeout(async () => {
       try {
         const blob = new File([t], "paste.csv", { type: "text/csv" });
-        const res = await parseQuestionFile(blob, catalog);
+        const res = await parseQuestionFile(blob, catalog, skills);
         if (!cancelled) setParsed(res);
       } catch {
         if (!cancelled) setParsed({ questions: [], errors: ["Could not parse the pasted rows."] });
@@ -1732,14 +1866,14 @@ function BulkUploadPanel({
       cancelled = true;
       clearTimeout(id);
     };
-  }, [text, fileName, catalog]);
+  }, [text, fileName, catalog, skills]);
 
   async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     setFileName(file.name);
     try {
-      setParsed(await parseQuestionFile(file, catalog));
+      setParsed(await parseQuestionFile(file, catalog, skills));
     } catch {
       toast.error("Could not read that file.");
       setParsed({ questions: [], errors: ["Could not read that file."] });
@@ -1765,7 +1899,7 @@ function BulkUploadPanel({
         <div className="mt-1 text-[12px] leading-[1.5] text-muted-foreground">
           Upload a spreadsheet, or paste CSV rows one question per line:{" "}
           <span className="font-mono text-foreground">
-            Question, Question Type, Difficulty, Marks, Options, Correct, Reference / Extra, Language
+            Question, Question Type, Difficulty, Marks, Options, Correct, Reference / Extra, Language, Skills, Mandatory
           </span>
           . Separate multiple values with a vertical bar <span className="font-mono text-foreground">|</span>. Every
           question type is supported — <button onClick={() => downloadQuestionTemplate(catalog)} className="font-semibold text-primary underline-offset-2 hover:underline">download the template</button> for a filled
@@ -1812,11 +1946,11 @@ function BulkUploadPanel({
       {/* Paste area (hidden once a file is chosen) */}
       {!fileName && (
         <>
-          <AiPromptGuide catalog={catalog} />
+          <AiPromptGuide catalog={catalog} skillNames={activeSkillNames} />
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder="Question, Question Type, Difficulty, Marks, Options, Correct, Reference / Extra, Language"
+            placeholder="Question, Question Type, Difficulty, Marks, Options, Correct, Reference / Extra, Language, Skills, Mandatory"
             className="min-h-[150px] w-full rounded-[11px] border-[1.5px] border-input bg-background p-3 font-mono text-[12.5px] leading-[1.6] text-foreground outline-none"
           />
           <div className="flex flex-wrap items-center gap-3">

@@ -118,9 +118,11 @@ function sheetReportCards(wb: ExcelJS.Workbook, r: EmployabilityReport): ReportC
     { key: "course", label: "Course", width: 26 },
     { key: "branch", label: "Branch", width: 26 },
     { key: "batch", label: "Batch", width: 10 },
+    { key: "passing_year", label: "Passing year", width: 9 },
     { key: "cgpa", label: "CGPA", width: 8 },
     { key: "overall", label: "Overall", width: 9 },
     { key: "band", label: "Band", width: 20 },
+    { key: "rank", label: "Rank", width: 7 },
     ...r.pillars.map((p) => ({ key: `pillar:${p}`, label: p, width: 14 })),
     { key: "stages_total", label: "Stages scored", width: 9 },
     { key: "drives_total", label: "Drives", width: 8 },
@@ -135,6 +137,7 @@ function sheetReportCards(wb: ExcelJS.Workbook, r: EmployabilityReport): ReportC
   }
   if (hasDrive) cols.push({ key: "cutoff", label: `Meets drive cut-off (${r.meta.drive!.threshold}%)`, width: 16 });
   cols.push({ key: "summary", label: "Summary", width: 90 });
+  if (r.report_cards.some((c) => c.ai_summary)) cols.push({ key: "ai_verdict", label: "AI verdict", width: 70 });
 
   header(ws, cols.map((c) => c.label));
   const firstDataRow = ws.rowCount + 1;
@@ -143,6 +146,7 @@ function sheetReportCards(wb: ExcelJS.Workbook, r: EmployabilityReport): ReportC
 
   const valueOf = (card: ReportCard, key: string): ExcelJS.CellValue => {
     if (key.startsWith("pillar:")) return card.pillars[key.slice(7)] ?? null;
+    if (key === "ai_verdict") return card.ai_summary?.verdict ?? null;
     if (key.startsWith("ai:")) return card.ai?.[key.slice(3) as keyof NonNullable<ReportCard["ai"]>] ?? null;
     if (key === "cutoff") {
       const e = card.drive_eligibility;
@@ -158,6 +162,7 @@ function sheetReportCards(wb: ExcelJS.Workbook, r: EmployabilityReport): ReportC
     bandCell(row.getCell(col.band), card.band);
     const sc = row.getCell(col.summary);
     sc.alignment = { wrapText: true, vertical: "top" };
+    if (col.ai_verdict) row.getCell(col.ai_verdict).alignment = { wrapText: true, vertical: "top" };
     row.alignment = { vertical: "top" };
   }
   const lastDataRow = ws.rowCount;
@@ -292,6 +297,80 @@ function sheetDetailedScores(wb: ExcelJS.Workbook, r: EmployabilityReport) {
     const L2 = colLetter(idCols.length + scoreCount);
     scoreFormatting(ws, `${L1}${first}:${L2}${last}`, `${L1}${first}`, 10);
   }
+}
+
+/** SR 38 — marks won and lost per skill: cohort roll-up on top, one row per student × test × skill below. */
+function sheetSkills(wb: ExcelJS.Workbook, r: EmployabilityReport) {
+  const ws = wb.addWorksheet("Skill Breakdown");
+  title(ws, "Skill-wise results", "From each student's latest attempt per test. Below 70% of a skill's marks = priority revision area.");
+  if (!r.cohort.skills.length) {
+    ws.addRow(["No skill-tagged questions in these tests yet — tag questions with skills in Content → Question Banks."]).getCell(1).font = { italic: true, color: { argb: MUTED } };
+    widths(ws, [90]);
+    return;
+  }
+  sectionTitle(ws, "Cohort — weakest skills first");
+  header(ws, ["Test", "Skill", "Students", "Mean %", "Students below 70%"]);
+  for (const k of r.cohort.skills) {
+    const row = ws.addRow([k.test, k.skill, k.students, k.mean_pct / 100, k.weak_students]);
+    row.getCell(4).numFmt = pctFmt;
+    row.getCell(4).fill = solid(k.mean_pct >= 70 ? GREEN_BG : k.mean_pct >= 41 ? YELLOW_BG : RED_BG);
+  }
+  sectionTitle(ws, "Per student");
+  header(ws, ["Enrollment No.", "Student Name", "Branch", "Test", "Test score", "Skill", "Earned", "Possible", "%"]);
+  for (const c of r.report_cards) {
+    for (const t of c.skills) {
+      for (const k of t.skills) {
+        const row = ws.addRow([c.roll, c.name, c.branch, t.test, `${t.earned}/${t.possible}`, k.skill, k.earned, k.possible, k.pct / 100]);
+        row.getCell(1).numFmt = "@";
+        row.getCell(9).numFmt = pctFmt;
+        if (k.weak) row.getCell(9).fill = solid(YELLOW_BG);
+      }
+    }
+  }
+  widths(ws, [16, 30, 26, 22, 12, 26, 9, 9, 9]);
+}
+
+/** SR 37 — cached AI summaries (drive + per-student SWOT). Omitted when none have been generated. */
+function sheetAiSummaries(wb: ExcelJS.Workbook, r: EmployabilityReport) {
+  const cards = r.report_cards.filter((c) => c.ai_summary);
+  if (!cards.length && !r.ai_drive_summary) return;
+  const ws = wb.addWorksheet("AI Summaries");
+  title(ws, "AI summaries", "Generated from each student's scores, interview rubrics and skill results. Regenerate from Reports after new results.");
+  const wrap = { wrapText: true, vertical: "top" } as const;
+  if (r.ai_drive_summary) {
+    sectionTitle(ws, "Cohort");
+    const d = r.ai_drive_summary;
+    for (const [k, v] of [
+      ["Summary", d.summary],
+      ["Highlights", d.highlights.join("\n")],
+      ["Risks", d.risks.join("\n")],
+      ["Recommendations", d.recommendations.map((x) => `${x.title}${x.detail ? ` — ${x.detail}` : ""}`).join("\n")],
+    ]) {
+      const row = ws.addRow([k, v]);
+      row.getCell(1).font = { bold: true };
+      row.getCell(2).alignment = wrap;
+    }
+  }
+  if (cards.length) {
+    sectionTitle(ws, "Students");
+    header(ws, ["Enrollment No.", "Student Name", "Verdict", "Strengths", "Weaknesses", "Opportunities", "Threats", "What to work on"]);
+    for (const c of cards) {
+      const a = c.ai_summary!;
+      const row = ws.addRow([
+        c.roll,
+        c.name,
+        a.verdict,
+        a.swot.strengths.join("\n"),
+        a.swot.weaknesses.join("\n"),
+        a.swot.opportunities.join("\n"),
+        a.swot.threats.join("\n"),
+        a.work_on.map((x, i) => `${i + 1}. ${x.title}${x.detail ? ` — ${x.detail}` : ""}`).join("\n"),
+      ]);
+      row.getCell(1).numFmt = "@";
+      row.eachCell((cell, n) => n > 2 && (cell.alignment = wrap));
+    }
+  }
+  widths(ws, [16, 30, 50, 40, 40, 40, 40, 60]);
 }
 
 function sheetCohortSummary(wb: ExcelJS.Workbook, r: EmployabilityReport) {
@@ -465,6 +544,8 @@ export function buildEmployabilityWorkbook(report: EmployabilityReport): ExcelJS
   const layout = sheetReportCards(wb, report);
   sheetIndividualCard(wb, report, layout);
   sheetDetailedScores(wb, report);
+  sheetSkills(wb, report);
+  sheetAiSummaries(wb, report);
   sheetCohortSummary(wb, report);
   sheetAnalysis(wb, report);
   sheetNotAssessed(wb, report);

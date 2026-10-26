@@ -159,3 +159,30 @@ export function souGetAdminStudents(query?: Query): Promise<unknown> {
 export function souGetAdminStudent(id: string): Promise<unknown> {
   return souGet(`/admin/students/${id}`);
 }
+
+const SOU_FILE_MAX_BYTES = 10 * 1024 * 1024;
+const SOU_FILE_TIMEOUT_MS = 15_000;
+
+/**
+ * Download a file SOU serves from its public uploads mount (e.g. a resume's `/uploads/resumes/<uuid>.pdf`).
+ * Relative paths resolve through `${SOU_API_BASE_URL}/uploads/...` (SOU mounts uploads publicly under /api
+ * too); absolute http(s) URLs are fetched as-is. Capped at 10 MB with a 15 s timeout.
+ * @throws AppError SOU_FILE_FETCH_FAILED
+ */
+export async function souFetchFile(fileUrl: string): Promise<Buffer> {
+  const url = /^https?:\/\//i.test(fileUrl)
+    ? fileUrl
+    : `${env.souApiBaseUrl.replace(/\/$/, '')}${fileUrl.startsWith('/') ? fileUrl : `/${fileUrl}`}`;
+  let response: Response;
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(SOU_FILE_TIMEOUT_MS) });
+  } catch (err) {
+    throw new AppError(`Failed to download SOU file: ${(err as Error).message}`, 502, 'SOU_FILE_FETCH_FAILED');
+  }
+  if (!response.ok) throw new AppError(`SOU file responded with ${response.status}`, 502, 'SOU_FILE_FETCH_FAILED');
+  const length = Number(response.headers.get('content-length') ?? 0);
+  if (length > SOU_FILE_MAX_BYTES) throw new AppError('SOU file is too large', 502, 'SOU_FILE_FETCH_FAILED');
+  const buf = Buffer.from(await response.arrayBuffer());
+  if (buf.length > SOU_FILE_MAX_BYTES) throw new AppError('SOU file is too large', 502, 'SOU_FILE_FETCH_FAILED');
+  return buf;
+}

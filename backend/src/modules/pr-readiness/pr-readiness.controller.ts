@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response } from 'express';
 import * as service from './pr-readiness.service';
 import { BusinessRuleError } from '../../shared/errors';
+import { resolveUserScope } from '../../shared/utils/user-scope';
 import type { QueryReadinessStudentsInput } from './pr-readiness.schema';
 
 function param(req: Request, key: string) {
@@ -17,7 +18,7 @@ function requireStudentId(req: Request): string {
 
 export async function overview(req: Request, res: Response, next: NextFunction) {
   try {
-    res.json(await service.getOverview(req.user!.tenant_id));
+    res.json(await service.getOverview(req.user!.tenant_id, resolveUserScope(req.user!)));
   } catch (err) {
     next(err);
   }
@@ -25,7 +26,7 @@ export async function overview(req: Request, res: Response, next: NextFunction) 
 
 export async function students(req: Request, res: Response, next: NextFunction) {
   try {
-    res.json(await service.getStudents(req.user!.tenant_id, req.validated!.query as QueryReadinessStudentsInput));
+    res.json(await service.getStudents(req.user!.tenant_id, req.validated!.query as QueryReadinessStudentsInput, resolveUserScope(req.user!)));
   } catch (err) {
     next(err);
   }
@@ -43,7 +44,7 @@ export async function mine(req: Request, res: Response, next: NextFunction) {
 
 export async function student(req: Request, res: Response, next: NextFunction) {
   try {
-    res.json(await service.getStudent(req.user!.tenant_id, param(req, 'studentId')!));
+    res.json(await service.getStudent(req.user!.tenant_id, param(req, 'studentId')!, resolveUserScope(req.user!)));
   } catch (err) {
     next(err);
   }

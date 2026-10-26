@@ -4,8 +4,9 @@ import '../core/auth.dart';
 import '../core/pr_service.dart';
 import '../theme.dart';
 import '../widgets/pr_widgets.dart';
+import 'drive_detail_screen.dart';
 
-/// Student Progress — live readiness ring + per-pillar breakdown (drive-graded), plus the
+/// Student "My Readiness" tab (was "Progress", SR 23) — live readiness ring + per-pillar breakdown (drive-graded), plus the
 /// student's self-serve practice history (which never feeds the official readiness).
 class ProgressScreen extends StatefulWidget {
   const ProgressScreen({super.key});
@@ -19,6 +20,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
   String? _error;
   ReadinessDto? _readiness;
   List<PracticeAttemptDto> _history = const [];
+  List<StudentDriveDto> _drives = const [];
 
   @override
   void initState() {
@@ -36,19 +38,22 @@ class _ProgressScreenState extends State<ProgressScreen> {
       final readiness = await _pr.myReadiness();
       // Practice history is a best-effort extra — don't blank the whole tab if it fails.
       List<PracticeAttemptDto> history = const [];
-      try {
-        history = await _pr.myPracticeHistory();
-      } catch (_) {/* best-effort */}
+      List<StudentDriveDto> drives = const [];
+      await Future.wait([
+        _pr.myPracticeHistory().then((v) => history = v).catchError((_) => history),
+        _pr.myDrives().then((v) => drives = v).catchError((_) => drives), // per-drive scores (SR 22)
+      ]);
       if (!mounted) return;
       setState(() {
         _readiness = readiness;
         _history = history;
+        _drives = drives.where((d) => d.type == 'Graded').toList();
         _loading = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e is PrApiException ? e.message : 'Could not load your progress.';
+        _error = e is PrApiException ? e.message : 'Could not load your readiness.';
         _loading = false;
       });
     }
@@ -59,6 +64,29 @@ class _ProgressScreenState extends State<ProgressScreen> {
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_error != null) return _errorView();
     return RefreshIndicator(onRefresh: _load, child: _content());
+  }
+
+  Widget _driveRow(StudentDriveDto d) {
+    final r = d.driveReadiness;
+    return PRCard(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      onTap: () async {
+        await Navigator.push(context, MaterialPageRoute(builder: (_) => DriveDetailScreen(driveId: d.id, driveName: d.name)));
+        _load();
+      },
+      child: Row(children: [
+        ReadinessRing(value: r?.overall ?? 0, size: 44, color: r == null ? PRColors.border : PRColors.band(r.overall)),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(d.name, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: PRColors.foreground)),
+            const SizedBox(height: 2),
+            Text('${r?.band ?? 'Not scored yet'} · ${d.clearedCount}/${d.totalStages} cleared', style: const TextStyle(fontSize: 11.5, color: PRColors.muted)),
+          ]),
+        ),
+        const Icon(Icons.chevron_right, color: PRColors.muted),
+      ]),
+    );
   }
 
   Widget _errorView() => ListView(padding: const EdgeInsets.all(18), children: [
@@ -80,6 +108,8 @@ class _ProgressScreenState extends State<ProgressScreen> {
         PRCard(
           padding: const EdgeInsets.all(22),
           child: Column(children: [
+            const Text('ACROSS ALL DRIVES', style: PR.labelCaps),
+            const SizedBox(height: 12),
             ReadinessRing(value: r.overall, size: 128, color: PRColors.band(r.overall), sub: 'readiness'),
             const SizedBox(height: 16),
             if (hasReadiness) Pill.tone(r.band, PRColors.band(r.overall)),
@@ -112,6 +142,14 @@ class _ProgressScreenState extends State<ProgressScreen> {
         const SizedBox(height: 12),
         const Text('Graded pillars only — practice runs are excluded from your official readiness.',
             style: TextStyle(fontSize: 12, color: PRColors.muted, height: 1.4)),
+
+        // Per drive (SR 22) — each drive's own readiness; tap through to the drive.
+        if (_drives.isNotEmpty) ...[
+          const SizedBox(height: 22),
+          const SectionLabel('By drive'),
+          const SizedBox(height: 10),
+          for (final d in _drives) ...[_driveRow(d), const SizedBox(height: 8)],
+        ],
 
         const SizedBox(height: 22),
         // Practice history

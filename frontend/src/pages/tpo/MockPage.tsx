@@ -327,7 +327,7 @@ function ReviewsTab() {
   );
 }
 
-function SessionReview({ sid, onBack }: { sid: string; onBack: () => void }) {
+export function SessionReview({ sid, onBack }: { sid: string; onBack: () => void }) {
   const qc = useQueryClient();
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [toDelete, setToDelete] = useState<string | null>(null);

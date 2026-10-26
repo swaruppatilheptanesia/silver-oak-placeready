@@ -45,6 +45,7 @@ dependencies:
 
   # Real-time audio for the AI voice interview (LiveKit room + agent).
   livekit_client: ^2.5.0
+  gal: ^2.3.3
 
 dev_dependencies:
   flutter_test:

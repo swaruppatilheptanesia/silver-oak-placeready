@@ -3,7 +3,8 @@ import { Search, Bell } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { hasPermission } from "@/lib/permissions";
 import { consoleForRole, navForConsole, isHead, type NavItem } from "@/lib/consoleNav";
-import { MOCK_REVIEWS } from "@/mock/fixtures";
+import { useQuery } from "@tanstack/react-query";
+import { mockService } from "@/services/placereadyService";
 import { UserMenu } from "./UserMenu";
 import { cn } from "@/lib/utils";
 
@@ -15,12 +16,19 @@ function initials(name: string): string {
 export function AppShell() {
   const { user } = useAuth();
   const location = useLocation();
+  const kind = user ? consoleForRole(user.role) : "tpo";
+  // Faculty nav badge = their students' mock interviews awaiting review (SR 41).
+  const queueQ = useQuery({
+    queryKey: ["pr", "faculty", "review-queue", "submitted"],
+    queryFn: () => mockService.reviewQueue("submitted"),
+    enabled: kind === "faculty",
+    staleTime: 60_000,
+  });
   if (!user) return null;
 
-  const kind = consoleForRole(user.role);
   const head = isHead(user.role);
   const surfaceLabel = kind === "faculty" ? "Faculty" : kind === "admin" ? "Admin Console" : null;
-  const pendingReviews = kind === "faculty" ? MOCK_REVIEWS.filter((r) => r.status === "pending").length : 0;
+  const pendingReviews = kind === "faculty" ? queueQ.data?.length ?? 0 : 0;
   const items = navForConsole(kind).filter((item: NavItem) => {
     if (item.headOnly && !head) return false;
     return hasPermission(user.permissions, item.module, "can_view", user.role);

@@ -1,7 +1,10 @@
 import ExcelJS from "exceljs";
 import type { Question, QuestionInput, QuestionOption, QuestionTypeDef } from "@/services/placereadyService";
 
-export const QUESTION_HEADERS = ["Question", "Question Type", "Difficulty", "Marks", "Options", "Correct", "Reference / Extra", "Language"];
+export const QUESTION_HEADERS = ["Question", "Question Type", "Difficulty", "Marks", "Options", "Correct", "Reference / Extra", "Language", "Skills", "Mandatory"];
+
+/** A skill-master entry, for resolving the Skills column by name. */
+export type SkillRef = { id: string; name: string; is_active: boolean };
 const DIFFICULTIES = ["easy", "medium", "hard", "open"];
 
 /** One filled example row per family so the user sees exactly how each type is authored. */
@@ -37,6 +40,8 @@ export const GUIDE_RULES: string[] = [
   "• Correct accepts option letters (A, B, C, …) or 1-based numbers (1, 2, 3, …); mark several with A|C.",
   "• Choice types need 2+ Options and at least one Correct. Short/Fill/Numerical/Integer need an answer in Correct. Match needs Left=Right pairs in Options. Ordering needs 2+ items in Options. Reading-comprehension needs 2+ sub-options in Options.",
   "• True/False expects Correct = True or False; Yes/No expects Yes or No.",
+  "• Skills (optional): skill names from Content → Skills, separated by | (e.g. Probability|Percentages). Unknown or inactive skill names are rejected.",
+  "• Mandatory (optional): an order number (1, 2, 3, …) makes the question mandatory — mandatory questions always appear first in tests, in this order. Yes = mandatory, placed last. Blank = not mandatory.",
   "• Rows that break a rule are skipped and reported after upload; the valid rows still import.",
 ];
 export const GUIDE_HEADER = ["Question Type(s)", "Options column", "Correct column", "Reference / Extra column", "Language column"];
@@ -145,15 +150,22 @@ const asList = (v: unknown) => (Array.isArray(v) ? v.map(asText).filter(Boolean)
  * One bank question → an import-template row. The exact inverse of `parseRows`, so a downloaded bank
  * re-imports to the same questions.
  */
-export function questionToRow(q: Pick<Question, "text" | "question_type_key" | "difficulty" | "marks" | "options" | "correct" | "reference_answer">, catalog: QuestionTypeDef[]): (string | number)[] {
+export function questionToRow(
+  q: Pick<Question, "text" | "question_type_key" | "difficulty" | "marks" | "options" | "correct" | "reference_answer"> &
+    Partial<Pick<Question, "skill_ids" | "mandatory_order">>,
+  catalog: QuestionTypeDef[],
+  skillNames: Map<string, string> = new Map(),
+): (string | number)[] {
   const key = q.question_type_key;
   const fam = familyOf(key, catalog);
   const c = (q.correct && typeof q.correct === "object" ? q.correct : {}) as Record<string, unknown>;
   const opts = Array.isArray(q.options) ? q.options : [];
   const ref = q.reference_answer ?? "";
-  // [Question, Type, Difficulty, Marks, Options, Correct, Reference / Extra, Language]
+  const skills = (q.skill_ids ?? []).map((id) => skillNames.get(id)).filter(Boolean).join("|");
+  const mandatory = q.mandatory_order ?? "";
+  // [Question, Type, Difficulty, Marks, Options, Correct, Reference / Extra, Language, Skills, Mandatory]
   const row = (options: string, correct: string, reference: string, lang = "", text = q.text) =>
-    [text, key, q.difficulty, q.marks, options, correct, reference, lang];
+    [text, key, q.difficulty, q.marks, options, correct, reference, lang, skills, mandatory];
 
   if (key === "true_false" || key === "yes_no") {
     return row("", opts.find((o) => o.is_correct)?.text ?? "", "");
@@ -183,9 +195,10 @@ export function questionToRow(q: Pick<Question, "text" | "question_type_key" | "
 }
 
 /** Download a whole bank as an editable .xlsx in the import format (Questions + Guide sheets). */
-export async function downloadQuestionBank(bankName: string, questions: Question[], catalog: QuestionTypeDef[]) {
+export async function downloadQuestionBank(bankName: string, questions: Question[], catalog: QuestionTypeDef[], skills: SkillRef[] = []) {
   const wb = new ExcelJS.Workbook();
-  addQuestionsSheet(wb, questions.map((q) => questionToRow(q, catalog)));
+  const skillNames = new Map(skills.map((s) => [s.id, s.name]));
+  addQuestionsSheet(wb, questions.map((q) => questionToRow(q, catalog, skillNames)));
   addGuideSheet(wb, catalog);
   const safe = bankName.replace(/[\\/:*?"<>|]+/g, " ").trim() || "question-bank";
   await saveWorkbook(wb, `${safe}.xlsx`);
@@ -210,13 +223,13 @@ function familyOf(key: string, catalog: QuestionTypeDef[]): string {
 }
 
 /** Parse an uploaded .xlsx or .csv into QuestionInput rows, collecting per-row errors. */
-export async function parseQuestionFile(file: File, catalog: QuestionTypeDef[]): Promise<ParsedImport> {
+export async function parseQuestionFile(file: File, catalog: QuestionTypeDef[], skills?: SkillRef[]): Promise<ParsedImport> {
   const wb = new ExcelJS.Workbook();
   const buf = await file.arrayBuffer();
   if (file.name.toLowerCase().endsWith(".csv")) {
     // exceljs csv reader needs a stream; parse simply instead.
     const text = new TextDecoder().decode(buf);
-    return parseRows(text.split(/\r?\n/).map(splitCsvLine), catalog);
+    return parseRows(text.split(/\r?\n/).map(splitCsvLine), catalog, skills);
   }
   await wb.xlsx.load(buf);
   const ws = wb.worksheets[0];
@@ -225,7 +238,7 @@ export async function parseQuestionFile(file: File, catalog: QuestionTypeDef[]):
     const values = (row.values as unknown[]).slice(1).map((v) => (v == null ? "" : String(v)));
     rows.push(values);
   });
-  return parseRows(rows, catalog);
+  return parseRows(rows, catalog, skills);
 }
 
 function splitCsvLine(line: string): string[] {
@@ -283,7 +296,32 @@ function parseMarks(cell: string): number {
   return Number.isFinite(n) && n > 0 ? n : 1;
 }
 
-function parseRows(rows: string[][], catalog: QuestionTypeDef[]): ParsedImport {
+/**
+ * The Skills + Mandatory cells of a row → question fields, or an error message. Skills resolve by name
+ * (case-insensitive) against the active skill master.
+ */
+function parseTagCells(skillsCell: string, mandatoryCell: string, skills: SkillRef[] | undefined): { fields: Partial<QuestionInput> } | { error: string } {
+  const fields: Partial<QuestionInput> = {};
+  const names = splitPipe(skillsCell);
+  if (names.length) {
+    if (!skills) return { error: "the skill list isn't loaded — try again" };
+    const byName = new Map(skills.filter((s) => s.is_active).map((s) => [s.name.toLowerCase(), s.id]));
+    const unknown = names.filter((n) => !byName.has(n.toLowerCase()));
+    if (unknown.length) return { error: `unknown or inactive skill${unknown.length > 1 ? "s" : ""} "${unknown.join('", "')}" (add ${unknown.length > 1 ? "them" : "it"} in Content → Skills)` };
+    fields.skill_ids = Array.from(new Set(names.map((n) => byName.get(n.toLowerCase())!)));
+  }
+  const m = mandatoryCell.trim().toLowerCase();
+  if (m) {
+    if (["yes", "y", "true"].includes(m)) fields.mandatory = true;
+    else if (/^\d+$/.test(m) && +m > 0) {
+      fields.mandatory = true;
+      fields.mandatory_order = +m;
+    } else if (!["no", "n", "false"].includes(m)) return { error: `invalid Mandatory "${mandatoryCell}" (use an order number, Yes, or leave blank)` };
+  }
+  return { fields };
+}
+
+function parseRows(rows: string[][], catalog: QuestionTypeDef[], skills?: SkillRef[]): ParsedImport {
   const errors: string[] = [];
   const questions: QuestionInput[] = [];
   if (rows.length < 2) return { questions, errors: ["File has no data rows."] };
@@ -293,7 +331,7 @@ function parseRows(rows: string[][], catalog: QuestionTypeDef[]): ParsedImport {
     const r = rows[i];
     if (!r || r.every((c) => !String(c).trim())) continue; // skip blanks
     const rowNo = i + 1;
-    const [text, qtype, difficulty, marksCell, optionsCell, correctCell, refCell, langCell] = r.map((x) =>
+    const [text, qtype, difficulty, marksCell, optionsCell, correctCell, refCell, langCell, skillsCell = "", mandatoryCell = ""] = r.map((x) =>
       String(x ?? "").trim(),
     );
 
@@ -312,7 +350,12 @@ function parseRows(rows: string[][], catalog: QuestionTypeDef[]): ParsedImport {
       continue;
     }
     const marks = parseMarks(marksCell);
-    const base = { text, question_type_key: key, difficulty: diff, marks };
+    const tags = parseTagCells(skillsCell, mandatoryCell, skills);
+    if ("error" in tags) {
+      errors.push(`Row ${rowNo}: ${tags.error}.`);
+      continue;
+    }
+    const base = { text, question_type_key: key, difficulty: diff, marks, ...tags.fields };
     const fam = familyOf(key, catalog);
     const optionsList = splitPipe(optionsCell);
 

@@ -37,6 +37,13 @@ export type CrmStudentDetail = {
   programName?: string | null;
   admissionYear?: number | string | null;
   currentSemester?: string | null;
+  // Current CRM field names for the academic scores…
+  spi?: number | string | null;
+  cpi?: number | string | null;
+  cgpa?: number | string | null;
+  result_Semester?: number | string | null;
+  result_Status?: string | null;
+  // …and the legacy names the CRM used before (kept as a fallback).
   currentSemesterSPI?: number | string | null;
   currentSemesterCPI?: number | string | null;
   currentSemesterCGPA?: number | string | null;
@@ -82,6 +89,27 @@ export function parseNumber(value: unknown): number | null {
     if (Number.isFinite(parsed)) return parsed;
   }
   return null;
+}
+
+/** A positive score, else null (CRM sends null / 0 / '' when a score isn't published). */
+function positiveScore(...values: unknown[]): number | null {
+  for (const v of values) {
+    const n = parseNumber(v);
+    if (n !== null && n > 0) return n;
+  }
+  return null;
+}
+
+/**
+ * The student's SPI / CPI / CGPA from a CRM detail. The CRM renamed these fields (currentSemesterSPI/CPI/
+ * CGPA → spi/cpi/cgpa); new names first, legacy names as a fallback. Mirrors SOU auth.service `crmScores`.
+ */
+export function crmScores(student: CrmStudentDetail): { spi: number | null; cpi: number | null; cgpa: number | null } {
+  return {
+    spi: positiveScore(student.spi, student.currentSemesterSPI),
+    cpi: positiveScore(student.cpi, student.currentSemesterCPI),
+    cgpa: positiveScore(student.cgpa, student.currentSemesterCGPA),
+  };
 }
 
 export function parseInteger(value: unknown): number | null {

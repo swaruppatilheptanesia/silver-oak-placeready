@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../core/auth.dart';
+import '../core/media_saver.dart';
 import '../theme.dart';
 import '../widgets/pr_widgets.dart';
 import 'onboarding_screen.dart';
@@ -18,6 +19,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // Cosmetic-only appearance toggle: reproduces the prototype's Light/Dark switch.
   // A full theme-mode wiring is out of scope, so this is a local visual selection.
   String _theme = 'light';
+  bool? _saveToGallery; // SR 35 — null until loaded
+
+  @override
+  void initState() {
+    super.initState();
+    if (MediaSaver.supported) {
+      MediaSaver.isEnabled().then((v) {
+        if (mounted) setState(() => _saveToGallery = v);
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -43,6 +55,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
               Expanded(child: _themeOpt('Dark', 'dark')),
             ]),
           ),
+          if (MediaSaver.supported) ...[
+            const SizedBox(height: 22),
+            const SectionLabel('Recordings'),
+            const SizedBox(height: 10),
+            Container(
+              decoration: BoxDecoration(color: PRColors.card, border: Border.all(color: PRColors.border), borderRadius: BorderRadius.circular(12)),
+              child: SwitchListTile(
+                value: _saveToGallery ?? true,
+                onChanged: _saveToGallery == null
+                    ? null
+                    : (v) async {
+                        setState(() => _saveToGallery = v);
+                        await MediaSaver.setEnabled(v);
+                      },
+                title: const Text('Save my mock interview answers to the gallery', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                subtitle: const Text('A copy of each recorded answer goes to the "PlaceReady" album so you can re-watch it offline.', style: TextStyle(fontSize: 12, color: PRColors.muted)),
+              ),
+            ),
+          ],
           const SizedBox(height: 22),
           const SectionLabel('Privacy'),
           const SizedBox(height: 10),

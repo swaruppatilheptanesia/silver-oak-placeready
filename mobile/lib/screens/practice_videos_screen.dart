@@ -330,7 +330,10 @@ class _PracticeVideosScreenState extends State<PracticeVideosScreen> {
     final meta = [v.categoryName, v.subCategoryName, v.source, v.duration].where((s) => s != null && s.isNotEmpty).join(' · ');
     return PRCard(
       radius: 14,
-      onTap: () => openVideo(context, v.url),
+      onTap: () {
+        _pr.recordVideoView(v.id);
+        openVideo(context, v.url);
+      },
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Container(width: 52, height: 44, alignment: Alignment.center, decoration: BoxDecoration(color: PRColors.accent, borderRadius: BorderRadius.circular(10)), child: const Icon(Icons.play_arrow_rounded, color: PRColors.accentFg)),
         const SizedBox(width: 12),

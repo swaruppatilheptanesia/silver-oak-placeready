@@ -1,68 +1,72 @@
+/** Faculty → Review Queue (SR 41): live mock-interview sessions of the faculty user's students. */
 import { useState } from "react";
-import { toast } from "sonner";
-import { PageContainer } from "@/components/pr/kit";
-import { MOCK_REVIEWS, type FacultyReview } from "@/mock/fixtures";
-import FacultyReviewDetail from "./FacultyReviewDetail";
+import { useQuery } from "@tanstack/react-query";
+import { PageContainer, EmptyState } from "@/components/pr/kit";
+import { mockService } from "@/services/placereadyService";
+import { SessionReview } from "@/pages/tpo/MockPage";
 import { cn } from "@/lib/utils";
 
-const typePill: Record<FacultyReview["type"], { cls: string; label: string }> = {
-  subjective: { cls: "bg-[hsl(var(--secondary)/0.12)] text-secondary", label: "Subjective" },
-  code: { cls: "bg-[hsl(var(--primary)/0.12)] text-primary", label: "Code" },
-  voice: { cls: "bg-[hsl(var(--chart-1)/0.16)] text-[hsl(var(--chart-1))]", label: "Voice" },
-};
+type Filter = "submitted" | "reviewed" | "all";
 
 export default function FacultyReviewPage() {
-  const [reviews, setReviews] = useState(MOCK_REVIEWS);
-  const [open, setOpen] = useState<FacultyReview | null>(null);
+  const [filter, setFilter] = useState<Filter>("submitted");
+  const [open, setOpen] = useState<string | null>(null);
+  const q = useQuery({ queryKey: ["pr", "faculty", "review-queue", filter], queryFn: () => mockService.reviewQueue(filter) });
 
-  if (open)
-    return (
-      <FacultyReviewDetail
-        review={open}
-        onBack={() => setOpen(null)}
-        onSubmit={(score) => { setReviews((p) => p.map((r) => (r.id === open.id ? { ...r, status: "reviewed", score } : r))); toast.success("Review submitted"); setOpen(null); }}
-        onReturn={() => { toast.success("Returned for re-attempt"); setOpen(null); }}
-      />
-    );
-
-  const pending = reviews.filter((r) => r.status === "pending").length;
-  const reviewed = reviews.filter((r) => r.status !== "pending").length;
+  if (open) return <SessionReview sid={open} onBack={() => { setOpen(null); q.refetch(); }} />;
+  const rows = q.data ?? [];
 
   return (
     <PageContainer className="max-w-[1000px] pb-14">
       <div className="mb-5">
         <h1 className="font-serif text-[27px] font-semibold leading-tight text-foreground">Review Queue</h1>
-        <p className="mt-[7px] text-sm text-muted-foreground">Subjective &amp; media answers routed to you for manual grading.</p>
+        <p className="mt-[7px] text-sm text-muted-foreground">Mock interview recordings from your students — comment on answers and give an overall rating.</p>
       </div>
 
-      <div className="mb-4 flex items-center gap-4">
-        <span className="text-[13px] text-muted-foreground"><strong className="text-foreground">{pending}</strong> pending</span>
-        <span className="text-[13px] text-muted-foreground"><strong className="text-foreground">{reviewed}</strong> reviewed</span>
-      </div>
-
-      <div className="flex flex-col gap-2.5">
-        {reviews.map((r) => (
-          <button key={r.id} onClick={() => setOpen(r)} className="flex items-start gap-3.5 rounded-[14px] border border-border bg-card px-[18px] py-4 text-left shadow-sm transition-colors hover:border-secondary">
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <span className={cn("rounded-full px-2.5 py-[3px] text-[11px] font-semibold", typePill[r.type].cls)}>{typePill[r.type].label}</span>
-                <span className="text-sm font-bold text-foreground">{r.student}</span>
-                <span className="text-xs text-muted-foreground">· {r.assessment}</span>
-              </div>
-              <div className="mt-1.5 text-[12.5px] leading-snug text-muted-foreground">{r.question}</div>
-            </div>
-            <div className="flex flex-none flex-col items-end gap-1.5">
-              <span className={cn("rounded-full px-2.5 py-[3px] text-[11px] font-semibold",
-                r.status === "reviewed" ? "bg-[hsl(var(--primary)/0.12)] text-primary"
-                : r.status === "returned" ? "bg-[hsl(var(--chart-3)/0.18)] text-[hsl(var(--chart-3))]"
-                : "bg-[hsl(var(--secondary)/0.12)] text-secondary")}>
-                {r.status === "reviewed" ? `Reviewed${r.score != null ? ` · ${r.score}/${r.maxScore}` : ""}` : r.status === "returned" ? "Returned" : "Pending"}
-              </span>
-              <span className="text-[11px] text-muted-foreground">{r.submitted}</span>
-            </div>
+      <div className="mb-4 inline-flex rounded-[11px] border border-border bg-card p-1">
+        {(
+          [
+            ["submitted", "Pending"],
+            ["reviewed", "Reviewed"],
+            ["all", "All"],
+          ] as [Filter, string][]
+        ).map(([k, l]) => (
+          <button key={k} onClick={() => setFilter(k)} className={cn("h-8 rounded-[8px] px-4 text-[12.5px] font-semibold", filter === k ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}>
+            {l}
           </button>
         ))}
       </div>
+
+      {q.isLoading ? (
+        <div className="text-[13px] text-muted-foreground">Loading…</div>
+      ) : rows.length === 0 ? (
+        <EmptyState title={filter === "submitted" ? "Queue is clear" : "Nothing here yet"} hint="Sessions appear when your students submit a mock interview." />
+      ) : (
+        <div className="flex flex-col gap-2.5">
+          {rows.map((r) => (
+            <button key={r.id} onClick={() => setOpen(r.id)} className="flex items-center gap-4 rounded-[12px] border border-border bg-card px-4 py-3.5 text-left shadow-sm hover:bg-accent">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[13.5px] font-semibold text-foreground">{r.student_name}</span>
+                  <span className="font-mono text-[11px] text-muted-foreground">{r.student_roll}</span>
+                  {r.practice && <span className="rounded-full bg-accent px-2 py-0.5 text-[10.5px] font-semibold text-accent-foreground">Practice</span>}
+                </div>
+                <div className="mt-0.5 text-[12px] text-muted-foreground">{r.interview_name} · {r.answer_count} answer{r.answer_count === 1 ? "" : "s"}{r.branch ? ` · ${r.branch}` : ""}</div>
+              </div>
+              <div className="text-right text-[12px]">
+                {r.status === "reviewed" ? (
+                  <>
+                    <div className="font-mono text-[16px] font-bold text-foreground">{r.overall_score ?? "—"}</div>
+                    <div className="text-muted-foreground">{r.reviewed_by_name ? `by ${r.reviewed_by_name}` : "reviewed"}</div>
+                  </>
+                ) : (
+                  <div className="text-muted-foreground">submitted {r.submitted_at ? new Date(r.submitted_at).toLocaleDateString() : ""}</div>
+                )}
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
     </PageContainer>
   );
 }

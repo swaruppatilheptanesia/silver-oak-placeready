@@ -722,9 +722,10 @@ export async function reopenManualGrades(tenantId: string, driveId: string, stud
  * `auto_n`/`correct_n` are recomputed from persisted answer `auto_frac`s (not stored
  * on the attempt), and sections are rebuilt from the stored `section_breakdown`.
  */
-export async function getAttemptResult(attemptId: string, tenantId: string): Promise<AttemptResult> {
+export async function getAttemptResult(attemptId: string, tenantId: string, studentId?: string): Promise<AttemptResult> {
   const attempt = await prisma.prAttempt.findFirst({
-    where: { id: attemptId, tenant_id: tenantId },
+    // A student may only read their own attempt (studentId set for the student role); staff read any.
+    where: { id: attemptId, tenant_id: tenantId, ...(studentId ? { student_id: studentId } : {}) },
     include: {
       assessment: { select: { cutoff: true } },
       answers: { select: { auto_frac: true } },

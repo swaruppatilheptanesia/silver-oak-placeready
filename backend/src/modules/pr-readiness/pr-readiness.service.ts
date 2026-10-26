@@ -1,6 +1,9 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
+import { logger } from '../../config/logger';
+import { NotFoundError } from '../../shared/errors';
 import { paginate } from '../../shared/utils/pagination';
+import { scopeIsEmpty, studentInUserScope, type UserScope } from '../../shared/utils/user-scope';
 import type { QueryReadinessStudentsInput } from './pr-readiness.schema';
 
 // ---------------------------------------------------------------------------
@@ -97,6 +100,29 @@ function upsertData(tenantId: string, studentId: string, r: ComputedReadiness) {
   };
 }
 
+/**
+ * Append a readiness snapshot for each student whose overall/band differs from their latest snapshot
+ * (SR 43 "readiness over time"). Best-effort — history must never break a recompute.
+ */
+async function recordSnapshots(tenantId: string, computed: Map<string, ComputedReadiness>): Promise<void> {
+  if (!computed.size) return;
+  try {
+    const latest = await prisma.prReadinessSnapshot.findMany({
+      where: { tenant_id: tenantId, student_id: { in: [...computed.keys()] } },
+      orderBy: { computed_at: 'desc' },
+      distinct: ['student_id'],
+      select: { student_id: true, overall: true, band: true },
+    });
+    const last = new Map(latest.map((r) => [r.student_id, r]));
+    const data = [...computed]
+      .filter(([id, r]) => r.stages_total > 0 && (last.get(id)?.overall !== r.overall || last.get(id)?.band !== r.band))
+      .map(([student_id, r]) => ({ tenant_id: tenantId, student_id, overall: r.overall, band: r.band, pillars: r.pillars as unknown as Prisma.InputJsonValue }));
+    if (data.length) await prisma.prReadinessSnapshot.createMany({ data });
+  } catch (err) {
+    logger.warn({ err, tenantId }, 'Readiness snapshot write failed');
+  }
+}
+
 /** Recompute + upsert one student's readiness from their stage results (pure DB, no SOU). */
 export async function recomputeStudentReadiness(tenantId: string, studentId: string): Promise<ComputedReadiness> {
   const rows = await prisma.prStageResult.findMany({
@@ -105,6 +131,7 @@ export async function recomputeStudentReadiness(tenantId: string, studentId: str
   });
   const r = computeReadiness(rows);
   await prisma.prReadiness.upsert(upsertData(tenantId, studentId, r));
+  await recordSnapshots(tenantId, new Map([[studentId, r]]));
   return r;
 }
 
@@ -122,10 +149,14 @@ export async function ensureTenantReadiness(tenantId: string): Promise<number> {
     byStudent.set(r.student_id, list);
   }
   const ops: Prisma.PrismaPromise<unknown>[] = [];
+  const computed = new Map<string, ComputedReadiness>();
   for (const [studentId, srows] of byStudent) {
-    ops.push(prisma.prReadiness.upsert(upsertData(tenantId, studentId, computeReadiness(srows))));
+    const r = computeReadiness(srows);
+    computed.set(studentId, r);
+    ops.push(prisma.prReadiness.upsert(upsertData(tenantId, studentId, r)));
   }
   if (ops.length) await prisma.$transaction(ops);
+  await recordSnapshots(tenantId, computed);
   return byStudent.size;
 }
 
@@ -142,6 +173,7 @@ export interface SouStudent {
   branch: string | null;
   department: string | null;
   batch: string | null;
+  pass_out_date: string | null;
   current_semester_cgpa: number | null;
   current_semester_cpi: number | null;
 }
@@ -155,6 +187,7 @@ const STUDENT_ATTR_SELECT = {
   branch: true,
   department: true,
   batch: true,
+  pass_out_date: true,
   current_semester_cgpa: true,
   current_semester_cpi: true,
 } as const;
@@ -168,6 +201,20 @@ export async function fetchAllStudents(tenantId: string): Promise<Map<string, So
   return new Map(rows.map((r) => [r.id, r]));
 }
 
+/**
+ * Passing (graduation) year (SR 42): the batch end year ('2024-28' → 2028, '2024-2028' → 2028), else the
+ * year in pass_out_date. null when neither gives one.
+ */
+export function passingYearOf(batch: string | null | undefined, passOutDate?: string | null): number | null {
+  const m = /^\s*(\d{4})\s*[-–/]\s*(\d{2}|\d{4})\s*$/.exec(batch ?? '');
+  if (m) {
+    const end = m[2].length === 2 ? Number(m[1].slice(0, 2) + m[2]) : Number(m[2]);
+    return end < Number(m[1]) ? end + 100 : end;
+  }
+  const y = /(19|20)\d{2}/.exec(passOutDate ?? '');
+  return y ? Number(y[0]) : null;
+}
+
 export function attrsOf(s?: SouStudent) {
   return {
     name: s?.full_name ?? 'Unknown',
@@ -176,21 +223,35 @@ export function attrsOf(s?: SouStudent) {
     course: s?.course ?? '',
     branch: s?.branch ?? s?.department ?? '',
     batch: s?.batch ?? '',
+    passing_year: passingYearOf(s?.batch, s?.pass_out_date),
     cgpa: s?.current_semester_cgpa ?? s?.current_semester_cpi ?? null,
   };
+}
+
+/** Faculty scope check on a student row (raw department included — attrsOf folds it into branch). */
+export function inScopeStudent(s: SouStudent | undefined, scope: UserScope | null): boolean {
+  if (!scope) return true;
+  return !!s && studentInUserScope(s, scope);
+}
+
+/** 404 unless the student exists in the tenant and is inside the caller's scope. */
+export async function assertStudentInScope(tenantId: string, studentId: string, scope: UserScope | null): Promise<SouStudent> {
+  const s = await prisma.student.findFirst({ where: { id: studentId, tenant_id: tenantId }, select: STUDENT_ATTR_SELECT });
+  if (!s || !inScopeStudent(s, scope)) throw new NotFoundError('Student', 'PR_STUDENT_NOT_FOUND');
+  return s;
 }
 
 // ---------------------------------------------------------------------------
 // Read endpoints (staff; join readiness × SOU attributes)
 // ---------------------------------------------------------------------------
 
-export async function getOverview(tenantId: string) {
+export async function getOverview(tenantId: string, scope: UserScope | null = null) {
   await ensureTenantReadiness(tenantId);
   const [rows, students] = await Promise.all([
     prisma.prReadiness.findMany({ where: { tenant_id: tenantId } }),
     fetchAllStudents(tenantId),
   ]);
-  const enriched = rows.map((r) => ({ overall: r.overall, band: r.band, pillars: r.pillars as unknown as Record<string, PillarScore>, a: attrsOf(students.get(r.student_id)) }));
+  const enriched = rows.filter((r) => inScopeStudent(students.get(r.student_id), scope)).map((r) => ({ overall: r.overall, band: r.band, pillars: r.pillars as unknown as Record<string, PillarScore>, a: attrsOf(students.get(r.student_id)) }));
 
   const total_assessed = enriched.length;
   const avg_overall = total_assessed ? Math.round(enriched.reduce((s, e) => s + e.overall, 0) / total_assessed) : 0;
@@ -234,16 +295,16 @@ export async function getOverview(tenantId: string) {
     .map(([branch, v]) => ({ branch, count: v.count, avg: Math.round(v.sum / v.count) }))
     .sort((a, b) => b.avg - a.avg);
 
-  return { total_assessed, avg_overall, band_mix, pillar_avg, colleges, branches };
+  return { total_assessed, avg_overall, band_mix, pillar_avg, colleges, branches, scope_empty: scopeIsEmpty(scope) };
 }
 
-export async function getStudents(tenantId: string, query: QueryReadinessStudentsInput) {
+export async function getStudents(tenantId: string, query: QueryReadinessStudentsInput, scope: UserScope | null = null) {
   await ensureTenantReadiness(tenantId);
   const [rows, students] = await Promise.all([
     prisma.prReadiness.findMany({ where: { tenant_id: tenantId }, orderBy: { overall: 'desc' } }),
     fetchAllStudents(tenantId),
   ]);
-  let list = rows.map((r) => ({
+  let list = rows.filter((r) => inScopeStudent(students.get(r.student_id), scope)).map((r) => ({
     student_id: r.student_id,
     overall: r.overall,
     band: r.band,
@@ -310,7 +371,8 @@ export async function getMyReadiness(tenantId: string, studentId: string) {
   };
 }
 
-export async function getStudent(tenantId: string, studentId: string) {
+export async function getStudent(tenantId: string, studentId: string, scope: UserScope | null = null) {
+  if (scope) await assertStudentInScope(tenantId, studentId, scope);
   let row = await prisma.prReadiness.findUnique({ where: { tenant_id_student_id: { tenant_id: tenantId, student_id: studentId } } });
   if (!row) {
     await recomputeStudentReadiness(tenantId, studentId);

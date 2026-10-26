@@ -33,6 +33,13 @@ export const createQuestionSchema = z.object({
   marks: z.number().int().min(0).max(1000).optional().default(1),
   reference_answer: z.string().trim().max(8000).optional().nullable(),
   sort_order: z.number().int().min(0).optional().default(0),
+  // Skill master ids (SR 38).
+  skill_ids: z.array(z.string().uuid()).max(10).optional().default([]),
+  // Mandatory = always included in tests / interviews drawing from this bank (SR 29). The order among the
+  // bank's mandatory questions is assigned by the server (append) — `mandatory_order` is only honoured on
+  // bulk import, as the relative order of the imported mandatory rows.
+  mandatory: z.boolean().optional(),
+  mandatory_order: z.number().int().min(1).max(100000).optional().nullable(),
 });
 
 export const updateQuestionSchema = createQuestionSchema.partial();
@@ -46,6 +53,11 @@ export const copyQuestionsSchema = z.object({
   question_ids: z.array(z.string().uuid()).min(1).max(1000),
 });
 
+/** Rewrite the order of a bank's mandatory questions (SR 30). Ids listed first, in this order. */
+export const mandatoryOrderSchema = z.object({
+  question_ids: z.array(z.string().uuid()).max(1000),
+});
+
 // ---- Params ----
 export const bankIdParamSchema = z.object({ id: z.string().uuid() });
 export const questionIdParamSchema = z.object({ questionId: z.string().uuid() });
@@ -57,3 +69,4 @@ export type CreateQuestionInput = z.infer<typeof createQuestionSchema>;
 export type UpdateQuestionInput = z.infer<typeof updateQuestionSchema>;
 export type BulkImportInput = z.infer<typeof bulkImportSchema>;
 export type CopyQuestionsInput = z.infer<typeof copyQuestionsSchema>;
+export type MandatoryOrderInput = z.infer<typeof mandatoryOrderSchema>;

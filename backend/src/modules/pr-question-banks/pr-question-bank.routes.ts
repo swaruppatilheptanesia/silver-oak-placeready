@@ -10,6 +10,7 @@ import {
   updateQuestionSchema,
   bulkImportSchema,
   copyQuestionsSchema,
+  mandatoryOrderSchema,
   bankIdParamSchema,
   questionIdParamSchema,
 } from './pr-question-bank.schema';
@@ -65,6 +66,13 @@ router.post(
   validate(bankIdParamSchema, 'params'),
   validate(copyQuestionsSchema),
   ctrl.copyQuestions,
+);
+router.put(
+  '/question-banks/:id/mandatory-order',
+  requirePermission('pr_question_banks', 'edit'),
+  validate(bankIdParamSchema, 'params'),
+  validate(mandatoryOrderSchema),
+  ctrl.reorderMandatory,
 );
 router.put(
   '/questions/:questionId',

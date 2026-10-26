@@ -6,7 +6,9 @@ plugins {
 
 android {
     namespace = "ac.in.silveroakuni.placeready_mobile"
-    compileSdk = flutter.compileSdkVersion
+    // 37 (not flutter.compileSdkVersion = 36): permission_handler_android 14.x requires compiling against
+    // API 37. Only the compile SDK changes — targetSdk/minSdk (runtime behaviour) stay on Flutter's defaults.
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

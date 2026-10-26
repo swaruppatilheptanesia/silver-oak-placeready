@@ -9,6 +9,8 @@ import { paginate } from '../../shared/utils/pagination';
 import { getAiModel, DEFAULT_REALTIME_MODEL } from '../../shared/ai-models';
 import { getFeatureFlags } from '../pr-config/pr-config.service';
 import { buildStudentStages, loadLatestResets, loadUnlocks } from '../pr-drives/stage-lock';
+import { sourceBankIdsOf } from '../pr-test-types/pr-test-type.service';
+import { jdText, resolveCandidateResume, type ResumeMeta } from './interview-context';
 import {
   buildInterviewSystemPrompt,
   buildReferenceExcerpt,
@@ -40,8 +42,14 @@ interface ConfigSnapshot {
   company: string;
   is_gate: boolean;
   gate_threshold: number;
+  /** Mandatory questions (asked first, in order) followed by the optional pool — scoring's reference Q&A. */
   bank_questions: SnapshotBankQuestion[];
+  mandatory_count?: number;
   reference_excerpt: string;
+  /** The drive's JD as fed to the interviewer + scorer ('' when none). */
+  jd_text?: string;
+  /** Which resume the interviewer saw (SR 7) — the text itself lives only inside system_prompt. */
+  resume?: ResumeMeta;
 }
 
 function assertLiveKitConfigured(): void {
@@ -73,14 +81,49 @@ async function mintStudentToken(roomName: string, studentId: string, name: strin
   return at.toJwt();
 }
 
+const MAX_BANK_QUESTIONS = 40;
+
+/**
+ * Reference questions for the interview prompt from the test type's source banks, bank by bank in the
+ * configured order (SR 31/32). Mandatory questions (SR 29/30) — bank order, then their mandatory order —
+ * are always included and asked first; the optional pool fills up to MAX_BANK_QUESTIONS overall.
+ */
+async function loadSourceBankQuestions(
+  tenantId: string,
+  bankIds: string[],
+): Promise<{ mandatory: SnapshotBankQuestion[]; pool: SnapshotBankQuestion[] }> {
+  if (!bankIds.length) return { mandatory: [], pool: [] };
+  const rows = await prisma.prQuestion.findMany({
+    where: { tenant_id: tenantId, bank_id: { in: bankIds } },
+    select: { bank_id: true, text: true, reference_answer: true, mandatory_order: true },
+    orderBy: [{ sort_order: 'asc' }, { created_at: 'asc' }],
+  });
+  const rank = new Map(bankIds.map((id, i) => [id, i]));
+  const ordered = rows
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => rank.get(a.r.bank_id)! - rank.get(b.r.bank_id)! || a.i - b.i)
+    .map(({ r }) => r);
+  const toQ = (r: (typeof rows)[number]) => ({ text: r.text, reference_answer: r.reference_answer });
+  const mandatory = ordered
+    .filter((r) => r.mandatory_order !== null)
+    .sort((a, b) => rank.get(a.bank_id)! - rank.get(b.bank_id)! || a.mandatory_order! - b.mandatory_order!)
+    .map(toQ);
+  const pool = ordered
+    .filter((r) => r.mandatory_order === null)
+    .slice(0, Math.max(0, MAX_BANK_QUESTIONS - mandatory.length))
+    .map(toQ);
+  return { mandatory, pool };
+}
+
 /**
  * Build the frozen agent contract for one session: resolve the module's test type (by id, falling
- * back to label==key for legacy modules), its model/prompt/bank/PDF config, and bake the guardrailed
- * system prompt. Later test-type edits never affect this session.
+ * back to label==key for legacy modules), its model/prompt/bank/PDF config, plus the drive's JD and the
+ * candidate's resume (SR 1/2/7), and bake the guardrailed system prompt. Later test-type, JD or resume
+ * edits never affect this session.
  */
 async function buildConfigSnapshot(
   tenantId: string,
-  drive: { name: string; company: string },
+  drive: { id: string; name: string; company: string; jd: Prisma.JsonValue; sou_event_id: string | null },
   module: { key: string; test_type_id: string | null; time_min: number | null; is_gate: boolean; gate_threshold: number },
   studentId: string,
 ): Promise<ConfigSnapshot> {
@@ -93,15 +136,8 @@ async function buildConfigSnapshot(
     return m?.realtime ? m : getAiModel(DEFAULT_REALTIME_MODEL)!;
   })();
 
-  const [bankQuestions, docs, student] = await Promise.all([
-    testType?.ai_source_bank_id
-      ? prisma.prQuestion.findMany({
-          where: { bank_id: testType.ai_source_bank_id },
-          select: { text: true, reference_answer: true },
-          orderBy: { sort_order: 'asc' },
-          take: 40,
-        })
-      : Promise.resolve([] as { text: string; reference_answer: string | null }[]),
+  const [bankQuestions, docs, student, resume] = await Promise.all([
+    loadSourceBankQuestions(tenantId, testType ? sourceBankIdsOf(testType) : []),
     testType
       ? prisma.prAiDoc.findMany({
           where: { test_type_id: testType.id },
@@ -110,13 +146,15 @@ async function buildConfigSnapshot(
         })
       : Promise.resolve([] as { extracted_text: string }[]),
     prisma.student.findFirst({ where: { id: studentId }, select: { full_name: true } }),
+    resolveCandidateResume(drive, studentId),
   ]);
 
   const timeMin = module.time_min ?? DEFAULT_TIME_MIN;
-  const maxTurns = clampMaxTurns(timeMin);
+  // Every mandatory question must fit, even past the time-based estimate.
+  const maxTurns = Math.max(clampMaxTurns(timeMin), bankQuestions.mandatory.length);
   const candidateName = (student?.full_name ?? '').split(/\s+/)[0] || 'Candidate';
   const referenceExcerpt = buildReferenceExcerpt(docs.map((d) => d.extracted_text));
-  const bank: SnapshotBankQuestion[] = bankQuestions.map((q) => ({ text: q.text, reference_answer: q.reference_answer }));
+  const jd = jdText(drive.jd);
 
   return {
     model: model.id,
@@ -130,8 +168,11 @@ async function buildConfigSnapshot(
       adminPrompt: testType?.ai_prompt ?? null,
       timeMin,
       maxTurns,
-      bankQuestions: bank,
+      mandatoryQuestions: bankQuestions.mandatory,
+      bankQuestions: bankQuestions.pool,
       referenceExcerpt,
+      jdText: jd,
+      resumeText: resume.text,
     }),
     time_min: timeMin,
     max_turns: maxTurns,
@@ -140,8 +181,11 @@ async function buildConfigSnapshot(
     company: drive.company,
     is_gate: module.is_gate,
     gate_threshold: module.gate_threshold,
-    bank_questions: bank,
+    bank_questions: [...bankQuestions.mandatory, ...bankQuestions.pool],
+    mandatory_count: bankQuestions.mandatory.length,
     reference_excerpt: referenceExcerpt,
+    jd_text: jd,
+    resume: resume.meta,
   };
 }
 
@@ -519,6 +563,10 @@ export async function getSessionDetail(tenantId: string, id: string) {
       time_min: snapshot?.time_min ?? null,
       max_turns: snapshot?.max_turns ?? null,
       admin_prompt: snapshot?.admin_prompt ?? null,
+      // Candidate context the interviewer saw (absent on sessions from before JD/resume were used).
+      jd_used: !!snapshot?.jd_text,
+      resume: snapshot?.resume ?? null,
+      mandatory_count: snapshot?.mandatory_count ?? 0,
     },
   };
 }

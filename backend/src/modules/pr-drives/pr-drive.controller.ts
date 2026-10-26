@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response } from 'express';
 import * as service from './pr-drive.service';
+import { getMyDriveReport as getMyDriveReportSvc } from './my-drive-report';
 import { BusinessRuleError } from '../../shared/errors';
 
 /** Read a route param, tolerating express's `string | string[]` typing. */
@@ -40,6 +41,16 @@ export async function getMyGdFeedback(req: Request, res: Response, next: NextFun
   try {
     const studentId = requireStudentId(req);
     res.json(await service.getMyGdFeedback(param(req, 'id'), req.user!.tenant_id, studentId));
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** GET /:id/my-report — the calling student's own per-drive report (SR 22). */
+export async function getMyDriveReport(req: Request, res: Response, next: NextFunction) {
+  try {
+    const studentId = requireStudentId(req);
+    res.json(await getMyDriveReportSvc(param(req, 'id'), req.user!.tenant_id, studentId));
   } catch (err) {
     next(err);
   }
@@ -287,6 +298,15 @@ export async function getVideos(req: Request, res: Response, next: NextFunction)
 export async function extractJd(req: Request, res: Response, next: NextFunction) {
   try {
     res.json(await service.extractJd(req.user!.tenant_id, req.validated!.body as any));
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** POST /check-supply — what the modules' banks can't supply (SR 12), for the builder. */
+export async function checkSupply(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json(await service.checkSupply(req.user!.tenant_id, (req.validated!.body as any).modules));
   } catch (err) {
     next(err);
   }

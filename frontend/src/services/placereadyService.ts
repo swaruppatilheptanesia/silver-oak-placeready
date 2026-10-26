@@ -21,8 +21,10 @@ export interface TestType {
   ai_reference_docs: string[];
   /** AI only — model registry id (see aiService.models) the voice interview + scoring will use. */
   ai_model: string | null;
-  /** AI only — question bank the interviewer draws questions from. */
+  /** AI only — legacy mirror of ai_source_bank_ids[0]. */
   ai_source_bank_id: string | null;
+  /** AI only — question banks the interviewer draws questions from, in order. */
+  ai_source_bank_ids: string[];
   /** AI only — uploaded reference PDFs (text-extracted server-side). */
   docs: TestTypeDoc[];
   banks_count: number;
@@ -70,6 +72,10 @@ export interface Question {
   marks: number;
   reference_answer: string | null;
   sort_order: number;
+  /** Skill master ids (SR 38). */
+  skill_ids: string[];
+  /** null = not mandatory; n = position among the bank's mandatory questions (SR 29/30). */
+  mandatory_order: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -127,6 +133,20 @@ export interface QuestionInput {
   marks?: number;
   reference_answer?: string | null;
   sort_order?: number;
+  skill_ids?: string[];
+  /** Toggle mandatory (server assigns / clears the order). */
+  mandatory?: boolean;
+  /** Bulk import only — relative order of the imported mandatory rows. */
+  mandatory_order?: number | null;
+}
+
+/** Skill master row (SR 38). */
+export interface Skill {
+  id: string;
+  name: string;
+  is_active: boolean;
+  question_count: number;
+  created_at: string;
 }
 
 // ============================ Test Types ============================
@@ -186,6 +206,19 @@ export const questionBankService = {
   /** Copy questions (by id, from other banks) into this bank — independent copies. */
   copyQuestions: (bankId: string, questionIds: string[]) =>
     apiClient.post<{ created: number }>(`/pr/question-banks/${bankId}/copy-questions`, { question_ids: questionIds }).then((r) => unwrap(r, "Failed to copy questions")),
+  /** Set the order of the bank's mandatory questions (listed ids first, in order). */
+  reorderMandatory: (bankId: string, questionIds: string[]) =>
+    apiClient.put<{ data: { id: string; mandatory_order: number }[] }>(`/pr/question-banks/${bankId}/mandatory-order`, { question_ids: questionIds }).then((r) => unwrap(r, "Failed to reorder mandatory questions").data),
+};
+
+// ============================ Skills (skill master) ============================
+
+export const skillService = {
+  list: () => apiClient.get<{ data: Skill[] }>("/pr/skills").then((r) => unwrap(r, "Failed to load skills").data),
+  create: (name: string) => apiClient.post<Skill>("/pr/skills", { name }).then((r) => unwrap(r, "Failed to add skill")),
+  update: (id: string, body: { name?: string; is_active?: boolean }) =>
+    apiClient.put<Skill>(`/pr/skills/${id}`, body).then((r) => unwrap(r, "Failed to update skill")),
+  remove: (id: string) => apiClient.delete<{ success: boolean }>(`/pr/skills/${id}`).then((r) => unwrap(r, "Failed to delete skill")),
 };
 
 // ============================ Practice Videos ============================
@@ -299,7 +332,10 @@ export interface DriveModule {
   gate_threshold: number;
   num_questions: number | null;
   time_min: number | null;
+  /** Legacy mirror of bank_sources[0].bank_id. */
   bank_id: string | null;
+  /** Banks the module draws from, with a question count each, in section order (SR 31/32). */
+  bank_sources: BankSource[];
   attempts: number | null;
   mix_easy: number | null;
   mix_medium: number | null;
@@ -348,6 +384,19 @@ export interface DriveDetail extends DriveListItem {
   video_ids: string[];
 }
 
+export interface BankSource {
+  bank_id: string;
+  num_questions: number;
+}
+
+/** Something a module's banks can't supply (SR 12). */
+export interface SupplyIssue {
+  module: string;
+  bank_id: string | null;
+  bank_name: string | null;
+  message: string;
+}
+
 /** One builder module in a create/update payload. */
 export interface BuilderModulePayload {
   key: string;
@@ -358,6 +407,7 @@ export interface BuilderModulePayload {
   num_questions?: number | null;
   time_min?: number | null;
   bank_id?: string | null;
+  bank_sources?: BankSource[];
   attempts?: number | null;
   mix?: { easy: number; medium: number; hard: number } | null;
   auto_only?: boolean;
@@ -569,9 +619,12 @@ export const driveService = {
   get: (id: string) =>
     apiClient.get<DriveDetail>(`/pr/drives/${id}`).then((r) => unwrap(r, "Failed to load drive")),
   create: (body: CreateDrivePayload) =>
-    apiClient.post<DriveDetail>("/pr/drives", body).then((r) => unwrap(r, "Failed to create drive")),
+    apiClient.post<DriveDetail & { supply_warnings?: SupplyIssue[] }>("/pr/drives", body).then((r) => unwrap(r, "Failed to create drive")),
   update: (id: string, body: UpdateDrivePayload) =>
-    apiClient.put<DriveDetail>(`/pr/drives/${id}`, body).then((r) => unwrap(r, "Failed to update drive")),
+    apiClient.put<DriveDetail & { supply_warnings?: SupplyIssue[] }>(`/pr/drives/${id}`, body).then((r) => unwrap(r, "Failed to update drive")),
+  /** What the modules' banks can't supply (SR 12) — the builder's live check. */
+  checkSupply: (modules: BuilderModulePayload[]) =>
+    apiClient.post<{ issues: SupplyIssue[] }>("/pr/drives/check-supply", { modules }).then((r) => unwrap(r, "Failed to check question supply").issues),
   duplicate: (id: string) =>
     apiClient.post<DriveDetail>(`/pr/drives/${id}/duplicate`, {}).then((r) => unwrap(r, "Failed to duplicate drive")),
   close: (id: string) =>
@@ -674,8 +727,53 @@ export interface InterviewSessionDetail {
   score_breakdown: InterviewScoreBreakdown | null;
   scored_at: string | null;
   transcript: InterviewTranscriptTurn[];
-  config: { model: string | null; time_min: number | null; max_turns: number | null; admin_prompt: string | null };
+  config: {
+    model: string | null;
+    time_min: number | null;
+    max_turns: number | null;
+    admin_prompt: string | null;
+    /** Whether the drive JD was in the interviewer's context (false on older sessions). */
+    jd_used?: boolean;
+    /** Which resume the interviewer saw (null on sessions from before resumes were used). */
+    resume?: InterviewResumeMeta | null;
+    mandatory_count?: number;
+  };
 }
+
+export interface InterviewResumeMeta {
+  source: "application" | "default" | "none";
+  id: string | null;
+  name: string | null;
+  chars: number;
+  reason?: string;
+}
+
+// ============================ AI prompt library ============================
+
+export type PromptCategory = "hr" | "technical" | "communication" | "other";
+
+export interface PromptTemplate {
+  id: string;
+  name: string;
+  category: PromptCategory;
+  body: string;
+  is_builtin: boolean;
+  created_by_name: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  /** Author or TPO Head — may edit / delete (never for built-ins). */
+  can_manage: boolean;
+}
+
+export const promptTemplateService = {
+  list: () => apiClient.get<{ data: PromptTemplate[] }>("/pr/prompt-templates").then((r) => unwrap(r, "Failed to load prompt library").data),
+  create: (body: { name: string; category: PromptCategory; body: string }) =>
+    apiClient.post<PromptTemplate>("/pr/prompt-templates", body).then((r) => unwrap(r, "Failed to save prompt")),
+  update: (id: string, body: Partial<{ name: string; category: PromptCategory; body: string }>) =>
+    apiClient.put<PromptTemplate>(`/pr/prompt-templates/${id}`, body).then((r) => unwrap(r, "Failed to update prompt")),
+  remove: (id: string) =>
+    apiClient.delete<{ success: boolean }>(`/pr/prompt-templates/${id}`).then((r) => unwrap(r, "Failed to delete prompt")),
+};
 
 export const interviewService = {
   list: (params: { drive_id?: string; module_key?: string; student_id?: string; status?: string; search?: string; page?: number; limit?: number } = {}) =>
@@ -828,6 +926,8 @@ export interface ReadinessOverview {
   pillar_avg: { label: string; avg: number }[];
   colleges: ReadinessCollege[];
   branches: { branch: string; count: number; avg: number }[];
+  /** Faculty with no institute/course/branch assigned (sees no students). */
+  scope_empty?: boolean;
 }
 export interface ReadinessStudentRow {
   student_id: string;
@@ -894,6 +994,62 @@ export interface ReportCard {
   ai: ReportAiScores | null;
   drive_eligibility: { readiness_avg: number; bucket: "eligible" | "borderline" | "notEligible" } | null;
   summary: string;
+  passing_year: number | null;
+  rank: number;
+  ahead_pct: number;
+  written: number | null;
+  live: number | null;
+  stages: Record<string, number | null>;
+  rounds: ReportRound[];
+  skills: TestSkills[];
+  ai_summary: (StudentAiSummary & { generated_at: string }) | null;
+  /** "What to work on" — AI actions when generated, else rule-based. */
+  work_on: { title: string; detail: string }[];
+}
+/** One interview / GD round with rubric dimensions as /10. */
+export interface ReportRound {
+  stage_key: string;
+  kind: "ai" | "gd";
+  drive_id: string;
+  score: number | null;
+  dims: { label: string; score10: number }[];
+  summary: string | null;
+  strengths: string[];
+  improvements: string[];
+}
+export interface SkillScore {
+  skill: string;
+  earned: number;
+  possible: number;
+  pct: number;
+  weak: boolean;
+}
+export interface TestSkills {
+  test: string;
+  drive_id: string | null;
+  earned: number;
+  possible: number;
+  pct: number;
+  skills: SkillScore[];
+}
+export interface CohortSkill {
+  test: string;
+  skill: string;
+  students: number;
+  mean_pct: number;
+  weak_students: number;
+}
+export interface StudentAiSummary {
+  verdict: string;
+  swot: { strengths: string[]; weaknesses: string[]; opportunities: string[]; threats: string[] };
+  work_on: { title: string; detail: string }[];
+  observation: string;
+}
+export interface DriveAiSummary {
+  summary: string;
+  highlights: string[];
+  risks: string[];
+  recommendations: { title: string; detail: string }[];
 }
 export interface ReportGroupStat {
   n: number;
@@ -910,8 +1066,9 @@ export interface ReportRecommendation {
 export interface EmployabilityReport {
   meta: {
     generated_at: string;
-    scope: { institute: string | null; course: string | null; branch: string | null; batch: string | null; drive_id: string | null };
+    scope: { institute: string | null; course: string | null; branch: string | null; batch: string | null; passing_year: number | null; drive_id: string | null };
     scope_label: string;
+    scope_empty: boolean;
     drive: { id: string; name: string; company: string; threshold: number; type: string } | null;
     counts: { in_scope: number; assessed: number; not_assessed: number; not_assessed_total: number; meets_drive_cutoff: number | null };
     pillar_weights: { label: string; weight: number }[];
@@ -935,6 +1092,7 @@ export interface EmployabilityReport {
     by_institute: ({ institute: string } & ReportGroupStat)[];
     histogram_deciles: { bucket: string; count: number }[];
     histogram_bands: { bucket: string; band: string; count: number }[];
+    skills: CohortSkill[];
   };
   analysis: {
     risk_by_pillar: { label: string; n: number; pct_lt41: number; pct_41_60: number; pct_61_75: number; pct_ge76: number }[];
@@ -943,6 +1101,7 @@ export interface EmployabilityReport {
     cgpa_vs_overall: { r: number | null; n: number; indicative: boolean };
     recommendations: ReportRecommendation[];
   };
+  ai_drive_summary: (DriveAiSummary & { generated_at: string }) | null;
   not_assessed: { roll: string; name: string; institute: string; course: string; branch: string; batch: string; reason: string }[];
 }
 export interface EmployabilityReportParams {
@@ -950,19 +1109,194 @@ export interface EmployabilityReportParams {
   course?: string;
   branch?: string;
   batch?: string;
+  passing_year?: number;
   drive_id?: string;
   purpose?: "preview" | "download";
 }
+export interface PracticeReportParams extends Omit<EmployabilityReportParams, "drive_id"> {
+  category?: string;
+}
+export interface ReportFilters {
+  batches: string[];
+  passing_years: number[];
+  practice_categories: string[];
+  scope_empty: boolean;
+}
+export interface PracticeStudentRow {
+  student_id: string;
+  roll: string;
+  name: string;
+  institute: string;
+  course: string;
+  branch: string;
+  batch: string;
+  passing_year: number | null;
+  active: boolean;
+  tests_attempted: number;
+  tests_unique: number;
+  best_pct: number | null;
+  avg_pct: number | null;
+  by_category: Record<string, { attempts: number; best: number }>;
+  mocks_started: number;
+  mocks_submitted: number;
+  mocks_reviewed: number;
+  mock_avg: number | null;
+  videos_watched: number;
+  videos_completed: number;
+  last_activity_at: string | null;
+  skills: TestSkills[];
+}
+export interface PracticeReport {
+  meta: { generated_at: string; scope_label: string; scope_empty: boolean; note: string; scope: Record<string, string | number | null> };
+  cohort: {
+    students: number;
+    active: number;
+    tests: { attempts: number; students: number; mean_pct: number | null; by_category: { category: string; attempts: number; students: number; mean_best_pct: number | null }[] };
+    mocks: { sessions: number; submitted: number; reviewed: number; mean_score: number | null; students: number };
+    videos: { students: number; views: number; completed: number; top: { video_id: string; title: string; viewers: number; completed: number }[] };
+    skills: CohortSkill[];
+  };
+  students: PracticeStudentRow[];
+  attempts: { roll: string; name: string; branch: string; test: string; category: string; pct: number; band: string | null; submitted_at: string | null }[];
+  mocks: { roll: string; name: string; branch: string; interview: string; status: string; score: number | null; submitted_at: string | null; reviewed_at: string | null }[];
+}
+export interface HistoryAttempt {
+  type: "test" | "interview" | "gd" | "grading" | "mock";
+  label: string;
+  attempt_no: number | null;
+  at: string | null;
+  status: string;
+  score: number | null;
+  band?: string | null;
+  passed?: boolean | null;
+  breakdown?: Record<string, unknown> | null;
+  transcript?: { role: string; text: string }[];
+  duration_sec?: number | null;
+  notes?: string | null;
+}
+export interface StudentHistory {
+  generated_at: string;
+  student: {
+    student_id: string;
+    name: string;
+    roll: string;
+    institute: string;
+    course: string;
+    branch: string;
+    batch: string;
+    passing_year: number | null;
+    cgpa: number | null;
+    email: string | null;
+    mobile: string | null;
+    gender: string | null;
+    program: string | null;
+    semester: string | null;
+    spi: number | null;
+    cpi: number | null;
+    attendance_pct: number | null;
+    skills: string[];
+    joined_at: string;
+  };
+  readiness: {
+    overall: number;
+    band: string;
+    stages_total: number;
+    drives_total: number;
+    computed_at: string | null;
+    pillars: { label: string; score: number; weight: number; count: number }[];
+    history: { at: string; overall: number; band: string }[];
+  };
+  drives: {
+    drive_id: string;
+    name: string;
+    company: string;
+    type: string;
+    status: string;
+    threshold: number;
+    registered_at: string | null;
+    excluded: boolean;
+    stages: { stage_key: string; kind: string | null; pillar: string; score_rule: string | null; attempts_allowed: number | null; is_gate: boolean; status: string; score: number | null; attempts: HistoryAttempt[] }[];
+    skills: TestSkills[];
+  }[];
+  mocks: {
+    interview: string;
+    practice: boolean;
+    drive: string | null;
+    status: string;
+    started_at: string;
+    submitted_at: string | null;
+    reviewed_at: string | null;
+    reviewed_by: string | null;
+    score: number | null;
+    answers: number;
+    comments: { body: string; author: string | null; at: string; on_answer: boolean }[];
+  }[];
+  practice: {
+    attempts: { test: string; category: string; pct: number | null; band: string | null; passed: boolean | null; at: string | null }[];
+    videos: { title: string; duration: string | null; progress_pct: number; completed: boolean; views: number; last_viewed_at: string }[];
+    skills: TestSkills[];
+  };
+  skills: TestSkills[];
+  ai_summary: { content: StudentAiSummary; generated_at: string; model: string } | null;
+}
+export interface AiSummaryJob {
+  id: string;
+  status: "running" | "done" | "failed";
+  total: number;
+  done: number;
+  cached: number;
+  failed: number;
+  error: string | null;
+}
+export interface AiSummaryStatus {
+  students: number;
+  fresh: number;
+  stale: number;
+  missing: number;
+  drive: "fresh" | "stale" | "missing";
+}
+
+type Q = Record<string, string | number | undefined>;
+
+/** Download an authenticated PDF and hand it to the browser as a file. Returns the filename. */
+async function downloadPdf(path: string, fallbackName: string): Promise<string> {
+  const res = await apiClient.getBlob(path);
+  if (res.error || res.status !== 200) unwrap({ data: res.body as never, error: res.error ?? "Download failed", status: res.status }, "Download failed");
+  const name = res.filename ?? fallbackName;
+  const url = URL.createObjectURL(res.data);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  return name;
+}
 
 export const reportsService = {
-  /** Distinct batches for the scope dropdown. */
-  filters: () =>
-    apiClient.get<{ batches: string[] }>("/pr/reports/employability/filters").then((r) => unwrap(r, "Failed to load report filters")),
+  /** Dropdown options: batches, passing years, practice categories (scoped to the caller). */
+  filters: () => apiClient.get<ReportFilters>("/pr/reports/employability/filters").then((r) => unwrap(r, "Failed to load report filters")),
   /** The full Campus Employability Report payload for a scope (preview = no audit row). */
   employability: (params: EmployabilityReportParams = {}) =>
     apiClient
-      .get<EmployabilityReport>(`/pr/reports/employability${toQuery(params as Record<string, string | undefined>)}`)
+      .get<EmployabilityReport>(`/pr/reports/employability${toQuery(params as Q)}`)
       .then((r) => unwrap(r, "Failed to build the employability report")),
+  /** PDF: cohort pages, individual cards, or both; `student_id` = one student's card. */
+  employabilityPdf: (params: Omit<EmployabilityReportParams, "purpose"> & { mode?: "cohort" | "cards" | "full"; student_id?: string }) =>
+    downloadPdf(`/pr/reports/employability/pdf${toQuery(params as Q)}`, "employability-report.pdf"),
+  practice: (params: PracticeReportParams = {}) =>
+    apiClient.get<PracticeReport>(`/pr/reports/practice${toQuery(params as Q)}`).then((r) => unwrap(r, "Failed to build the practice report")),
+  practicePdf: (params: Omit<PracticeReportParams, "purpose"> = {}) => downloadPdf(`/pr/reports/practice/pdf${toQuery(params as Q)}`, "practice-report.pdf"),
+  studentHistory: (studentId: string) =>
+    apiClient.get<StudentHistory>(`/pr/reports/students/${studentId}/history`).then((r) => unwrap(r, "Failed to load student history")),
+  studentHistoryPdf: (studentId: string) => downloadPdf(`/pr/reports/students/${studentId}/history/pdf`, "student-history.pdf"),
+  /** Start generating AI summaries for the report scope (missing/stale only unless force). */
+  startAiSummaries: (body: Omit<EmployabilityReportParams, "purpose"> & { student_ids?: string[]; force?: boolean }) =>
+    apiClient.post<AiSummaryJob>("/pr/reports/ai-summaries", body).then((r) => unwrap(r, "Failed to start AI summaries", [202])),
+  aiSummaryJob: (jobId: string) => apiClient.get<AiSummaryJob>(`/pr/reports/ai-summaries/jobs/${jobId}`).then((r) => unwrap(r, "Failed to load AI summary progress")),
+  aiSummaryStatus: (params: Omit<EmployabilityReportParams, "purpose"> = {}) =>
+    apiClient.get<AiSummaryStatus>(`/pr/reports/ai-summaries/status${toQuery(params as Q)}`).then((r) => unwrap(r, "Failed to load AI summary status")),
 };
 
 // ============================ Nudges (Phase 5) ============================
@@ -1191,6 +1525,23 @@ export const adminService = {
     apiClient.post<{ id: string; status: string }>(`/pr/admin/deletion-requests/${id}/execute`, {}).then((r) => unwrap(r, "Failed to execute deletion")),
 };
 
+export interface MockReviewQueueItem {
+  id: string;
+  interview_id: string;
+  interview_name: string;
+  practice: boolean;
+  student_id: string;
+  student_name: string;
+  student_roll: string;
+  branch: string;
+  status: string;
+  answer_count: number;
+  overall_score: number | null;
+  submitted_at: string | null;
+  reviewed_at: string | null;
+  reviewed_by_name: string | null;
+}
+
 export const mockService = {
   listInterviews: () =>
     apiClient.get<{ data: MockInterview[] }>("/pr/mock-interviews").then((r) => unwrap(r, "Failed to load interviews").data),
@@ -1206,6 +1557,9 @@ export const mockService = {
     apiClient.post<MockSessionComment>(`/pr/mock-interviews/sessions/${sid}/comments`, body).then((r) => unwrap(r, "Failed to post comment")),
   deleteComment: (sid: string, cid: string) =>
     apiClient.delete<{ success: boolean }>(`/pr/mock-interviews/sessions/${sid}/comments/${cid}`).then((r) => unwrap(r, "Failed to remove comment")),
+  /** Sessions awaiting review (or reviewed) across all interviews — faculty see their students only. */
+  reviewQueue: (status: "submitted" | "reviewed" | "all" = "submitted") =>
+    apiClient.get<{ data: MockReviewQueueItem[] }>(`/pr/mock-interviews/review-queue?status=${status}`).then((r) => unwrap(r, "Failed to load the review queue").data),
   reviewSession: (sid: string, body: { overall_score: number }) =>
     apiClient.post<{ id: string; overall_score: number; readiness_updated: boolean }>(`/pr/mock-interviews/sessions/${sid}/review`, body).then((r) => unwrap(r, "Failed to submit review")),
 };

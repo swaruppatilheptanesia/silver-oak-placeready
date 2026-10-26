@@ -1,11 +1,9 @@
-import OpenAI from 'openai';
-import Anthropic from '@anthropic-ai/sdk';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
-import { env } from '../../config/env';
 import { logger } from '../../config/logger';
-import { BusinessRuleError, NotFoundError } from '../../shared/errors';
-import { getAiModel, DEFAULT_AI_MODEL } from '../../shared/ai-models';
+import { NotFoundError } from '../../shared/errors';
+import { DEFAULT_AI_MODEL } from '../../shared/ai-models';
+import { callJsonModel as callScoringModel, extractJson } from '../../shared/llm';
 import { recomputeStudentReadiness } from '../pr-readiness/pr-readiness.service';
 import { ruleScore } from '../pr-drives/stage-lock';
 import { buildScoringPrompt, type SnapshotBankQuestion } from './pr-interview.prompt';
@@ -28,36 +26,6 @@ function clampPct(v: unknown): number {
   return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : 0;
 }
 
-/** Pull the first JSON object out of an LLM reply (tolerates markdown fences / prose around it). */
-function extractJson(text: string): Record<string, unknown> {
-  const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  if (start === -1 || end <= start) throw new Error('No JSON object in model reply');
-  return JSON.parse(text.slice(start, end + 1)) as Record<string, unknown>;
-}
-
-async function callScoringModel(modelId: string, prompt: string): Promise<string> {
-  const model = getAiModel(modelId) ?? getAiModel(DEFAULT_AI_MODEL)!;
-  if (model.provider === 'anthropic') {
-    if (!env.anthropicApiKey) throw new BusinessRuleError('ANTHROPIC_API_KEY is not configured', 'PR_AI_NOT_CONFIGURED');
-    const client = new Anthropic({ apiKey: env.anthropicApiKey });
-    const res = await client.messages.create({
-      model: model.id,
-      max_tokens: 1024,
-      messages: [{ role: 'user', content: prompt }],
-    });
-    return res.content.map((b) => ('text' in b ? b.text : '')).join('');
-  }
-  if (!env.openaiApiKey) throw new BusinessRuleError('OPENAI_API_KEY is not configured', 'PR_AI_NOT_CONFIGURED');
-  const client = new OpenAI({ apiKey: env.openaiApiKey });
-  const res = await client.chat.completions.create({
-    model: model.id,
-    response_format: { type: 'json_object' },
-    messages: [{ role: 'user', content: prompt }],
-  });
-  return res.choices[0]?.message?.content ?? '';
-}
-
 /**
  * Score a completed/expired interview session from its stored transcript, then write the drive
  * stage result (gate modules pass/fail by gate_threshold; non-gate complete) and refresh readiness.
@@ -73,6 +41,7 @@ export async function scoreInterviewSession(sessionId: string): Promise<{ score:
     admin_prompt?: string | null;
     bank_questions?: SnapshotBankQuestion[];
     reference_excerpt?: string;
+    jd_text?: string;
   };
   const transcript = (session.transcript ?? []) as unknown as TranscriptTurn[];
   const candidateTurns = transcript.filter((t) => t.role === 'candidate' && t.text.trim());
@@ -100,6 +69,7 @@ export async function scoreInterviewSession(sessionId: string): Promise<{ score:
       adminPrompt: snapshot.admin_prompt ?? null,
       bankQuestions: snapshot.bank_questions ?? [],
       referenceExcerpt: snapshot.reference_excerpt ?? '',
+      jdText: snapshot.jd_text ?? '',
       transcriptText,
     });
     const raw = await callScoringModel(snapshot.model ?? DEFAULT_AI_MODEL, prompt);

@@ -43,6 +43,13 @@ export const categoryIdParamSchema = z.object({ categoryId: z.string().uuid() })
 export const subCategoryIdParamSchema = z.object({ subCategoryId: z.string().uuid() });
 export const videoIdParamSchema = z.object({ videoId: z.string().uuid() });
 
+// Student app → how far into a practice video the student got (SR 44 Practice report).
+export const videoProgressSchema = z.object({
+  progress_pct: z.coerce.number().int().min(0).max(100).default(0),
+  completed: z.boolean().optional(),
+});
+export type VideoProgressInput = z.infer<typeof videoProgressSchema>;
+
 export type CreateCategoryInput = z.infer<typeof createCategorySchema>;
 export type UpdateCategoryInput = z.infer<typeof updateCategorySchema>;
 export type CreateSubCategoryInput = z.infer<typeof createSubCategorySchema>;

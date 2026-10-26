@@ -163,8 +163,9 @@ export const ROLE_MODULE_DEFAULTS: Record<UserRole, Partial<Record<PermissionMod
     internships: flags({ can_view: true }),
     announcements: flags({ can_view: true }),
     circulars: flags({ can_view: true }),
-    // PlaceReady — Faculty: mentor + grade subjective/media answers, view readiness.
-    pr_readiness: flags({ can_view: true }),
+    // PlaceReady — Faculty: mentor + grade subjective/media answers, view readiness + reports of their
+    // assigned students (scope: user institutes/courses/branches/department — shared/utils/user-scope).
+    pr_readiness: flags({ can_view: true, can_export: true }),
     pr_assessments: flags({ can_view: true }),
     pr_drive_tests: flags({ can_view: true }),
     pr_mock_interviews: flags({ can_view: true, can_approve: true }),

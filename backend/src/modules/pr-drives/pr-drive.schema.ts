@@ -21,6 +21,12 @@ const mixSchema = z.object({
   hard: z.number().int().min(0).max(100),
 });
 
+// One bank a module draws from, with its own question count (SR 31). Rows are in section order (SR 32).
+const bankSourceSchema = z.object({
+  bank_id: z.string().uuid(),
+  num_questions: z.number().int().min(1).max(10000),
+});
+
 // One builder module (stage) in the create/update payload.
 const builderModuleSchema = z.object({
   key: z.string().trim().min(1).max(60),
@@ -30,7 +36,13 @@ const builderModuleSchema = z.object({
   gate_threshold: z.number().int().min(0).max(100).default(60),
   num_questions: z.number().int().min(0).max(10000).optional().nullable(),
   time_min: z.number().int().min(0).max(1000).optional().nullable(),
-  bank_id: z.string().uuid().optional().nullable(),
+  bank_id: z.string().uuid().optional().nullable(), // legacy single bank — superseded by bank_sources
+  bank_sources: z
+    .array(bankSourceSchema)
+    .max(10)
+    .optional()
+    .default([])
+    .refine((rows) => new Set(rows.map((r) => r.bank_id)).size === rows.length, { message: 'A bank can be added only once per module' }),
   attempts: z.number().int().min(1).max(99).optional().nullable(),
   mix: mixSchema.optional().nullable(),
   auto_only: z.boolean().default(true),
@@ -142,6 +154,11 @@ export const gdScoreSchema = z.object({
   notes: z.string().trim().max(2000).optional().nullable(),
 });
 
+/** Live paper-supply check for the builder (SR 12) — the modules as they stand in the form. */
+export const checkSupplySchema = z.object({
+  modules: z.array(builderModuleSchema).max(50).default([]),
+});
+
 export const jdExtractSchema = z
   .object({
     text: z.string().max(20000).optional(),
@@ -180,4 +197,5 @@ export type EligibilityDecisionInput = z.infer<typeof eligibilityDecisionSchema>
 export type SubmitGradingInput = z.infer<typeof submitGradingSchema>;
 export type GdScoreInput = z.infer<typeof gdScoreSchema>;
 export type JdExtractInput = z.infer<typeof jdExtractSchema>;
+export type CheckSupplyInput = z.infer<typeof checkSupplySchema>;
 export type BuilderModuleInput = z.infer<typeof builderModuleSchema>;

@@ -16,6 +16,8 @@ import prVideoRoutes from './modules/pr-videos/pr-video.routes';
 import prDriveRoutes from './modules/pr-drives/pr-drive.routes';
 import prAssessmentRoutes from './modules/pr-assessments/pr-assessment.routes';
 import prQuestionBankRoutes from './modules/pr-question-banks/pr-question-bank.routes';
+import prSkillRoutes from './modules/pr-skills/pr-skill.routes';
+import prPromptTemplateRoutes from './modules/pr-prompt-templates/pr-prompt-template.routes';
 import prMockInterviewRoutes from './modules/pr-mock-interviews/pr-mock-interview.routes';
 import prConfigRoutes from './modules/pr-config/pr-config.routes';
 import prAdminRoutes from './modules/pr-admin/pr-admin.routes';
@@ -126,6 +128,8 @@ app.use('/api/pr/students', prStudentRoutes);
 app.use('/api/pr/sou', prSouRoutes);
 app.use('/api/pr/interviews', prInterviewRoutes);
 app.use('/api/pr/ai', prAiRoutes);
+app.use('/api/pr/skills', prSkillRoutes);
+app.use('/api/pr/prompt-templates', prPromptTemplateRoutes);
 app.use('/api/pr', prQuestionBankRoutes);
 
 // 404 handler for unmatched routes

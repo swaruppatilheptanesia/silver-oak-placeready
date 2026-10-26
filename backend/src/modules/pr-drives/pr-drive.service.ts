@@ -1,13 +1,14 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
-import { AuthorizationError, BusinessRuleError, NotFoundError } from '../../shared/errors';
+import { AppError, AuthorizationError, BusinessRuleError, NotFoundError } from '../../shared/errors';
 import { writeAudit } from '../../shared/utils/audit';
 import { getDefaultPermissionFlags } from '../../shared/permissions';
 import { paginate, buildPrismaQuery } from '../../shared/utils/pagination';
 import { souGetEvent, souGetPosting, souGetAdminStudent } from '../../shared/utils/sou-client';
 import { logger } from '../../config/logger';
-import { ensureDrivePapers } from './drive-paper';
+import { checkModuleSupply, ensureDrivePapers, type BankSource, type SupplyIssue, type SupplyModule } from './drive-paper';
 import { buildStudentStages, loadLatestResets, loadUnlocks, needsManualUnlock, normalizeScoreRule } from './stage-lock';
+import { driveReadinessMap } from './my-drive-report';
 import { applyManualGrades, attemptsAllowed, reopenManualGrades } from '../pr-assessments/pr-assessment.service';
 import type {
   QueryDrivesInput,
@@ -135,8 +136,49 @@ function assertMixValid(modules: BuilderModuleInput[]): void {
   }
 }
 
+/** Ordered bank sources of a builder module (legacy bank_id + num_questions map to one source). */
+function builderBankSources(m: BuilderModuleInput): BankSource[] {
+  if (m.kind !== 'auto') return [];
+  if (m.bank_sources?.length) return m.bank_sources;
+  return m.bank_id ? [{ bank_id: m.bank_id, num_questions: m.num_questions && m.num_questions > 0 ? m.num_questions : 10 }] : [];
+}
+
+/** Enabled auto modules → what paper supply depends on. */
+function supplyModules(modules: BuilderModuleInput[]): SupplyModule[] {
+  return modules
+    .filter((m) => m.kind === 'auto' && m.enabled)
+    .map((m) => ({
+      key: m.key,
+      auto_only: m.auto_only,
+      sources: builderBankSources(m),
+      mix: m.mix ?? { easy: 0, medium: 0, hard: 0 },
+    }));
+}
+
+/** Live supply check for the builder (SR 12): issues per module/bank, empty when all papers can be built. */
+export async function checkSupply(tenantId: string, modules: BuilderModuleInput[]): Promise<{ issues: SupplyIssue[] }> {
+  return { issues: await checkModuleSupply(tenantId, supplyModules(modules)) };
+}
+
+/**
+ * Publishing is refused while any module's banks can't supply its paper (SR 12).
+ * @throws AppError 422 PR_DRIVE_PAPER_SHORTFALL with one detail per issue
+ */
+function assertNoShortfall(issues: SupplyIssue[]) {
+  if (!issues.length) return;
+  const first = issues[0];
+  const where = first.bank_name ? `"${first.module}" · ${first.bank_name}` : `"${first.module}"`;
+  throw new AppError(
+    `Can't publish — ${where}: ${first.message}${issues.length > 1 ? ` (+${issues.length - 1} more)` : ''}`,
+    422,
+    'PR_DRIVE_PAPER_SHORTFALL',
+    issues.map((i) => ({ field: i.bank_name ? `${i.module} · ${i.bank_name}` : i.module, message: i.message })),
+  );
+}
+
 /** Map builder module input → PrDriveModule create data (drive_id supplied by caller). */
 function moduleCreateData(tenantId: string, driveId: string, m: BuilderModuleInput, index: number) {
+  const sources = builderBankSources(m);
   return {
     tenant_id: tenantId,
     drive_id: driveId,
@@ -145,9 +187,11 @@ function moduleCreateData(tenantId: string, driveId: string, m: BuilderModuleInp
     enabled: m.enabled,
     is_gate: m.is_gate,
     gate_threshold: m.gate_threshold,
-    num_questions: m.num_questions ?? null,
+    // Legacy mirrors of bank_sources: first bank + total question count.
+    num_questions: sources.length ? sources.reduce((n, s) => n + s.num_questions, 0) : m.num_questions ?? null,
     time_min: m.time_min ?? null,
-    bank_id: m.bank_id ?? null,
+    bank_id: sources[0]?.bank_id ?? null,
+    bank_sources: sources as unknown as Prisma.InputJsonValue,
     attempts: m.attempts ?? null,
     mix_easy: m.mix?.easy ?? null,
     mix_medium: m.mix?.medium ?? null,
@@ -237,6 +281,8 @@ export async function listDrives(tenantId: string, query: QueryDrivesInput) {
  */
 export async function createDrive(tenantId: string, userId: string, data: CreateDriveInput) {
   assertMixValid(data.modules);
+  const supplyIssues = (await checkSupply(tenantId, data.modules)).issues;
+  if (data.publish) assertNoShortfall(supplyIssues);
 
   const excluded = new Set(data.audience.excluded_ids);
   const uniqueStudentIds = Array.from(new Set(data.audience.student_ids));
@@ -302,7 +348,8 @@ export async function createDrive(tenantId: string, userId: string, data: Create
     return drive;
   });
 
-  return getDrive(created.id, tenantId);
+  // Draft saves go through with the shortfall reported as warnings.
+  return { ...(await getDrive(created.id, tenantId)), supply_warnings: supplyIssues };
 }
 
 /**
@@ -338,6 +385,8 @@ export async function updateDrive(id: string, tenantId: string, data: UpdateDriv
     throw new BusinessRuleError('This drive is published and can no longer be edited', 'PR_DRIVE_LOCKED');
   }
   if (data.modules) assertMixValid(data.modules);
+  // Drafts only (published drives are locked above) — the shortfall is reported, not enforced.
+  const supplyIssues = data.modules ? (await checkSupply(tenantId, data.modules)).issues : [];
 
   const basics: Prisma.PrDriveUpdateInput = {};
   if (data.name !== undefined) basics.name = data.name;
@@ -369,7 +418,7 @@ export async function updateDrive(id: string, tenantId: string, data: UpdateDriv
     }
   });
 
-  return getDrive(id, tenantId);
+  return { ...(await getDrive(id, tenantId)), supply_warnings: supplyIssues };
 }
 
 /**
@@ -420,6 +469,7 @@ export async function duplicateDrive(id: string, tenantId: string, userId: strin
           num_questions: m.num_questions,
           time_min: m.time_min,
           bank_id: m.bank_id,
+          bank_sources: (m.bank_sources ?? []) as Prisma.InputJsonValue,
           attempts: m.attempts,
           mix_easy: m.mix_easy,
           mix_medium: m.mix_medium,
@@ -1335,7 +1385,7 @@ type StudentStageResult = { status: string; score: number | null };
 /**
  * Drives the student is registered to (non-excluded) + their per-stage progress.
  * @returns { data: [{ id, name, company, type, status, threshold, eligible, stages, cleared_count,
- *   total_stages, gate_cleared }] }
+ *   total_stages, gate_cleared, drive_readiness: { overall, band } | null }] }
  */
 export async function getMyDrives(tenantId: string, studentId: string) {
   const registrations = await prisma.prDriveRegistration.findMany({
@@ -1367,6 +1417,9 @@ export async function getMyDrives(tenantId: string, studentId: string) {
     resultsByDrive.set(r.drive_id, map);
   });
 
+  // Per-drive readiness (SR 22): the weighted-pillar score over that drive's stages only.
+  const readinessByDrive = driveReadinessMap(results);
+
   return {
     data: drives.map((d) => {
       const built = buildStudentStages(d.modules, resultsByDrive.get(d.id) ?? new Map(), undefined, unlocksByDrive.get(d.id));
@@ -1382,6 +1435,7 @@ export async function getMyDrives(tenantId: string, studentId: string) {
         cleared_count: built.cleared,
         total_stages: built.total,
         gate_cleared: built.gateCleared,
+        drive_readiness: readinessByDrive.get(d.id) ?? null,
       };
     }),
   };
@@ -1401,7 +1455,7 @@ async function loadStudentDriveVideos(driveId: string, tenantId: string) {
     .map((v) => {
       const meta = metaById.get(v.video_id);
       if (!meta) return null;
-      return { id: v.id, title: meta.title, url: meta.url, source: meta.source, duration: meta.duration, note: meta.note };
+      return { id: v.id, video_id: v.video_id, title: meta.title, url: meta.url, source: meta.source, duration: meta.duration, note: meta.note };
     })
     .filter((v): v is NonNullable<typeof v> => v !== null);
 }
@@ -1508,6 +1562,7 @@ export async function getMyDriveDetail(id: string, tenantId: string, studentId: 
     cleared_count: built.cleared,
     total_stages: built.total,
     gate_cleared: built.gateCleared,
+    drive_readiness: driveReadinessMap(results).get(id) ?? null,
     videos,
   };
 }

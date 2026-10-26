@@ -55,6 +55,7 @@ export const FACULTY_NAV: NavItem[] = [
   { label: "Overview", to: "/faculty", icon: LayoutGrid, module: "pr_readiness" },
   { label: "My Students", to: "/faculty/students", icon: Users, module: "students" },
   { label: "Review Queue", to: "/faculty/review", icon: SquarePen, module: "pr_reviews" },
+  { label: "Reports", to: "/faculty/reports", icon: Download, module: "pr_readiness" },
 ];
 
 /** Which console a role lands in. management rides the TPO console (analytics, read-mostly). */

@@ -7,6 +7,7 @@ import '../mock/assessment_fixtures.dart' show StageStatus, FbReport;
 import '../theme.dart';
 import '../widgets/pr_widgets.dart';
 import 'assessment_player_screen.dart';
+import 'drive_report_screen.dart';
 import 'feedback_report_screen.dart';
 import 'voice_interview_screen.dart';
 
@@ -92,6 +93,7 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
                             _meta('Readiness threshold', _practice ? '—' : '≥ ${d.threshold}'),
                           ]),
                         ])),
+                        if (!_practice) ...[const SizedBox(height: 12), _driveReadiness(d)],
                         const SizedBox(height: 14),
                         if (_practice)
                           Container(
@@ -122,6 +124,53 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
           ]),
         ),
       );
+
+  /// SR 22 — this drive's own readiness (weighted pillars over this drive's stages only) + report link.
+  Widget _driveReadiness(StudentDriveDto d) {
+    final r = d.driveReadiness;
+    final pct = d.totalStages == 0 ? 0.0 : d.clearedCount / d.totalStages;
+    final cutoff = r == null || d.threshold <= 0
+        ? null
+        : r.overall >= d.threshold
+            ? 'Meets the cut-off (≥ ${d.threshold})'
+            : '${d.threshold - r.overall} points to the cut-off (≥ ${d.threshold})';
+    return PRCard(
+      radius: 14,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          ReadinessRing(value: r?.overall ?? 0, size: 64, color: r == null ? PRColors.border : PRColors.band(r.overall)),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('YOUR READINESS FOR THIS DRIVE', style: PR.labelCaps),
+              const SizedBox(height: 4),
+              Text(r == null ? 'Not scored yet — complete a stage to see it.' : r.band, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: PRColors.foreground)),
+              if (cutoff != null) ...[
+                const SizedBox(height: 2),
+                Text(cutoff, style: TextStyle(fontSize: 12, color: r!.overall >= d.threshold ? PRColors.chart1 : PRColors.chart3, fontWeight: FontWeight.w600)),
+              ],
+            ]),
+          ),
+        ]),
+        const SizedBox(height: 12),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(99),
+          child: LinearProgressIndicator(value: pct, minHeight: 7, backgroundColor: PRColors.muted.withValues(alpha: 0.18), color: PRColors.primary),
+        ),
+        const SizedBox(height: 4),
+        Text('${d.clearedCount} of ${d.totalStages} stages cleared', style: const TextStyle(fontSize: 11.5, color: PRColors.muted)),
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: () => _open(context, DriveReportScreen(driveId: d.id, driveName: d.name)),
+            icon: const Icon(Icons.assessment_outlined, size: 18),
+            label: const Text('View drive report'),
+          ),
+        ),
+      ]),
+    );
+  }
 
   Widget _meta(String label, String value) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(label.toUpperCase(), style: const TextStyle(fontSize: 10.5, letterSpacing: 0.5, color: PRColors.muted)),
@@ -409,7 +458,10 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
     final meta = [v.source, v.duration].where((s) => s != null && s.isNotEmpty).join(' · ');
     return InkWell(
       borderRadius: BorderRadius.circular(8),
-      onTap: () => openVideo(context, v.url),
+      onTap: () {
+        _pr.recordVideoView(v.videoId);
+        openVideo(context, v.url);
+      },
       child: Row(children: [
         Container(width: 38, height: 32, alignment: Alignment.center, decoration: BoxDecoration(color: PRColors.accent, borderRadius: BorderRadius.circular(8)), child: const Icon(Icons.play_arrow_rounded, size: 18, color: PRColors.accentFg)),
         const SizedBox(width: 11),

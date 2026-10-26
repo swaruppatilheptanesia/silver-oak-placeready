@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import {
   Search, Plus, ArrowLeft, ArrowRight, Check, Pencil, ChevronUp, ChevronDown,
   Clock, Users, Send, Target, Copy, X, Play, Sparkles, FileText, Loader2, ChevronRight, Trash2, Lock,
+  AlertTriangle, Database,
 } from "lucide-react";
 import { PageContainer } from "@/components/pr/kit";
 import { Pager, useDebouncedValue } from "@/components/pr/Pager";
@@ -13,7 +14,7 @@ import {
   type DriveModule,
   type JdFields, type MatrixRow, type MatrixBucket, type EligAction, type EligBucket,
   type GradingRow, type GradingModule, type BuilderModulePayload, type SouStudent,
-  type InterviewSessionRow, type UnlockMode, type ScoreRule, type StudentAttempts,
+  type InterviewSessionRow, type InterviewSessionDetail, type UnlockMode, type ScoreRule, type StudentAttempts, type SupplyIssue,
 } from "@/services/placereadyService";
 import { useAuth } from "@/contexts/AuthContext";
 import { isHead } from "@/lib/consoleNav";
@@ -205,9 +206,9 @@ interface BuilderModule {
   on: boolean;
   gate: boolean;
   threshold: number;
-  numQ: number;
   timeMin: number;
-  bank: string;
+  /** Auto only — banks the paper draws from, each with its own question count, in section order (SR 31/32). */
+  sources: { bankId: string; numQ: number }[];
   attempts: number;
   mix: { easy: number; medium: number; hard: number };
   autoOnly: boolean;
@@ -225,6 +226,99 @@ const DIFF_LEVELS = [
 ];
 
 const smallSelectCls = "h-8 rounded-md border-[1.5px] border-input bg-background px-2 text-xs";
+
+/** Total questions of an auto module = sum over its banks. */
+const totalQuestions = (m: Pick<BuilderModule, "sources">) => m.sources.reduce((n, s) => n + (s.numQ > 0 ? s.numQ : 0), 0);
+const MAX_MODULE_BANKS = 10;
+
+/**
+ * The banks an auto module draws from (SR 31/32): one row per bank with its own question count, in the
+ * order the test presents them, plus what those banks can't supply (SR 12).
+ */
+function ModuleBankSources({
+  module: m,
+  banks,
+  issues,
+  onChange,
+}: {
+  module: BuilderModule;
+  banks: { id: string; name: string; questions_count: number; test_type: { id: string; label: string } }[];
+  issues: SupplyIssue[];
+  onChange: (sources: BuilderModule["sources"]) => void;
+}) {
+  const rows = m.sources;
+  const set = (i: number, p: Partial<BuilderModule["sources"][number]>) => onChange(rows.map((r, j) => (j === i ? { ...r, ...p } : r)));
+  const move = (i: number, dir: -1 | 1) => {
+    const next = [...rows];
+    [next[i], next[i + dir]] = [next[i + dir], next[i]];
+    onChange(next);
+  };
+  // The module's own test-type banks first, then every other bank (a module can mix, e.g. Aptitude + Technical).
+  const own = m.testTypeId ? banks.filter((b) => b.test_type.id === m.testTypeId) : banks;
+  const other = m.testTypeId ? banks.filter((b) => b.test_type.id !== m.testTypeId) : [];
+  const options = (current: string) => {
+    const taken = new Set(rows.map((r) => r.bankId).filter((id) => id && id !== current));
+    const opt = (b: (typeof banks)[number]) => !taken.has(b.id) && <option key={b.id} value={b.id}>{b.name} ({b.questions_count})</option>;
+    return (
+      <>
+        <option value="">Select a bank</option>
+        {other.length > 0 ? <optgroup label={`${m.key} banks`}>{own.map(opt)}</optgroup> : own.map(opt)}
+        {other.length > 0 && <optgroup label="Other banks">{other.map(opt)}</optgroup>}
+      </>
+    );
+  };
+  const total = totalQuestions(m);
+
+  return (
+    <div className="mt-[11px] border-t border-dashed border-border pt-[11px]">
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-[11.5px] font-semibold text-muted-foreground">
+        <Database size={13} /> Question banks
+        <span className="font-normal">· asked bank by bank in this order; each bank's mandatory questions come first</span>
+        <span className="ml-auto font-mono text-[11px] text-foreground">{total} question{total === 1 ? "" : "s"} total</span>
+      </div>
+      <div className="flex flex-col gap-1.5">
+        {rows.map((r, i) => (
+          <div key={i} className="flex flex-wrap items-center gap-2 text-[11.5px] text-muted-foreground">
+            <span className="w-5 font-mono text-[11px] font-bold">{i + 1}.</span>
+            <select value={r.bankId} onChange={(e) => set(i, { bankId: e.target.value })} className={cn(smallSelectCls, "min-w-[200px] max-w-[280px]")}>
+              {options(r.bankId)}
+            </select>
+            <span className="flex items-center gap-1.5">Questions
+              <input value={r.numQ || ""} onChange={(e) => set(i, { numQ: Math.max(0, Math.floor(+e.target.value || 0)) })} placeholder="0"
+                className="h-8 w-14 rounded-md border-[1.5px] border-input bg-background text-center font-mono text-xs" />
+            </span>
+            <button onClick={() => move(i, -1)} disabled={i === 0} title="Move up" className="text-muted-foreground disabled:opacity-30"><ChevronUp size={14} /></button>
+            <button onClick={() => move(i, 1)} disabled={i === rows.length - 1} title="Move down" className="text-muted-foreground disabled:opacity-30"><ChevronDown size={14} /></button>
+            <button onClick={() => onChange(rows.filter((_, j) => j !== i))} title="Remove bank" className="text-muted-foreground hover:text-destructive"><X size={14} /></button>
+          </div>
+        ))}
+        {rows.length < MAX_MODULE_BANKS && (
+          <button onClick={() => onChange([...rows, { bankId: "", numQ: 10 }])}
+            className="flex w-fit items-center gap-1 rounded-md border border-dashed border-border px-2.5 py-1 text-[11px] font-semibold text-primary">
+            <Plus size={12} /> Add bank
+          </button>
+        )}
+      </div>
+      {issues.length > 0 && (
+        <div className="mt-2 rounded-[9px] border border-destructive/40 bg-destructive/[0.06] px-3 py-2 text-[11.5px] text-foreground">
+          <div className="mb-0.5 flex items-center gap-1.5 font-semibold text-destructive"><AlertTriangle size={13} /> Not enough questions</div>
+          {issues.map((iss, n) => (
+            <div key={n}>{iss.bank_name ? <span className="font-semibold">{iss.bank_name}: </span> : null}{iss.message}</div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** "Resume used: … · JD used · 2 mandatory" — what the AI interviewer had in context for a session. */
+function interviewContextLabel(c: InterviewSessionDetail["config"]): string {
+  const r = c.resume;
+  const resume = !r || r.source === "none"
+    ? `Resume: none${r?.reason ? ` (${r.reason})` : ""}`
+    : `Resume used: ${r.name ?? "resume"} (${r.source === "application" ? "from application" : "default resume"})${r.chars === 0 ? " — unreadable" : ""}`;
+  return [resume, c.jd_used ? "JD used" : "No JD", c.mandatory_count ? `${c.mandatory_count} mandatory` : ""].filter(Boolean).join(" · ");
+}
 
 /** How the stage score is derived from a student's attempts (SR 9). */
 function ScoreRuleSelect({ value, onChange }: { value: ScoreRule; onChange: (v: ScoreRule) => void }) {
@@ -329,8 +423,13 @@ type JdStep = "idle" | "paste" | "extracting" | "review" | "manual";
 function toBuilderModule(m: DriveModule): BuilderModule {
   return {
     key: m.key, kind: m.kind, on: m.enabled, gate: m.is_gate, threshold: m.gate_threshold,
-    numQ: m.num_questions ?? 20, timeMin: m.time_min ?? (m.kind === "auto" ? 30 : 15),
-    bank: m.bank_id ?? "", attempts: m.attempts ?? 1,
+    timeMin: m.time_min ?? (m.kind === "auto" ? 30 : 15),
+    sources: m.kind !== "auto"
+      ? []
+      : m.bank_sources?.length
+        ? m.bank_sources.map((b) => ({ bankId: b.bank_id, numQ: b.num_questions }))
+        : m.bank_id ? [{ bankId: m.bank_id, numQ: m.num_questions ?? 20 }] : [],
+    attempts: m.attempts ?? 1,
     mix: { easy: m.mix_easy ?? 40, medium: m.mix_medium ?? 40, hard: m.mix_hard ?? 20 },
     autoOnly: m.auto_only,
     unlockMode: m.kind === "ai" ? "manual" : m.unlock_mode ?? "auto",
@@ -480,9 +579,8 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
         on: true,
         gate: false,
         threshold: 60,
-        numQ: 20,
         timeMin: kind === "auto" ? 30 : 15,
-        bank: kind === "auto" && firstBank ? firstBank.id : "",
+        sources: kind === "auto" && firstBank ? [{ bankId: firstBank.id, numQ: 20 }] : [],
         attempts: 1,
         mix: { ...DEFAULT_MIX },
         // ON by default — matches the backend default (auto_only: true); OFF adds written questions routed to Grading.
@@ -495,6 +593,27 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
   };
 
   const activeMods = mods.filter((m) => m.on);
+
+  // Live paper-supply check (SR 12): what the selected banks can't supply. Draft saves only warn;
+  // publishing is blocked (also enforced server-side).
+  const supplyInput: BuilderModulePayload[] = activeMods
+    .filter((m) => m.kind === "auto")
+    .map((m) => ({
+      key: m.key,
+      kind: "auto",
+      enabled: true,
+      auto_only: m.autoOnly,
+      mix: m.mix,
+      bank_sources: m.sources.filter((src) => src.bankId).map((src) => ({ bank_id: src.bankId, num_questions: Math.max(1, src.numQ) })),
+    }));
+  const supplyKey = useDebouncedValue(JSON.stringify(supplyInput), 400);
+  const supplyQuery = useQuery({
+    queryKey: ["pr", "drive-supply", supplyKey],
+    queryFn: () => driveService.checkSupply(JSON.parse(supplyKey) as BuilderModulePayload[]),
+    enabled: supplyInput.length > 0,
+    placeholderData: keepPreviousData,
+  });
+  const supplyIssues: SupplyIssue[] = supplyInput.length ? supplyQuery.data ?? [] : [];
   const indivTotal = activeMods.reduce((a, m) => a + (m.kind === "manual" ? 0 : m.timeMin), 0);
 
   // JD extraction (real, via the PlaceReady service). Runs when jdStep flips to "extracting".
@@ -515,7 +634,10 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
 
   const jdAttached = !!jdFields;
   const includedCount = selected.size;
-  const canPublish = !!name.trim() && jdAttached && activeMods.length > 0 && (isEdit || includedCount > 0);
+  const basicsReady = !!name.trim() && jdAttached && activeMods.length > 0 && (isEdit || includedCount > 0);
+  // A new drive can't be published while its banks can't supply the papers; editing a draft only saves.
+  const supplyBlocks = !isEdit && supplyIssues.length > 0;
+  const canPublish = basicsReady && !supplyBlocks;
 
   const toggleSelect = (id: string) => {
     setSelected((prev) => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
@@ -557,9 +679,9 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
       enabled: true,
       is_gate: m.gate,
       gate_threshold: m.threshold,
-      num_questions: m.kind === "auto" ? m.numQ : null,
+      num_questions: m.kind === "auto" ? totalQuestions(m) : null,
       time_min: m.kind === "manual" ? null : m.timeMin,
-      bank_id: m.kind === "auto" && m.bank ? m.bank : null,
+      bank_sources: m.kind === "auto" ? m.sources.filter((s) => s.bankId).map((s) => ({ bank_id: s.bankId, num_questions: s.numQ })) : [],
       // attempts are enforced server-side for auto tests AND ai interviews (99 = legacy unlimited, old drives only).
       attempts: m.kind === "manual" ? null : m.attempts,
       mix: m.kind === "auto" ? m.mix : null,
@@ -594,6 +716,8 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
     mutationFn: ({ publish }: { publish: boolean }) => {
       const noAttempts = activeMods.find((m) => m.kind !== "manual" && m.attempts < 1);
       if (noAttempts) throw new Error(`Enter the number of attempts for "${noAttempts.key}" (1–${MAX_ATTEMPTS}).`);
+      const noCount = activeMods.find((m) => m.kind === "auto" && m.sources.some((s) => s.bankId && s.numQ < 1));
+      if (noCount) throw new Error(`Enter the number of questions for each bank of "${noCount.key}".`);
       const payload = buildPayload(publish);
       if (isEdit) {
         // audience/videos/publish are build-time only; update the basics + module set.
@@ -602,17 +726,20 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
       }
       return driveService.create(payload);
     },
-    onSuccess: (_d, vars) => {
+    onSuccess: (d, vars) => {
       qc.invalidateQueries({ queryKey: ["pr", "drives"] });
+      const warnings = d.supply_warnings?.length ?? 0;
+      if (warnings) toast.warning(`Saved as draft — ${warnings} question-supply issue${warnings === 1 ? "" : "s"} to fix before publishing.`);
       onDone(name.trim() || "Untitled drive", isEdit ? "Saved" : vars.publish ? "Published · students notified" : "Saved as draft");
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Failed to save drive"),
   });
 
+  const banks = banksQuery.data ?? [];
   const reviewMods = activeMods.map((m) => {
     const bits: string[] = [];
-    if (m.kind === "auto") { bits.push(`${m.numQ} questions`, `${m.timeMin} min`, mixPreset(m.mix) === "mix" ? `${m.mix.easy}/${m.mix.medium}/${m.mix.hard} E·M·H` : `All ${mixPreset(m.mix)}`, m.attempts >= LEGACY_UNLIMITED_ATTEMPTS ? "Unlimited attempts (old drive)" : `${m.attempts} attempt${m.attempts === 1 ? "" : "s"}`); if (m.autoOnly) bits.push("Auto-graded only"); }
-    else if (m.kind === "ai") bits.push(`${m.timeMin} min`, "Adaptive · CV-aware");
+    if (m.kind === "auto") { bits.push(`${totalQuestions(m)} questions${m.sources.length > 1 ? ` (${m.sources.map((src) => `${banks.find((b) => b.id === src.bankId)?.name ?? "bank"} ${src.numQ}`).join(" → ")})` : ""}`, `${m.timeMin} min`, mixPreset(m.mix) === "mix" ? `${m.mix.easy}/${m.mix.medium}/${m.mix.hard} E·M·H` : `All ${mixPreset(m.mix)}`, m.attempts >= LEGACY_UNLIMITED_ATTEMPTS ? "Unlimited attempts (old drive)" : `${m.attempts} attempt${m.attempts === 1 ? "" : "s"}`); if (m.autoOnly) bits.push("Auto-graded only"); }
+    else if (m.kind === "ai") bits.push(`${m.timeMin} min`, "Uses drive JD + candidate resume");
     else bits.push("Manual scoring");
     if (m.kind !== "manual") bits.push(`${SCORE_RULE_LABEL[m.scoreRule]} score counts`);
     bits.push(m.kind === "ai" || m.unlockMode === "manual" ? "Manual unlock" : "Opens automatically");
@@ -621,7 +748,6 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
   });
 
   const events = eventsQuery.data?.data ?? [];
-  const banks = banksQuery.data ?? [];
 
   return (
     <PageContainer className="max-w-[1200px] pb-14">
@@ -813,7 +939,7 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
         {step === 2 && (
           <>
             <div className="text-[13px] font-bold text-foreground">Modules &amp; sequence</div>
-            <div className="mb-4 text-xs text-muted-foreground">Add modules from the test-type master, reorder them with the arrows, and set a gate so later modules unlock only once a candidate clears it. AI rounds adapt to each candidate's CV.</div>
+            <div className="mb-4 text-xs text-muted-foreground">Add modules from the test-type master, reorder them with the arrows, and set a gate so later modules unlock only once a candidate clears it. AI rounds use the drive JD and each candidate's resume (the one attached to their application, else their default).</div>
 
             {/* Add module — sourced from the Test-Type master (active types not already added). */}
             <div className="mb-4 flex flex-wrap items-center gap-2.5">
@@ -859,14 +985,7 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
                       <div className="mt-3 flex flex-wrap items-center gap-[18px] border-t border-dashed border-border pt-3 text-[11.5px] text-muted-foreground">
                         {m.kind === "auto" && (
                           <>
-                            <span className="flex items-center gap-1.5">Questions<input value={m.numQ} onChange={(e) => patch(idx, { numQ: +e.target.value || 0 })} className="h-8 w-14 rounded-md border-[1.5px] border-input bg-background text-center font-mono text-xs" /></span>
                             <span className="flex items-center gap-1.5"><Clock size={13} /> Time (min)<input value={m.timeMin} onChange={(e) => patch(idx, { timeMin: +e.target.value || 0 })} className="h-8 w-14 rounded-md border-[1.5px] border-input bg-background text-center font-mono text-xs" /></span>
-                            <span className="flex items-center gap-1.5">Bank
-                              <select value={m.bank} onChange={(e) => patch(idx, { bank: e.target.value })} className="h-8 max-w-[200px] rounded-md border-[1.5px] border-input bg-background px-2 text-xs">
-                                <option value="">No bank</option>
-                                {(m.testTypeId ? banks.filter((b) => b.test_type.id === m.testTypeId) : banks).map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-                              </select>
-                            </span>
                             <span className="flex items-center gap-1.5">Attempts
                               <AttemptsInput value={m.attempts} onChange={(attempts) => patch(idx, { attempts })} />
                             </span>
@@ -876,8 +995,9 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
                         )}
                         {m.kind === "ai" && (() => {
                           const tt = testTypes.find((t) => t.id === m.testTypeId) ?? testTypes.find((t) => t.label === m.key);
-                          const src = tt?.ai_source_bank_id
-                            ? banks.find((b) => b.id === tt.ai_source_bank_id)?.name ?? "bank"
+                          const aiBanks = tt ? (tt.ai_source_bank_ids?.length ? tt.ai_source_bank_ids : tt.ai_source_bank_id ? [tt.ai_source_bank_id] : []) : [];
+                          const src = aiBanks.length
+                            ? aiBanks.map((id) => banks.find((b) => b.id === id)?.name ?? "bank").join(" → ")
                             : (tt?.docs?.length ?? 0) > 0
                               ? `${tt?.docs.length} PDF${tt?.docs.length === 1 ? "" : "s"}`
                               : tt?.ai_prompt
@@ -911,6 +1031,15 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
                         </span>
                       </div>
 
+                      {m.kind === "auto" && (
+                        <ModuleBankSources
+                          module={m}
+                          banks={banks}
+                          issues={supplyIssues.filter((i) => i.module === m.key)}
+                          onChange={(sources) => patch(idx, { sources })}
+                        />
+                      )}
+
                       {m.kind === "auto" && (() => {
                         const total = m.mix.easy + m.mix.medium + m.mix.hard;
                         const off = total !== 100;
@@ -927,13 +1056,13 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
                                   </button>
                                 ))}
                               </span>
-                              {preset !== "mix" && <span className="text-[11px] text-muted-foreground">All {m.numQ} questions {preset}</span>}
+                              {preset !== "mix" && <span className="text-[11px] text-muted-foreground">All {totalQuestions(m)} questions {preset}{m.sources.length > 1 ? " (in each bank)" : ""}</span>}
                               {preset === "mix" && DIFF_LEVELS.map((lv) => (
                                 <span key={lv.key} className="inline-flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
                                   <span className="h-2 w-2 rounded-full" style={{ background: lv.color }} />
                                   {lv.label}
                                   <input value={m.mix[lv.key]} onChange={(e) => patch(idx, { mix: { ...m.mix, [lv.key]: +e.target.value || 0 } })} className="h-7 w-11 rounded-md border-[1.5px] border-input bg-background text-center font-mono text-xs" />%
-                                  <span className="font-mono text-[11px] text-foreground">{Math.round((m.numQ * m.mix[lv.key]) / 100)}</span>
+                                  <span className="font-mono text-[11px] text-foreground">{Math.round((totalQuestions(m) * m.mix[lv.key]) / 100)}</span>
                                 </span>
                               ))}
                               {preset === "mix" && (
@@ -1070,6 +1199,17 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
                 <div className="rounded-[12px] border border-border bg-accent p-3.5"><div className="text-[10.5px] font-bold uppercase tracking-wide text-muted-foreground">Timing</div><div className="mt-1 text-[13.5px] font-semibold text-foreground">{overallOn ? `${overallMin} min overall cap` : "No overall cap"}</div><div className="mt-0.5 text-xs text-muted-foreground">Sections total {indivTotal} min</div></div>
                 <div className="rounded-[12px] border border-border bg-accent p-3.5"><div className="text-[10.5px] font-bold uppercase tracking-wide text-muted-foreground">Practice videos</div><div className="mt-1 text-sm font-semibold text-foreground">{pickedVideos.size} recommended</div></div>
               </div>
+              {supplyIssues.length > 0 && (
+                <div className="rounded-[12px] border border-destructive/40 bg-destructive/[0.06] p-3.5">
+                  <div className="mb-1.5 flex items-center gap-2 text-[12.5px] font-bold text-destructive"><AlertTriangle size={14} /> Question banks can't supply these papers</div>
+                  <ul className="flex flex-col gap-1 text-xs text-foreground">
+                    {supplyIssues.map((i, n) => (
+                      <li key={n}><span className="font-semibold">{i.module}{i.bank_name ? ` · ${i.bank_name}` : ""}</span> — {i.message}</li>
+                    ))}
+                  </ul>
+                  <div className="mt-1.5 text-[11px] text-muted-foreground">Fix the counts / banks in Modules before publishing. You can still save as a draft.</div>
+                </div>
+              )}
               <div>
                 <div className="mb-2.5 text-[12.5px] font-bold text-foreground">Module sequence</div>
                 <div className="flex flex-col gap-2">
@@ -1088,7 +1228,9 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
                 </button>
                 {!isEdit && <button onClick={() => saveMut.mutate({ publish: false })} disabled={saveMut.isPending} className="h-[46px] rounded-[11px] border border-border px-5 text-sm font-semibold text-foreground">Save as draft</button>}
                 {canPublish ? <span className="text-xs text-muted-foreground">Publishing notifies eligible students to register in-app.</span>
-                  : <span className="text-xs text-[hsl(var(--chart-3))]">Add a name, JD, at least one module{isEdit ? "" : " and an audience"} to publish — otherwise save as draft.</span>}
+                  : supplyBlocks && basicsReady
+                    ? <span className="text-xs text-destructive">Fix the question-supply issues above to publish — or save as draft.</span>
+                    : <span className="text-xs text-[hsl(var(--chart-3))]">Add a name, JD, at least one module{isEdit ? "" : " and an audience"} to publish — otherwise save as draft.</span>}
               </div>
             </div>
           </>
@@ -2008,6 +2150,11 @@ function AiInterviewsTab({ id, aiModules }: { id: string; aiModules: string[] })
               <div className="flex flex-wrap items-center gap-3">
                 <div className="text-sm font-bold text-foreground">{detail.student_name ?? "Student"} · attempt #{detail.attempt_no}</div>
                 <span className="text-xs text-muted-foreground">{detail.config.model ?? "default model"} · {detail.config.time_min ?? "—"} min budget</span>
+                {detail.config.resume !== undefined && (
+                  <span className="text-xs text-muted-foreground">
+                    {interviewContextLabel(detail.config)}
+                  </span>
+                )}
                 <div className="ml-auto flex items-center gap-2.5">
                   <button onClick={() => setOpenId(null)} className="flex h-9 w-9 items-center justify-center rounded-[9px] border border-border bg-card text-muted-foreground"><X size={15} /></button>
                 </div>

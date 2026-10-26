@@ -1,9 +1,10 @@
 import { useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Plus, Pencil, Search, Info, Upload, Trash2, FileText, X } from "lucide-react";
+import { Plus, Pencil, Search, Info, Upload, Trash2, FileText, X, ArrowUp, ArrowDown } from "lucide-react";
 import { testTypeService, questionBankService, aiService, type TestType } from "@/services/placereadyService";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { AiPromptTools, PROMPT_MAX } from "./AiPromptTools";
 import { cn } from "@/lib/utils";
 
 type Evaluation = "auto" | "ai" | "manual";
@@ -16,9 +17,10 @@ interface FormState {
   is_standard: boolean;
   aiPrompt: string;
   aiModel: string;
-  aiBankId: string;
+  /** AI source banks, in the order the interviewer uses them. */
+  aiBankIds: string[];
 }
-const EMPTY: FormState = { name: "", label: "", description: "", evaluation: "auto", is_standard: false, aiPrompt: "", aiModel: "", aiBankId: "" };
+const EMPTY: FormState = { name: "", label: "", description: "", evaluation: "auto", is_standard: false, aiPrompt: "", aiModel: "", aiBankIds: [] };
 
 const EVALUATION_OPTIONS: { value: Evaluation; label: string }[] = [
   { value: "auto", label: "Auto-graded" },
@@ -28,6 +30,12 @@ const EVALUATION_OPTIONS: { value: Evaluation; label: string }[] = [
 
 const inputCls = "h-[42px] w-full rounded-[10px] border-[1.5px] border-input bg-background px-3 text-[13.5px] text-foreground outline-none";
 const fieldLabel = "text-[11px] font-semibold uppercase tracking-wide text-muted-foreground";
+
+/** Ordered AI source banks of a test type (legacy single bank → one-element list). */
+function sourceBankIds(t: TestType): string[] {
+  if (t.ai_source_bank_ids?.length) return t.ai_source_bank_ids;
+  return t.ai_source_bank_id ? [t.ai_source_bank_id] : [];
+}
 
 function fmtSize(bytes: number) {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -65,7 +73,7 @@ export default function TestTypesTab() {
           ? {
               ai_prompt: f.aiPrompt.trim() || null,
               ai_model: f.aiModel || null,
-              ai_source_bank_id: f.aiBankId || null,
+              ai_source_bank_ids: f.aiBankIds,
             }
           : {}),
       };
@@ -184,18 +192,40 @@ export default function TestTypesTab() {
                   </select>
                   <span className="text-[11px] text-muted-foreground">Runs the live interview and the scoring.</span>
                 </label>
-                <label className="flex flex-col gap-1.5"><span className={fieldLabel}>Question bank (optional)</span>
-                  <select value={draft.aiBankId} onChange={(e) => setDraft({ ...draft, aiBankId: e.target.value })} className={inputCls}>
-                    <option value="">None — AI asks from the prompt/PDFs</option>
-                    {bankOptions.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-                  </select>
-                  <span className="text-[11px] text-muted-foreground">The interviewer draws its questions from this bank.</span>
-                </label>
+                <div className="flex flex-col gap-1.5"><span className={fieldLabel}>Question banks (optional)</span>
+                  {draft.aiBankIds.map((id, i) => (
+                    <div key={id} className="flex items-center gap-1.5">
+                      <span className="w-5 font-mono text-[11px] font-bold text-muted-foreground">{i + 1}.</span>
+                      <span className="min-w-0 flex-1 truncate rounded-[9px] border border-border bg-background px-2.5 py-1.5 text-[13px] text-foreground">
+                        {bankOptions.find((b) => b.id === id)?.name ?? banks.find((b) => b.id === id)?.name ?? "Unknown bank"}
+                      </span>
+                      <button type="button" disabled={i === 0} title="Move up"
+                        onClick={() => { const ids = [...draft.aiBankIds]; [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]]; setDraft({ ...draft, aiBankIds: ids }); }}
+                        className="flex h-8 w-8 items-center justify-center rounded-md border border-border text-foreground disabled:opacity-30"><ArrowUp size={13} /></button>
+                      <button type="button" disabled={i === draft.aiBankIds.length - 1} title="Move down"
+                        onClick={() => { const ids = [...draft.aiBankIds]; [ids[i + 1], ids[i]] = [ids[i], ids[i + 1]]; setDraft({ ...draft, aiBankIds: ids }); }}
+                        className="flex h-8 w-8 items-center justify-center rounded-md border border-border text-foreground disabled:opacity-30"><ArrowDown size={13} /></button>
+                      <button type="button" title="Remove" onClick={() => setDraft({ ...draft, aiBankIds: draft.aiBankIds.filter((x) => x !== id) })}
+                        className="flex h-8 w-8 items-center justify-center rounded-md border border-border text-destructive"><X size={13} /></button>
+                    </div>
+                  ))}
+                  {draft.aiBankIds.length < 10 && (
+                    <select value="" onChange={(e) => e.target.value && setDraft({ ...draft, aiBankIds: [...draft.aiBankIds, e.target.value] })} className={inputCls}>
+                      <option value="">{draft.aiBankIds.length ? "+ Add another bank" : "None — AI asks from the prompt/PDFs"}</option>
+                      {bankOptions.filter((b) => !draft.aiBankIds.includes(b.id)).map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                    </select>
+                  )}
+                  <span className="text-[11px] text-muted-foreground">The interviewer draws its questions from these banks, in this order.</span>
+                </div>
               </div>
-              <label className="flex flex-col gap-1.5"><span className={fieldLabel}>Prompt</span>
-                <textarea value={draft.aiPrompt} onChange={(e) => setDraft({ ...draft, aiPrompt: e.target.value })} placeholder="Tell the AI what this interview should cover — role, topics, depth, what a strong answer looks like…" className="min-h-[96px] w-full resize-y rounded-[11px] border-[1.5px] border-input bg-card p-3 text-[13px] leading-relaxed text-foreground outline-none" />
-                <span className="text-[11px] text-muted-foreground">Inserted into a fixed interviewer frame — the AI only conducts the interview and scores it; it never drifts off-topic or reveals answers.</span>
-              </label>
+              <div className="flex flex-col gap-1.5"><span className={fieldLabel}>Prompt</span>
+                <AiPromptTools value={draft.aiPrompt} onChange={(aiPrompt) => setDraft({ ...draft, aiPrompt })} />
+                <textarea value={draft.aiPrompt} maxLength={PROMPT_MAX} onChange={(e) => setDraft({ ...draft, aiPrompt: e.target.value })} placeholder="Tell the AI what this interview should cover — role, topics, depth, what a strong answer looks like… or start from the Structure guide / Prompt library above." className="min-h-[120px] w-full resize-y rounded-[11px] border-[1.5px] border-input bg-card p-3 text-[13px] leading-relaxed text-foreground outline-none" />
+                <span className="flex flex-wrap gap-x-3 text-[11px] text-muted-foreground">
+                  <span className="flex-1">Inserted into a fixed interviewer frame together with the drive JD, the candidate's resume and any mandatory bank questions — the AI only conducts the interview and scores it; it never drifts off-topic or reveals answers.</span>
+                  <span className="font-mono">{draft.aiPrompt.length}/{PROMPT_MAX}</span>
+                </span>
+              </div>
               <div className="flex flex-col gap-2.5">
                 <span className={fieldLabel}>Reference PDFs</span>
                 <input ref={fileInputRef} type="file" accept="application/pdf" multiple className="hidden" onChange={(e) => onFilesPicked(e.target.files)} />
@@ -255,10 +285,12 @@ export default function TestTypesTab() {
                   <span className="font-mono text-[11px] text-muted-foreground">shown as "{t.label}"</span>
                 </div>
                 {t.description && <div className="mt-1.5 text-xs text-muted-foreground">{t.description}</div>}
-                {t.evaluation === "ai" && (t.ai_model || t.ai_source_bank_id || t.docs.length > 0 || t.ai_prompt) && (
+                {t.evaluation === "ai" && (t.ai_model || sourceBankIds(t).length > 0 || t.docs.length > 0 || t.ai_prompt) && (
                   <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
                     <span>Model: <span className="font-semibold text-foreground">{aiModels.find((m) => m.id === t.ai_model)?.label ?? t.ai_model ?? "Default (GPT-4o mini)"}</span></span>
-                    {t.ai_source_bank_id && <span>Bank: <span className="font-semibold text-foreground">{banks.find((b) => b.id === t.ai_source_bank_id)?.name ?? "—"}</span></span>}
+                    {sourceBankIds(t).length > 0 && (
+                      <span>{sourceBankIds(t).length > 1 ? "Banks" : "Bank"}: <span className="font-semibold text-foreground">{sourceBankIds(t).map((id) => banks.find((b) => b.id === id)?.name ?? "—").join(" → ")}</span></span>
+                    )}
                     {t.docs.length > 0 && <span>{t.docs.length} PDF{t.docs.length === 1 ? "" : "s"}</span>}
                     {t.ai_prompt && <span>Prompt set</span>}
                   </div>
@@ -269,7 +301,7 @@ export default function TestTypesTab() {
               <button onClick={() => activeMutation.mutate({ id: t.id, is_active: !t.is_active })} className={cn("relative h-6 w-11 flex-none rounded-full transition-colors", t.is_active ? "bg-primary" : "bg-muted")}>
                 <span className={cn("absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all", t.is_active ? "left-[22px]" : "left-0.5")} />
               </button>
-              <button onClick={() => { setDraft({ id: t.id, name: t.name, label: t.label, description: t.description ?? "", evaluation: t.evaluation, is_standard: t.is_standard, aiPrompt: t.ai_prompt ?? "", aiModel: t.ai_model ?? "", aiBankId: t.ai_source_bank_id ?? "" }); setPendingFiles([]); }} className="flex h-[34px] w-[34px] flex-none items-center justify-center rounded-[9px] border border-border bg-card text-foreground">
+              <button onClick={() => { setDraft({ id: t.id, name: t.name, label: t.label, description: t.description ?? "", evaluation: t.evaluation, is_standard: t.is_standard, aiPrompt: t.ai_prompt ?? "", aiModel: t.ai_model ?? "", aiBankIds: sourceBankIds(t) }); setPendingFiles([]); }} className="flex h-[34px] w-[34px] flex-none items-center justify-center rounded-[9px] border border-border bg-card text-foreground">
                 <Pencil size={15} />
               </button>
               {!t.is_standard && (

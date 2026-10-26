@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Search, ArrowLeft } from "lucide-react";
+import { Link } from "react-router-dom";
+import { Search, ArrowLeft, History } from "lucide-react";
 import { PageContainer, ReadinessRing, Chip, EmptyState } from "@/components/pr/kit";
 import { readinessService, type ReadinessStudentRow } from "@/services/placereadyService";
 import { IcbCascade, type IcbSelection } from "@/components/shared/IcbCascade";
@@ -51,6 +52,12 @@ function StudentDetail({ studentId, onBack }: { studentId: string; onBack: () =>
               </div>
               <div className="mt-2 text-[11px] text-muted-foreground">{data.stages_total} stage(s) across {data.drives_total} drive(s)</div>
             </div>
+            <Link
+              to={`/students/${studentId}/history`}
+              className="ml-auto inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-border bg-card px-3 text-[12.5px] font-semibold text-foreground hover:bg-accent"
+            >
+              <History size={14} /> Full history &amp; export
+            </Link>
           </div>
 
           {/* Weighted pillars */}

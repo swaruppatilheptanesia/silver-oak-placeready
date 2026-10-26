@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 import '../core/auth.dart';
+import '../core/media_saver.dart';
 import '../core/pr_service.dart';
 import '../theme.dart';
 import '../widgets/pr_widgets.dart';
@@ -24,6 +25,7 @@ enum _Phase { loading, denied, error, record, submitting, done }
 enum _RecState { idle, recording, uploading, recorded }
 
 class _MockInterviewScreenState extends State<MockInterviewScreen> {
+  bool _savedNoticeShown = false; // one "saved to gallery" confirmation per session
   late final PrService _pr;
   _Phase _phase = _Phase.loading;
   String _error = '';
@@ -190,6 +192,7 @@ class _MockInterviewScreenState extends State<MockInterviewScreen> {
     setState(() => _rec = _RecState.uploading);
     try {
       final file = await cam.stopVideoRecording();
+      unawaited(_saveToGallery(file)); // SR 35 — keep a copy on the phone; never blocks the upload
       await _pr.uploadMockAnswer(_sessionId, _qs[_idx].id, file, durationSec: seconds);
       if (!mounted) return;
       setState(() { _rec = _RecState.recorded; _uploaded.add(_idx); _durations[_idx] = _fmt(seconds); });
@@ -217,6 +220,21 @@ class _MockInterviewScreenState extends State<MockInterviewScreen> {
       if (!mounted) return;
       setState(() => _phase = _Phase.record);
       _toast(e is PrApiException ? e.message : 'Could not submit — try again.');
+    }
+  }
+
+  /// Best-effort copy of the recorded answer to the phone gallery ("PlaceReady" album), if enabled.
+  Future<void> _saveToGallery(XFile file) async {
+    if (!await MediaSaver.isEnabled()) return;
+    final err = await MediaSaver.saveVideo(file.path);
+    if (!mounted) return;
+    if (err == null) {
+      if (!_savedNoticeShown) {
+        _savedNoticeShown = true;
+        _toast('Saved to your gallery (${MediaSaver.album} album)');
+      }
+    } else if (err != 'unsupported') {
+      _toast("Couldn't save a copy to your gallery: $err");
     }
   }
 

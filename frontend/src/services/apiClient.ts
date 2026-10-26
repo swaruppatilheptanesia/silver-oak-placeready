@@ -175,6 +175,43 @@ class ApiClient {
     }
   }
 
+  /**
+   * Binary GET (PDF downloads). Same auth + 401 refresh as request(); on success `data` is the Blob and
+   * `filename` comes from Content-Disposition. Error bodies are JSON and parsed into `error`/`data`.
+   */
+  async getBlob(path: string, isRetry = false): Promise<ApiResponse<Blob> & { filename: string | null; body?: unknown }> {
+    const url = `${this.baseUrl}${path}`;
+    const token = tokenManager.getAccessToken();
+    const headers: Record<string, string> = {};
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    try {
+      const response = await fetch(url, { headers });
+      if (response.status === 401 && !isRetry) {
+        const refreshed = await refreshWithLock();
+        if (refreshed) return this.getBlob(path, true);
+        window.dispatchEvent(new CustomEvent("auth:session-expired"));
+        return { data: null as unknown as Blob, error: "Session expired", status: 401, filename: null };
+      }
+      if (!response.ok) {
+        const text = await response.text();
+        let body: unknown = null;
+        try {
+          body = text ? JSON.parse(text) : null;
+        } catch {
+          /* non-JSON error body */
+        }
+        const msg = (body as { error?: { message?: string } } | null)?.error?.message ?? `Request failed (status ${response.status})`;
+        return { data: null as unknown as Blob, error: msg, status: response.status, filename: null, body };
+      }
+      const cd = response.headers.get("Content-Disposition") ?? "";
+      const filename = /filename="?([^";]+)"?/i.exec(cd)?.[1] ?? null;
+      return { data: await response.blob(), error: null, status: response.status, filename };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Unknown API error";
+      return { data: null as unknown as Blob, error: message, status: 0, filename: null };
+    }
+  }
+
   get<T>(path: string) {
     return this.request<T>("GET", path);
   }

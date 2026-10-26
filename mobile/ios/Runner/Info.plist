@@ -6,6 +6,8 @@
 	<string>PlaceReady uses the camera to record your practice-interview video answers.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>PlaceReady uses the microphone to record audio for your practice-interview answers.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>PlaceReady saves a copy of your mock interview recordings to your photo library so you can re-watch them.</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

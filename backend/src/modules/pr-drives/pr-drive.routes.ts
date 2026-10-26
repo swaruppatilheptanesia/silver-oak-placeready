@@ -17,6 +17,7 @@ import {
   submitGradingSchema,
   gdScoreSchema,
   jdExtractSchema,
+  checkSupplySchema,
   driveIdParamSchema,
   driveStudentParamSchema,
   gradingModuleParamSchema,
@@ -38,12 +39,14 @@ const staff = requireRole('tpo_admin', 'tpo_employee', 'faculty_coordinator', 's
 router.get('/mine', requirePermission(M, 'view'), ctrl.getMyDrives);
 router.get('/:id/mine', requirePermission(M, 'view'), validate(driveIdParamSchema, 'params'), ctrl.getMyDriveDetail);
 router.get('/:id/gd/mine', requirePermission(M, 'view'), validate(driveIdParamSchema, 'params'), ctrl.getMyGdFeedback);
+router.get('/:id/my-report', requirePermission(M, 'view'), validate(driveIdParamSchema, 'params'), ctrl.getMyDriveReport);
 
 // -----------------------------------------------------------------------------
 // Staff authoring/monitoring (role-gated to staff — students use /mine).
 // -----------------------------------------------------------------------------
 
 // JD mock extraction (kept above /:id so "jd" is never read as a drive id).
+router.post('/check-supply', staff, requirePermission(M, 'view'), validate(checkSupplySchema), ctrl.checkSupply);
 router.post('/jd/extract', staff, requirePermission(M, 'create'), validate(jdExtractSchema), ctrl.extractJd);
 
 // Drive CRUD

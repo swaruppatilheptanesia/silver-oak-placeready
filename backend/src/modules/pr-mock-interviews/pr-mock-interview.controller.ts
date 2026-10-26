@@ -6,6 +6,7 @@ import { randomUUID } from 'crypto';
 import * as service from './pr-mock-interview.service';
 import { BusinessRuleError, ValidationError } from '../../shared/errors';
 import { env } from '../../config/env';
+import { resolveUserScope } from '../../shared/utils/user-scope';
 import { answerMetaSchema } from './pr-mock-interview.schema';
 import type { CreateInterviewInput, UpdateInterviewInput, CommentInput, ReviewInput } from './pr-mock-interview.schema';
 
@@ -106,7 +107,7 @@ export async function update(req: Request, res: Response, next: NextFunction) {
 
 export async function sessions(req: Request, res: Response, next: NextFunction) {
   try {
-    res.json(await service.listSessions(req.user!.tenant_id, bearer(req), param(req, 'id')));
+    res.json(await service.listSessions(req.user!.tenant_id, bearer(req), param(req, 'id'), resolveUserScope(req.user!)));
   } catch (err) {
     next(err);
   }
@@ -114,7 +115,19 @@ export async function sessions(req: Request, res: Response, next: NextFunction) 
 
 export async function session(req: Request, res: Response, next: NextFunction) {
   try {
+    await service.assertSessionInScope(req.user!.tenant_id, param(req, 'sid'), resolveUserScope(req.user!));
     res.json(await service.getSession(req.user!.tenant_id, bearer(req), param(req, 'sid')));
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** GET /pr/mock-interviews/review-queue?status=submitted|reviewed|all — sessions across interviews. */
+export async function reviewQueue(req: Request, res: Response, next: NextFunction) {
+  try {
+    const raw = String(req.query.status ?? 'submitted');
+    const status = raw === 'reviewed' || raw === 'all' ? raw : 'submitted';
+    res.json(await service.listReviewQueue(req.user!.tenant_id, resolveUserScope(req.user!), status));
   } catch (err) {
     next(err);
   }
@@ -122,6 +135,7 @@ export async function session(req: Request, res: Response, next: NextFunction) {
 
 export async function addComment(req: Request, res: Response, next: NextFunction) {
   try {
+    await service.assertSessionInScope(req.user!.tenant_id, param(req, 'sid'), resolveUserScope(req.user!));
     res.status(201).json(await service.addComment(req.user!.tenant_id, req.user!.id, authorLabel(req), param(req, 'sid'), req.validated!.body as CommentInput));
   } catch (err) {
     next(err);
@@ -130,6 +144,7 @@ export async function addComment(req: Request, res: Response, next: NextFunction
 
 export async function deleteComment(req: Request, res: Response, next: NextFunction) {
   try {
+    await service.assertSessionInScope(req.user!.tenant_id, param(req, 'sid'), resolveUserScope(req.user!));
     res.json(await service.deleteComment(req.user!.tenant_id, param(req, 'sid'), param(req, 'cid')));
   } catch (err) {
     next(err);
@@ -138,6 +153,7 @@ export async function deleteComment(req: Request, res: Response, next: NextFunct
 
 export async function review(req: Request, res: Response, next: NextFunction) {
   try {
+    await service.assertSessionInScope(req.user!.tenant_id, param(req, 'sid'), resolveUserScope(req.user!));
     res.json(await service.reviewSession(req.user!.tenant_id, req.user!.id, authorLabel(req), param(req, 'sid'), req.validated!.body as ReviewInput));
   } catch (err) {
     next(err);

@@ -15,9 +15,14 @@ import {
   ensureTenantReadiness,
   fetchAllStudents,
   attrsOf,
+  inScopeStudent,
   pillarFor,
   type PillarScore,
+  type SouStudent,
 } from '../pr-readiness/pr-readiness.service';
+import { scopeIsEmpty, type UserScope } from '../../shared/utils/user-scope';
+import { cohortSkills, skillBreakdown, type TestSkills } from './report-skills';
+import { driveScopeKey, readDriveSummary, readSummaries, studentScopeKey, type StudentAiSummary } from './ai-summary';
 import type { EmployabilityReportQuery } from './pr-reports.schema';
 
 // ---------------------------------------------------------------------------
@@ -34,7 +39,7 @@ const IN_CHUNK = 5000;
 const MIN_CORR_N = 10;
 
 /** Fixed, per-pillar coaching action used in the per-student summary line. */
-const ACTION_BY_PILLAR: Record<string, string> = {
+export const ACTION_BY_PILLAR: Record<string, string> = {
   Aptitude: 'timed aptitude drills — reasoning patterns, ratio & averages, probability.',
   Technical: 'applied coding labs and viva-style project defence.',
   Communication: 'prioritise mock HR interviews & self-presentation practice.',
@@ -72,6 +77,28 @@ export interface ReportCard {
   ai: AiSubScores | null;
   drive_eligibility: { readiness_avg: number; bucket: 'eligible' | 'borderline' | 'notEligible' } | null;
   summary: string;
+  passing_year: number | null;
+  rank: number; // 1-based by overall within the assessed cohort
+  ahead_pct: number; // share of the assessed cohort this student is ahead of (0..100)
+  written: number | null; // mean of Aptitude + Technical pillars
+  live: number | null; // Communication pillar
+  stages: Record<string, number | null>; // stage key → latest score
+  rounds: Round[];
+  skills: TestSkills[];
+  ai_summary: (StudentAiSummary & { generated_at: Date }) | null; // cached AI SWOT (SR 37), null until generated
+  work_on: { title: string; detail: string }[]; // AI actions when generated, else rule-based (workOnFor)
+}
+
+/** One interview / GD round with its rubric dimensions (shown as /10 on the report card). */
+export interface Round {
+  stage_key: string;
+  kind: 'ai' | 'gd';
+  drive_id: string;
+  score: number | null; // 0..100
+  dims: { label: string; score10: number }[];
+  summary: string | null;
+  strengths: string[];
+  improvements: string[];
 }
 
 interface Assessed {
@@ -136,28 +163,39 @@ function chunk<T>(xs: T[], size: number): T[][] {
 // Filters endpoint
 // ---------------------------------------------------------------------------
 
-/** Distinct batches in the tenant (the batch dropdown has no CRM source, unlike institute/course/branch). */
-export async function getReportFilters(tenantId: string) {
-  const rows = await prisma.student.findMany({
-    where: { tenant_id: tenantId, batch: { not: null } },
-    distinct: ['batch'],
-    select: { batch: true },
-  });
-  const batches = rows.map((r) => r.batch!).filter(Boolean).sort((a, b) => b.localeCompare(a));
-  return { batches };
+/**
+ * Distinct batches + passing years among the students the caller can see (the batch / year dropdowns
+ * have no CRM source, unlike institute/course/branch).
+ */
+export async function getReportFilters(tenantId: string, scope: UserScope | null = null) {
+  const students = [...(await fetchAllStudents(tenantId)).values()].filter((s) => inScopeStudent(s, scope));
+  const batches = [...new Set(students.map((s) => s.batch).filter((b): b is string => !!b))].sort((a, b) => b.localeCompare(a));
+  const passing_years = [...new Set(students.map((s) => attrsOf(s).passing_year).filter((y): y is number => y !== null))].sort((a, b) => b - a);
+  return { batches, passing_years, scope_empty: scopeIsEmpty(scope) };
+}
+
+/** The report's cohort filter: institute / course / branch / batch / passing year + the caller's faculty scope. */
+export function reportScopeFilter(q: Pick<EmployabilityReportQuery, 'institute' | 'course' | 'branch' | 'batch' | 'passing_year'>, scope: UserScope | null) {
+  return (s: SouStudent | undefined) => {
+    if (!inScopeStudent(s, scope)) return false;
+    const a = attrsOf(s);
+    return (
+      (!q.institute || a.institute === q.institute) &&
+      (!q.course || a.course === q.course) &&
+      (!q.branch || a.branch === q.branch) &&
+      (!q.batch || a.batch === q.batch) &&
+      (!q.passing_year || a.passing_year === q.passing_year)
+    );
+  };
 }
 
 // ---------------------------------------------------------------------------
 // Report
 // ---------------------------------------------------------------------------
 
-export async function buildEmployabilityReport(tenantId: string, actor: AuditActor, q: EmployabilityReportQuery) {
+export async function buildEmployabilityReport(tenantId: string, actor: AuditActor, q: EmployabilityReportQuery, scope: UserScope | null = null) {
   const students = await fetchAllStudents(tenantId);
-  const inScope = (a: Attrs) =>
-    (!q.institute || a.institute === q.institute) &&
-    (!q.course || a.course === q.course) &&
-    (!q.branch || a.branch === q.branch) &&
-    (!q.batch || a.batch === q.batch);
+  const inScope = reportScopeFilter(q, scope);
 
   const assessed: Assessed[] = [];
   const notAssessed: { a: Attrs; reason: string }[] = [];
@@ -193,12 +231,13 @@ export async function buildEmployabilityReport(tenantId: string, actor: AuditAct
     for (const reg of registrations) {
       const s = students.get(reg.student_id);
       if (!s) {
+        if (scope) continue; // can't place a missing record inside a faculty scope
         inScopeCount++;
         notAssessed.push({ a: attrsOf(undefined), reason: 'Student record missing' });
         continue;
       }
+      if (!inScope(s)) continue;
       const a = attrsOf(s);
-      if (!inScope(a)) continue;
       inScopeCount++;
       const rows = byStudent.get(reg.student_id) ?? [];
       const c = computeReadiness(rows);
@@ -221,8 +260,8 @@ export async function buildEmployabilityReport(tenantId: string, actor: AuditAct
     const rows = await prisma.prReadiness.findMany({ where: { tenant_id: tenantId } });
     const rowByStudent = new Map(rows.map((r) => [r.student_id, r]));
     for (const s of students.values()) {
+      if (!inScope(s)) continue;
       const a = attrsOf(s);
-      if (!inScope(a)) continue;
       inScopeCount++;
       const r = rowByStudent.get(s.id);
       if (!r || r.stages_total === 0) {
@@ -245,9 +284,11 @@ export async function buildEmployabilityReport(tenantId: string, actor: AuditAct
   const ids = assessed.map((s) => s.student_id);
 
   // ---- Detailed per-stage scores + latest AI interview breakdown ----
-  const [stageScores, aiByStudent] = await Promise.all([
+  const [stageScores, aiByStudent, roundsByStudent, skillsByStudent] = await Promise.all([
     fetchLatestStageScores(tenantId, ids, drive?.id ?? null),
     fetchLatestAi(tenantId, ids, drive?.id ?? null),
+    fetchRounds(tenantId, ids, drive?.id ?? null),
+    skillBreakdown(tenantId, ids, { driveId: drive?.id ?? null }),
   ]);
   const stageKeys = stageOrder ?? orderStageKeys([...new Set([...stageScores.values()].flatMap((m) => [...m.keys()]))]);
 
@@ -365,9 +406,12 @@ export async function buildEmployabilityReport(tenantId: string, actor: AuditAct
   });
 
   // ---- Per-student rows ----
-  const report_cards: ReportCard[] = assessed.map((s) => {
+  const report_cards: ReportCard[] = assessed.map((s, i) => {
     const ai = aiByStudent.get(s.student_id) ?? null;
     const pillars = Object.fromEntries(Object.entries(s.pillars).map(([label, v]) => [label, v.score]));
+    // Ties share the better rank (assessed is sorted by overall desc).
+    const rank = assessed.findIndex((x) => x.overall === s.overall) + 1 || i + 1;
+    const written = testOf(s);
     return {
       student_id: s.student_id,
       roll: s.a.roll,
@@ -386,8 +430,27 @@ export async function buildEmployabilityReport(tenantId: string, actor: AuditAct
       ai,
       drive_eligibility: driveEligibility.get(s.student_id) ?? null,
       summary: summarise(s, cohortMean ?? 0, ai),
+      passing_year: s.a.passing_year,
+      rank,
+      ahead_pct: n > 1 ? Math.round((assessed.filter((x) => x.overall < s.overall).length / (n - 1)) * 100) : 0,
+      written: written === null ? null : Math.round(written),
+      live: liveOf(s),
+      stages: Object.fromEntries(stageKeys.map((k) => [k, stageScores.get(s.student_id)?.get(k) ?? null])),
+      rounds: roundsByStudent.get(s.student_id) ?? [],
+      skills: skillsByStudent.get(s.student_id) ?? [],
+      ai_summary: null,
+      work_on: [],
     };
   });
+  const [cachedSummaries, aiDriveSummary] = await Promise.all([
+    readSummaries(tenantId, 'student', ids, studentScopeKey(drive?.id)),
+    readDriveSummary(tenantId, driveScopeKey(q, scope)),
+  ]);
+  for (const c of report_cards) {
+    const hit = cachedSummaries.get(c.student_id);
+    if (hit) c.ai_summary = { ...hit.content, generated_at: hit.generated_at };
+    c.work_on = workOnFor(c);
+  }
 
   const detailed = assessed.map((s) => ({
     student_id: s.student_id,
@@ -409,12 +472,13 @@ export async function buildEmployabilityReport(tenantId: string, actor: AuditAct
     reason,
   }));
 
-  const scope = { institute: q.institute ?? null, course: q.course ?? null, branch: q.branch ?? null, batch: q.batch ?? null, drive_id: q.drive_id ?? null };
+  const filterScope = { institute: q.institute ?? null, course: q.course ?? null, branch: q.branch ?? null, batch: q.batch ?? null, passing_year: q.passing_year ?? null, drive_id: q.drive_id ?? null };
   const report = {
     meta: {
       generated_at: new Date().toISOString(),
-      scope,
+      scope: filterScope,
       scope_label: scopeLabel(q, drive),
+      scope_empty: scopeIsEmpty(scope),
       drive,
       counts: { in_scope: inScopeCount, assessed: n, not_assessed: notAssessed.length, not_assessed_total: notAssessed.length, meets_drive_cutoff: drive && drive.threshold > 0 ? [...driveEligibility.values()].filter((e) => e?.bucket === 'eligible').length : null },
       pillar_weights: [...READINESS_PILLARS.map((p) => ({ label: p.label, weight: p.weight })), { label: 'Other', weight: 5 }],
@@ -426,8 +490,9 @@ export async function buildEmployabilityReport(tenantId: string, actor: AuditAct
     stage_keys: stageKeys.map((k) => ({ key: k, pillar: pillarFor(k).label })),
     report_cards,
     detailed,
-    cohort: { n, mean: cohortMean, median: cohortMedian, at_risk: atRiskCount, at_risk_pct: pct(atRiskCount, n), band_mix, pillar_means, by_branch, by_institute, histogram_deciles, histogram_bands },
+    cohort: { n, mean: cohortMean, median: cohortMedian, at_risk: atRiskCount, at_risk_pct: pct(atRiskCount, n), band_mix, pillar_means, by_branch, by_institute, histogram_deciles, histogram_bands, skills: cohortSkills(skillsByStudent) },
     analysis: { risk_by_pillar, written_vs_live, correlations, cgpa_vs_overall, recommendations },
+    ai_drive_summary: aiDriveSummary ? { ...aiDriveSummary.content, generated_at: aiDriveSummary.generated_at } : null,
     not_assessed,
   };
 
@@ -437,7 +502,7 @@ export async function buildEmployabilityReport(tenantId: string, actor: AuditAct
         action: 'report.export',
         target: q.drive_id ?? null,
         target_type: 'employability_report',
-        meta: { ...scope, assessed: n, not_assessed: notAssessed.length },
+        meta: { ...filterScope, assessed: n, not_assessed: notAssessed.length },
       });
     } catch {
       /* best-effort — an audit failure must not block the export */
@@ -504,6 +569,103 @@ async function fetchLatestAi(tenantId: string, ids: string[], driveId: string | 
   return out;
 }
 
+const AI_DIMS: [key: string, label: string][] = [
+  ['technical_accuracy', 'Technical accuracy'],
+  ['communication', 'Communication'],
+  ['confidence', 'Confidence'],
+  ['relevance', 'Relevance'],
+];
+const strs = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+const titleCase = (k: string) => k.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+
+/**
+ * Interview + GD rounds per student, newest per (drive, stage). AI rounds come from scored interview
+ * sessions (0..100 dimensions → /10); GD rounds from PrGdScore (1..5 dimensions → /10).
+ */
+export async function fetchRounds(tenantId: string, ids: string[], driveId: string | null): Promise<Map<string, Round[]>> {
+  const out = new Map<string, Round[]>();
+  const seen = new Set<string>();
+  const push = (studentId: string, r: Round) => {
+    const k = `${studentId}:${r.drive_id}:${r.stage_key}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.set(studentId, [...(out.get(studentId) ?? []), r]);
+  };
+  for (const part of chunk(ids, IN_CHUNK)) {
+    const [sessions, gds] = await Promise.all([
+      prisma.prInterviewSession.findMany({
+        where: { tenant_id: tenantId, status: 'scored', student_id: { in: part }, ...(driveId ? { drive_id: driveId } : {}) },
+        orderBy: { scored_at: 'desc' },
+        select: { student_id: true, drive_id: true, module_key: true, score: true, score_breakdown: true },
+      }),
+      prisma.prGdScore.findMany({
+        where: { tenant_id: tenantId, absent: false, student_id: { in: part }, ...(driveId ? { drive_id: driveId } : {}) },
+        orderBy: { updated_at: 'desc' },
+        select: { student_id: true, drive_id: true, scores: true, notes: true },
+      }),
+    ]);
+    for (const r of sessions) {
+      const b = (r.score_breakdown ?? {}) as Record<string, unknown>;
+      push(r.student_id, {
+        stage_key: r.module_key,
+        kind: 'ai',
+        drive_id: r.drive_id,
+        score: r.score,
+        dims: AI_DIMS.filter(([k]) => typeof b[k] === 'number').map(([k, label]) => ({ label, score10: Math.round((b[k] as number) / 10) })),
+        summary: typeof b.summary === 'string' ? b.summary : null,
+        strengths: strs(b.strengths),
+        improvements: strs(b.improvements),
+      });
+    }
+    for (const g of gds) {
+      const dims = Object.entries((g.scores ?? {}) as Record<string, unknown>)
+        .filter((e): e is [string, number] => typeof e[1] === 'number')
+        .map(([k, v]) => ({ label: titleCase(k), score10: Math.round(v * 2) }));
+      if (!dims.length) continue;
+      push(g.student_id, {
+        stage_key: 'Group Discussion',
+        kind: 'gd',
+        drive_id: g.drive_id,
+        score: Math.round((dims.reduce((a, d) => a + d.score10, 0) / dims.length) * 10),
+        dims,
+        summary: g.notes ?? null,
+        strengths: [],
+        improvements: [],
+      });
+    }
+  }
+  return out;
+}
+
+/** "What to work on" — the AI summary's 3 actions, else rule-based from the weakest pillar / skills / gap. */
+export function workOnFor(c: ReportCard): { title: string; detail: string }[] {
+  if (c.ai_summary?.work_on?.length) return c.ai_summary.work_on.slice(0, 3);
+  const out: { title: string; detail: string }[] = [];
+  const pillars = Object.entries(c.pillars).sort((a, b) => a[1] - b[1]);
+  if (pillars.length) {
+    const [label, score] = pillars[0];
+    out.push({ title: `${label} first`, detail: `your ${label.toLowerCase()} pillar (${score}) is the weakest — ${ACTION_BY_PILLAR[label] ?? ACTION_BY_PILLAR.Other}` });
+  }
+  const weakTest = c.skills.filter((t) => t.skills.some((s) => s.weak)).sort((a, b) => a.pct - b.pct)[0];
+  if (weakTest) {
+    const weak = weakTest.skills.filter((s) => s.weak).sort((a, b) => a.pct - b.pct).slice(0, 3).map((s) => s.skill);
+    out.push({ title: `${weakTest.test} fundamentals`, detail: `your ${weakTest.test} score (${weakTest.pct}%) has the most room; prioritise ${weak.join(', ')}.` });
+  }
+  if (c.written !== null && c.live !== null && Math.abs(c.written - c.live) >= 10) {
+    out.push(
+      c.live < c.written
+        ? { title: 'Say it out loud', detail: `your tests average ${c.written} but live communication is ${c.live} — practise speaking your reasoning in mock interviews.` }
+        : { title: 'Back your delivery with depth', detail: `your live communication (${c.live}) is ahead of your tests (${c.written}) — timed drills on the weakest topics.` },
+    );
+  }
+  for (const r of c.rounds) {
+    if (out.length >= 3) break;
+    if (r.improvements[0]) out.push({ title: `${r.stage_key} feedback`, detail: r.improvements[0] });
+  }
+  if (!out.length) out.push({ title: 'Complete your assessments', detail: 'finish the remaining stages so the report can show where to focus.' });
+  return out.slice(0, 3);
+}
+
 /** The one-line plain-English verdict on each report card (mirrors the reference "Summary" column). */
 function summarise(s: Assessed, cohortMean: number, ai: AiSubScores | null): string {
   const rel = s.overall > cohortMean ? 'above' : s.overall < cohortMean ? 'below' : 'equal to';
@@ -525,7 +687,7 @@ function summarise(s: Assessed, cohortMean: number, ai: AiSubScores | null): str
 }
 
 function scopeLabel(q: EmployabilityReportQuery, drive: { name: string; company: string } | null): string {
-  const parts = [q.institute ?? 'All institutes', q.course, q.branch, q.batch ? `Batch ${q.batch}` : null].filter(Boolean);
+  const parts = [q.institute ?? 'All institutes', q.course, q.branch, q.batch ? `Batch ${q.batch}` : null, q.passing_year ? `Passing ${q.passing_year}` : null].filter(Boolean);
   if (drive) parts.push(`${drive.name} (${drive.company})`);
   return parts.join(' · ');
 }

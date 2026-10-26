@@ -3,7 +3,8 @@ import path from 'path';
 import { prisma } from '../../config/database';
 import { env } from '../../config/env';
 import { NotFoundError, BusinessRuleError } from '../../shared/errors';
-import { fetchAllStudents, attrsOf, recomputeStudentReadiness } from '../pr-readiness/pr-readiness.service';
+import { fetchAllStudents, attrsOf, inScopeStudent, recomputeStudentReadiness } from '../pr-readiness/pr-readiness.service';
+import type { UserScope } from '../../shared/utils/user-scope';
 import type { CreateInterviewInput, UpdateInterviewInput, CommentInput, ReviewInput } from './pr-mock-interview.schema';
 
 // ---------------------------------------------------------------------------
@@ -95,8 +96,56 @@ export async function updateInterview(tenantId: string, id: string, data: Update
 // Staff: review
 // ---------------------------------------------------------------------------
 
+/**
+ * Faculty scope guard for one session (SR 41): 404 when the session's student is outside the caller's
+ * assigned students. No-op for unscoped staff.
+ */
+export async function assertSessionInScope(tenantId: string, sessionId: string, scope: UserScope | null): Promise<void> {
+  if (!scope) return;
+  const s = await prisma.prMockSession.findFirst({ where: { id: sessionId, tenant_id: tenantId }, select: { student_id: true } });
+  const students = s ? await fetchAllStudents(tenantId) : new Map();
+  if (!s || !inScopeStudent(students.get(s.student_id), scope)) throw new NotFoundError('Session', 'PR_MOCK_SESSION_NOT_FOUND');
+}
+
+/**
+ * Review queue across every mock interview (faculty Review page): submitted sessions by default,
+ * newest first, limited to the caller's scope.
+ */
+export async function listReviewQueue(tenantId: string, scope: UserScope | null, status: 'submitted' | 'reviewed' | 'all') {
+  const sessions = await prisma.prMockSession.findMany({
+    where: { tenant_id: tenantId, ...(status === 'all' ? { status: { in: ['submitted', 'reviewed'] } } : { status }) },
+    orderBy: [{ submitted_at: 'desc' }],
+    take: 500,
+    include: { interview: { select: { id: true, name: true, drive_id: true } }, _count: { select: { answers: true } } },
+  });
+  const students = await fetchAllStudents(tenantId);
+  return {
+    data: sessions
+      .filter((s) => inScopeStudent(students.get(s.student_id), scope))
+      .map((s) => {
+        const at = attrsOf(students.get(s.student_id));
+        return {
+          id: s.id,
+          interview_id: s.interview.id,
+          interview_name: s.interview.name,
+          practice: !s.interview.drive_id,
+          student_id: s.student_id,
+          student_name: at.name,
+          student_roll: at.roll,
+          branch: at.branch,
+          status: s.status,
+          answer_count: s._count.answers,
+          overall_score: s.overall_score,
+          submitted_at: s.submitted_at,
+          reviewed_at: s.reviewed_at,
+          reviewed_by_name: s.reviewed_by_name,
+        };
+      }),
+  };
+}
+
 /** Sessions for one interview, enriched with the student's SOU name/roll. */
-export async function listSessions(tenantId: string, token: string, interviewId: string) {
+export async function listSessions(tenantId: string, token: string, interviewId: string, scope: UserScope | null = null) {
   const interview = await prisma.prMockInterview.findFirst({ where: { id: interviewId, tenant_id: tenantId }, select: { id: true, name: true } });
   if (!interview) throw new NotFoundError('Mock interview', 'PR_MOCK_NOT_FOUND');
   const sessions = await prisma.prMockSession.findMany({
@@ -107,7 +156,7 @@ export async function listSessions(tenantId: string, token: string, interviewId:
   const students = await fetchAllStudents(tenantId).catch(() => new Map());
   return {
     interview: { id: interview.id, name: interview.name },
-    data: sessions.map((s) => {
+    data: sessions.filter((s) => inScopeStudent(students.get(s.student_id), scope)).map((s) => {
       const at = attrsOf(students.get(s.student_id));
       return {
         id: s.id,

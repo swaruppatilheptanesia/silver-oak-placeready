@@ -223,3 +223,29 @@ export async function deleteVideo(id: string, tenantId: string) {
   await prisma.prPracticeVideo.delete({ where: { id } });
   return { success: true };
 }
+
+/**
+ * Record a student's viewing of a practice video (SR 44). One row per (student, video): progress only
+ * ever moves forward, `completed` sticks once true (or at ≥ 90%), and a call starting from 0% after an
+ * earlier view counts as a re-watch.
+ */
+export async function recordVideoProgress(tenantId: string, studentId: string, videoId: string, input: { progress_pct: number; completed?: boolean }) {
+  await requireVideo(videoId, tenantId);
+  const done = input.completed === true || input.progress_pct >= 90;
+  const existing = await prisma.prVideoView.findUnique({ where: { student_id_video_id: { student_id: studentId, video_id: videoId } } });
+  const now = new Date();
+  const row = existing
+    ? await prisma.prVideoView.update({
+        where: { id: existing.id },
+        data: {
+          progress_pct: Math.max(existing.progress_pct, input.progress_pct),
+          completed: existing.completed || done,
+          views: input.progress_pct === 0 ? existing.views + 1 : existing.views,
+          last_viewed_at: now,
+        },
+      })
+    : await prisma.prVideoView.create({
+        data: { tenant_id: tenantId, student_id: studentId, video_id: videoId, progress_pct: input.progress_pct, completed: done, first_viewed_at: now, last_viewed_at: now },
+      });
+  return { progress_pct: row.progress_pct, completed: row.completed, views: row.views };
+}

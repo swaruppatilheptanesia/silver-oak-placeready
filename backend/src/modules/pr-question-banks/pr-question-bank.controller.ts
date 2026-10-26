@@ -101,3 +101,11 @@ export async function copyQuestions(req: Request, res: Response, next: NextFunct
     next(err);
   }
 }
+
+export async function reorderMandatory(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json(await service.reorderMandatory(param(req, 'id')!, req.user!.tenant_id, req.validated!.body as any));
+  } catch (err) {
+    next(err);
+  }
+}
