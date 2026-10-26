@@ -146,6 +146,7 @@ export default function AssessmentBuilderTab() {
   const [preview, setPreview] = useState(false);
   const [duration, setDuration] = useState(60);
   const [cutoff, setCutoff] = useState(40);
+  const [maxViolations, setMaxViolations] = useState(3); // SR 39: auto-submit after N app switches (0 = log only)
   const [neg, setNeg] = useState(false);
   const [negVal, setNegVal] = useState(0.25);
   const [shuffleQ, setShuffleQ] = useState(true);
@@ -176,6 +177,7 @@ export default function AssessmentBuilderTab() {
     module_key: category.trim() || undefined,
     duration_min: Math.max(1, Math.min(600, duration)),
     cutoff: Math.max(0, Math.min(100, cutoff)),
+    max_violations: Math.max(0, Math.min(20, maxViolations)),
     sections: sections.map((s, si) => ({
       name: s.name.trim() || `Section ${si + 1}`,
       sort_order: si,
@@ -317,6 +319,10 @@ export default function AssessmentBuilderTab() {
             <label className="text-[11.5px] font-semibold text-foreground">Duration (min)<input value={duration} onChange={(e) => setDuration(+e.target.value || 0)} className="mt-1.5 h-10 w-full rounded-[9px] border-[1.5px] border-input bg-background px-3 font-mono text-[13px] outline-none" /></label>
             <label className="text-[11.5px] font-semibold text-foreground">Cut-off (%)<input value={cutoff} onChange={(e) => setCutoff(+e.target.value || 0)} className="mt-1.5 h-10 w-full rounded-[9px] border-[1.5px] border-input bg-background px-3 font-mono text-[13px] outline-none" /></label>
           </div>
+          <label className="mb-3.5 block text-[11.5px] font-semibold text-foreground">Max app switches
+            <input type="number" min={0} max={20} value={maxViolations} onChange={(e) => setMaxViolations(Math.max(0, Math.min(20, Math.floor(+e.target.value) || 0)))} className="mt-1.5 h-10 w-full rounded-[9px] border-[1.5px] border-input bg-background px-3 font-mono text-[13px] outline-none" />
+            <span className="mt-1 block text-[10.5px] font-normal text-muted-foreground">Proctoring: copy-paste is always blocked. Leaving the app is logged with a warning; at this count the test submits automatically. 0 = warn and log only.</span>
+          </label>
           <label className="mb-3.5 block text-[11.5px] font-semibold text-foreground">Practice category<input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="e.g. Aptitude, Technical, Psychometric" className="mt-1.5 h-10 w-full rounded-[9px] border-[1.5px] border-input bg-background px-3 text-[13px] outline-none" /><span className="mt-1 block text-[10.5px] font-normal text-muted-foreground">Groups this test in the student Practice hub. Leave blank for “General Practice”.</span></label>
           <div className="flex flex-col">
             <Toggle label="Negative marking" sub="Deduct on wrong answers" on={neg} onToggle={() => setNeg((v) => !v)} />

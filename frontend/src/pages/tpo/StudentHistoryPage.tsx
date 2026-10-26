@@ -9,6 +9,7 @@ import { Link, useLocation, useParams } from "react-router-dom";
 import { toast } from "sonner";
 import { ArrowLeft, ChevronDown, ChevronRight, FileSpreadsheet, FileText, Loader2 } from "lucide-react";
 import { PageContainer, EmptyState } from "@/components/pr/kit";
+import { ProctorViolations } from "@/components/pr/ProctorViolations";
 import { bandColor, scoreColor } from "@/lib/readinessColors";
 import { reportsService, type HistoryAttempt, type StudentHistory } from "@/services/placereadyService";
 
@@ -55,6 +56,11 @@ function AttemptRow({ a }: { a: HistoryAttempt }) {
         <td className="py-2 text-right font-mono font-bold" style={{ color: a.score !== null ? scoreColor(a.score) : undefined }}>{a.score ?? "—"}</td>
         <td className="py-2 pl-4 text-[11.5px] text-muted-foreground">
           {nums.map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(" · ")}
+          {a.type === "test" && (a.violation_count || a.violations?.length || a.submit_reason === "violations") ? (
+            <div className="mt-1">
+              <ProctorViolations count={a.violation_count} violations={a.violations} submitReason={a.submit_reason} />
+            </div>
+          ) : null}
           {hasMore && (
             <button onClick={() => setOpen((o) => !o)} className="ml-2 inline-flex items-center gap-0.5 font-semibold text-primary">
               {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />} {a.transcript?.length ? "Transcript & feedback" : "Details"}
@@ -242,7 +248,7 @@ export default function StudentHistoryPage() {
           <div className="text-sm font-bold text-foreground">Practice</div>
           {h.practice.attempts.length === 0 && h.practice.videos.length === 0 && <p className="mt-2 text-[12px] text-muted-foreground">No practice activity yet.</p>}
           {h.practice.attempts.map((a, i) => (
-            <div key={i} className="mt-2 flex justify-between gap-2 text-[12.5px]"><span className="text-foreground">{a.test} <span className="text-muted-foreground">· {a.category}</span></span><span className="font-mono">{a.pct ?? "—"}% · {fmt(a.at)}</span></div>
+            <div key={i} className="mt-2 flex justify-between gap-2 text-[12.5px]"><span className="text-foreground">{a.test} <span className="text-muted-foreground">· {a.category}</span>{(a.violation_count || a.submit_reason === "violations") ? <span className="ml-2"><ProctorViolations count={a.violation_count} submitReason={a.submit_reason} /></span> : null}</span><span className="font-mono">{a.pct ?? "—"}% · {fmt(a.at)}</span></div>
           ))}
           {h.practice.videos.length > 0 && <div className="mt-4 text-[12px] font-semibold text-foreground">Videos watched</div>}
           {h.practice.videos.map((v, i) => (

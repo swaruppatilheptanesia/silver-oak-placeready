@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../core/auth.dart';
 import '../core/pr_service.dart';
+import '../core/test_proctor.dart';
 import '../mock/assessment_fixtures.dart';
 import '../theme.dart';
 import '../widgets/pr_widgets.dart';
@@ -47,6 +48,14 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
   bool _submitting = false;
   AttemptResultDto? _serverResult;
 
+  // Proctoring (SR 39) — app switches count toward the stage's limit; blocked pastes are only logged.
+  AppSwitchWatcher? _watcher;
+  int _violations = 0;
+  int? _serverMax; // limit confirmed by the server (falls back to the definition's)
+  bool _autoSubmitted = false;
+  DateTime? _lastPasteReport;
+  int get _maxViolations => _serverMax ?? _asm.maxViolations;
+
   bool get _isLive => widget.assessmentId != null;
   AsmMetaX get _asm => _isLive ? (_def ?? widget.assessment) : widget.assessment;
   List<AItem> get _flat => _asm.flat;
@@ -54,6 +63,7 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
   @override
   void initState() {
     super.initState();
+    _watcher = AppSwitchWatcher(onReturn: _onAppSwitch);
     if (_isLive) {
       _pr = PrService(context.read<AuthController>().prApi.dio);
       _loadDefinition();
@@ -84,6 +94,7 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
   @override
   void dispose() {
     _timer?.cancel();
+    _watcher?.dispose();
     super.dispose();
   }
 
@@ -105,20 +116,22 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
       _seconds = _asm.durationMin * 60;
       _phase = _Phase.run;
     });
+    _watcher?.active = true;
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       setState(() => _seconds = _seconds > 0 ? _seconds - 1 : 0);
-      if (_seconds == 0) _submit();
+      if (_seconds == 0) _submit(reason: 'timeout');
     });
   }
 
-  Future<void> _submit() async {
+  Future<void> _submit({String reason = 'manual'}) async {
     _timer?.cancel();
+    _watcher?.active = false;
     if (_isLive) {
       if (_submitting) return;
       setState(() => _submitting = true);
       try {
-        final result = await _pr!.submitAttempt(widget.assessmentId!, _attemptId!, _resp);
+        final result = await _pr!.submitAttempt(widget.assessmentId!, _attemptId!, _resp, submitReason: reason);
         if (!mounted) return;
         setState(() {
           _serverResult = result;
@@ -128,6 +141,7 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
       } catch (e) {
         if (!mounted) return;
         setState(() => _submitting = false);
+        _watcher?.active = _phase == _Phase.run; // still taking the test → keep proctoring
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(e is PrApiException ? e.message : 'Could not submit — try again.')),
         );
@@ -135,6 +149,97 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
       return;
     }
     setState(() => _phase = _Phase.result);
+  }
+
+  // ---- proctoring (SR 39) ----
+
+  /// The student came back after leaving the app. Logged on the attempt; warns, or auto-submits at the limit.
+  Future<void> _onAppSwitch(int awaySec) async {
+    if (!mounted || _phase != _Phase.run || _submitting) return;
+    setState(() => _violations++);
+    var autoSubmit = _maxViolations > 0 && _violations >= _maxViolations;
+    if (_isLive && _attemptId != null) {
+      try {
+        final ack = await _pr!.reportViolation(widget.assessmentId!, _attemptId!, 'app_switch', awaySec: awaySec);
+        if (!mounted) return;
+        setState(() {
+          _violations = ack.count > _violations ? ack.count : _violations;
+          _serverMax = ack.max;
+        });
+        autoSubmit = ack.autoSubmit || (_maxViolations > 0 && _violations >= _maxViolations);
+      } catch (_) {
+        // Offline: keep the local count — the limit still applies.
+      }
+    }
+    if (!mounted || _phase != _Phase.run) return;
+    if (autoSubmit) {
+      setState(() => _autoSubmitted = true);
+      await _submit(reason: 'violations');
+      return;
+    }
+    _showLeftWarning();
+  }
+
+  void _showLeftWarning() {
+    final max = _maxViolations;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: const Icon(Icons.warning_amber_rounded, color: PRColors.secondary, size: 32),
+        title: Text(max > 0 ? 'Warning $_violations of $max' : 'You left the test'),
+        content: Text(
+          max > 0
+              ? 'You left the test app. This is recorded for your TPO. If you leave $max time${max == 1 ? '' : 's'}, the test is submitted automatically.'
+              : 'You left the test app. This is recorded and visible to your TPO.',
+          style: const TextStyle(fontSize: 13, height: 1.5),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            style: FilledButton.styleFrom(backgroundColor: PRColors.primary, foregroundColor: Colors.white),
+            child: const Text('Continue test'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// A paste into an answer was blocked. Logged for staff (throttled), never counted toward the limit.
+  void _onPasteBlocked() {
+    if (!mounted || _phase != _Phase.run) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(content: Text('Paste is disabled during the test.'), duration: Duration(seconds: 2)));
+    final now = DateTime.now();
+    if (_lastPasteReport != null && now.difference(_lastPasteReport!).inSeconds < 3) return;
+    _lastPasteReport = now;
+    if (_isLive && _attemptId != null) {
+      unawaited(_pr!.reportViolation(widget.assessmentId!, _attemptId!, 'paste_blocked').then((_) {}, onError: (_) {}));
+    }
+  }
+
+  /// Leaving mid-test (Exit / system back) submits the attempt — an abandoned attempt still uses one up.
+  Future<void> _confirmExit() async {
+    if (_submitting) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Submit and exit?'),
+        content: Text(
+          '$_answered of ${_flat.length} answered. Leaving now submits your test — you can\'t come back to this attempt.',
+          style: const TextStyle(fontSize: 13, height: 1.5),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep going')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: PRColors.primary, foregroundColor: Colors.white),
+            child: const Text('Submit & exit'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted && _phase == _Phase.run) await _submit();
   }
 
   void _set(String qid, Map<String, dynamic> patch) {
@@ -151,15 +256,21 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: PRColors.background,
-      body: SafeArea(
-        child: switch (_phase) {
-          _Phase.loading => _loadingOrError(),
-          _Phase.intro => _intro(),
-          _Phase.run => _run(),
-          _Phase.result => _isLive && _serverResult != null ? _resultLive(_serverResult!) : _result(),
-        },
+    return PopScope(
+      canPop: _phase != _Phase.run,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _confirmExit();
+      },
+      child: Scaffold(
+        backgroundColor: PRColors.background,
+        body: SafeArea(
+          child: switch (_phase) {
+            _Phase.loading => _loadingOrError(),
+            _Phase.intro => _intro(),
+            _Phase.run => _run(),
+            _Phase.result => _isLive && _serverResult != null ? _resultLive(_serverResult!) : _result(),
+          },
+        ),
       ),
     );
   }
@@ -219,7 +330,21 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
           child: const Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Icon(Icons.info_outline, size: 18, color: PRColors.accentFg),
             SizedBox(width: 10),
-            Expanded(child: Text('One timed attempt. Answers auto-save as you go — objective questions are scored instantly; written, coding and spoken answers are sent for AI or faculty evaluation.', style: TextStyle(fontSize: 12, color: PRColors.foreground, height: 1.5))),
+            Expanded(child: Text('One timed attempt. Objective questions are scored instantly; written, coding and spoken answers are sent for AI or faculty evaluation.', style: TextStyle(fontSize: 12, color: PRColors.foreground, height: 1.5))),
+          ]),
+        ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
+          decoration: BoxDecoration(color: PRColors.secondary.withValues(alpha: 0.07), border: Border.all(color: PRColors.secondary.withValues(alpha: 0.25)), borderRadius: BorderRadius.circular(12)),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Icon(Icons.shield_outlined, size: 18, color: PRColors.secondary),
+            const SizedBox(width: 10),
+            Expanded(child: Text(
+              'Proctored test: copy-paste is disabled, and leaving the app is recorded for your TPO.'
+              '${_asm.maxViolations > 0 ? ' After ${_asm.maxViolations} time${_asm.maxViolations == 1 ? '' : 's'}, the test is submitted automatically.' : ''}',
+              style: const TextStyle(fontSize: 12, color: PRColors.foreground, height: 1.5),
+            )),
           ]),
         ),
         const SizedBox(height: 22),
@@ -237,8 +362,16 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
         decoration: const BoxDecoration(color: PRColors.card, border: Border(bottom: BorderSide(color: PRColors.border))),
         child: Column(children: [
           Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-            TextButton.icon(onPressed: () => Navigator.pop(context), icon: const Icon(Icons.arrow_back, size: 16), label: const Text('Exit'), style: TextButton.styleFrom(foregroundColor: PRColors.muted, padding: EdgeInsets.zero)),
-            Row(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.schedule, size: 16, color: PRColors.foreground), const SizedBox(width: 6), Text(_clock, style: PR.mono(15))]),
+            TextButton.icon(onPressed: _confirmExit, icon: const Icon(Icons.arrow_back, size: 16), label: const Text('Exit'), style: TextButton.styleFrom(foregroundColor: PRColors.muted, padding: EdgeInsets.zero)),
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              if (_violations > 0) ...[
+                Pill.tone(_maxViolations > 0 ? '$_violations/$_maxViolations warnings' : '$_violations left', PRColors.secondary),
+                const SizedBox(width: 10),
+              ],
+              const Icon(Icons.schedule, size: 16, color: PRColors.foreground),
+              const SizedBox(width: 6),
+              Text(_clock, style: PR.mono(15)),
+            ]),
           ]),
           const SizedBox(height: 8),
           Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
@@ -259,7 +392,7 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
           Expanded(child: Text(q.prompt, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: PRColors.foreground, height: 1.45))),
         ]),
         const SizedBox(height: 16),
-        QuestionRenderer(key: ValueKey(q.qid), q: q, resp: _resp[q.qid] ?? const {}, onSet: (patch) => _set(q.qid, patch)),
+        QuestionRenderer(key: ValueKey(q.qid), q: q, resp: _resp[q.qid] ?? const {}, onSet: (patch) => _set(q.qid, patch), onPasteBlocked: _onPasteBlocked),
         const SizedBox(height: 22),
         const Divider(color: PRColors.border),
         const SizedBox(height: 12),
@@ -352,6 +485,12 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
           const SizedBox(height: 16),
           for (final s in _asm.sections) ...[_secBreak(s.name, secAgg[s.name]), const SizedBox(height: 11)],
         ])),
+        if (_autoSubmitted || _violations > 0) ...[
+          const SizedBox(height: 14),
+          _proctorNote(_autoSubmitted
+              ? 'Submitted automatically — you left the app $_violations time${_violations == 1 ? '' : 's'}.'
+              : 'You left the app $_violations time${_violations == 1 ? '' : 's'} during this test.'),
+        ],
         if (hasPending) ...[
           const SizedBox(height: 14),
           Container(
@@ -415,6 +554,14 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
           const SizedBox(height: 16),
           for (final s in r.sections) ...[_secBar(s.name, s.possible > 0 ? s.pct / 100 : null), const SizedBox(height: 11)],
         ])),
+        if (r.submitReason == 'violations' || r.violationCount > 0) ...[
+          const SizedBox(height: 14),
+          _proctorNote(
+            r.submitReason == 'violations'
+                ? 'Submitted automatically — you left the app ${r.violationCount} time${r.violationCount == 1 ? '' : 's'}.'
+                : 'You left the app ${r.violationCount} time${r.violationCount == 1 ? '' : 's'} during this test. This is visible to your TPO.',
+          ),
+        ],
         if (r.hasPending) ...[
           const SizedBox(height: 14),
           Container(
@@ -451,6 +598,16 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
       ClipRRect(borderRadius: BorderRadius.circular(999), child: LinearProgressIndicator(value: has ? frac : 0, minHeight: 7, backgroundColor: PRColors.muted.withValues(alpha: 0.35), color: PRColors.primary)),
     ]);
   }
+
+  Widget _proctorNote(String text) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
+        decoration: BoxDecoration(color: PRColors.secondary.withValues(alpha: 0.07), border: Border.all(color: PRColors.secondary.withValues(alpha: 0.25)), borderRadius: BorderRadius.circular(12)),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Icon(Icons.shield_outlined, size: 18, color: PRColors.secondary),
+          const SizedBox(width: 10),
+          Expanded(child: Text(text, style: const TextStyle(fontSize: 12, color: PRColors.foreground, height: 1.5))),
+        ]),
+      );
 
   Widget _chip(String text, {bool primary = false}) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),

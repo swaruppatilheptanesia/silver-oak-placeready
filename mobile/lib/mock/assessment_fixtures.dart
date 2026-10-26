@@ -237,7 +237,15 @@ class AsmMetaX {
   final int durationMin;
   final int cutoff; // percent
   final List<AsmSection> sections;
-  const AsmMetaX({required this.name, required this.durationMin, required this.cutoff, required this.sections});
+  /// SR 39 proctoring: auto-submit after this many app switches (0 = warn + log only).
+  final int maxViolations;
+  const AsmMetaX({
+    required this.name,
+    required this.durationMin,
+    required this.cutoff,
+    required this.sections,
+    this.maxViolations = 3,
+  });
 
   List<AItem> get flat => [for (final s in sections) ...s.questions];
   int get totalMarks => flat.fold(0, (a, q) => a + q.marks);

@@ -93,6 +93,24 @@ export async function submitAttempt(req: Request, res: Response, next: NextFunct
   }
 }
 
+/** POST /pr/assessments/:id/attempts/:attemptId/violations — log a proctoring event (SR 39). */
+export async function reportViolation(req: Request, res: Response, next: NextFunction) {
+  try {
+    const studentId = requireStudentId(req);
+    res.json(
+      await service.reportViolation(
+        param(req, 'id')!,
+        param(req, 'attemptId')!,
+        req.user!.tenant_id,
+        studentId,
+        req.validated!.body as any,
+      ),
+    );
+  } catch (err) {
+    next(err);
+  }
+}
+
 /** GET /pr/assessments/attempts/:attemptId — the stored scored result. */
 export async function getAttemptResult(req: Request, res: Response, next: NextFunction) {
   try {

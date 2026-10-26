@@ -10,6 +10,7 @@ import type { UserScope } from '../../shared/utils/user-scope';
 import { assertStudentInScope, attrsOf, bandFor, pillarFor, type PillarScore } from '../pr-readiness/pr-readiness.service';
 import { skillBreakdown } from './report-skills';
 import { readSummaries } from './ai-summary';
+import { violationLog, type ProctorViolation } from '../pr-assessments/pr-assessment.service';
 
 type Transcript = { role: string; text: string; ts?: string | number }[];
 
@@ -26,6 +27,10 @@ export interface HistoryAttempt {
   transcript?: Transcript;
   duration_sec?: number | null;
   notes?: string | null;
+  // SR 39 proctoring (tests only)
+  violation_count?: number;
+  violations?: ProctorViolation[];
+  submit_reason?: string | null;
 }
 
 async function safe<T>(label: string, fn: () => Promise<T>, fallback: T): Promise<T> {
@@ -56,7 +61,7 @@ export async function buildStudentHistory(tenantId: string, studentId: string, s
     prisma.prAttempt.findMany({
       where: { tenant_id: tenantId, student_id: studentId },
       orderBy: { started_at: 'asc' },
-      select: { id: true, assessment_id: true, drive_id: true, status: true, started_at: true, submitted_at: true, earned: true, possible: true, pct: true, band: true, passed: true, section_breakdown: true },
+      select: { id: true, assessment_id: true, drive_id: true, status: true, started_at: true, submitted_at: true, earned: true, possible: true, pct: true, band: true, passed: true, section_breakdown: true, violation_count: true, violations: true, submit_reason: true },
     }),
     prisma.prInterviewSession.findMany({
       where: { tenant_id: tenantId, student_id: studentId },
@@ -125,6 +130,9 @@ export async function buildStudentHistory(tenantId: string, studentId: string, s
               band: a.band,
               passed: a.passed,
               breakdown: { earned: a.earned, possible: a.possible, sections: a.section_breakdown },
+              violation_count: a.violation_count,
+              violations: violationLog(a.violations),
+              submit_reason: a.submit_reason,
             }),
           );
         for (const s of sessions.filter((x) => x.drive_id === d.id && x.module_key === key)) {
@@ -227,7 +235,7 @@ export async function buildStudentHistory(tenantId: string, studentId: string, s
     practice: {
       attempts: attempts
         .filter((x) => !x.drive_id && (x.status === 'submitted' || x.status === 'graded'))
-        .map((x) => ({ test: assessmentOf.get(x.assessment_id)?.name ?? 'Practice test', category: assessmentOf.get(x.assessment_id)?.module_key ?? 'General Practice', pct: x.pct, band: x.band, passed: x.passed, at: x.submitted_at })),
+        .map((x) => ({ test: assessmentOf.get(x.assessment_id)?.name ?? 'Practice test', category: assessmentOf.get(x.assessment_id)?.module_key ?? 'General Practice', pct: x.pct, band: x.band, passed: x.passed, at: x.submitted_at, violation_count: x.violation_count, submit_reason: x.submit_reason })),
       videos: views.map((v) => ({ title: videoOf.get(v.video_id)?.title ?? 'Video', duration: videoOf.get(v.video_id)?.duration ?? null, progress_pct: v.progress_pct, completed: v.completed, views: v.views, last_viewed_at: v.last_viewed_at })),
       skills: practiceSkills.get(studentId) ?? [],
     },

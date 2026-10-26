@@ -9,7 +9,7 @@ import { logger } from '../../config/logger';
 import { checkModuleSupply, ensureDrivePapers, type BankSource, type SupplyIssue, type SupplyModule } from './drive-paper';
 import { buildStudentStages, loadLatestResets, loadUnlocks, needsManualUnlock, normalizeScoreRule } from './stage-lock';
 import { driveReadinessMap } from './my-drive-report';
-import { applyManualGrades, attemptsAllowed, reopenManualGrades } from '../pr-assessments/pr-assessment.service';
+import { applyManualGrades, attemptsAllowed, reopenManualGrades, violationLog, type ProctorViolation } from '../pr-assessments/pr-assessment.service';
 import type {
   QueryDrivesInput,
   CreateDriveInput,
@@ -200,6 +200,7 @@ function moduleCreateData(tenantId: string, driveId: string, m: BuilderModuleInp
     // AI rounds always need a manual unlock (saves AI credits); stored so the setting reads back truthfully.
     unlock_mode: m.kind === 'ai' ? 'manual' : m.unlock_mode,
     score_rule: m.score_rule,
+    max_violations: m.max_violations,
     sort_order: m.sort_order ?? index,
     test_type_id: m.test_type_id ?? null,
   };
@@ -477,6 +478,7 @@ export async function duplicateDrive(id: string, tenantId: string, userId: strin
           auto_only: m.auto_only,
           unlock_mode: m.unlock_mode,
           score_rule: m.score_rule,
+          max_violations: m.max_violations,
           sort_order: m.sort_order,
           test_type_id: m.test_type_id,
         })),
@@ -852,7 +854,18 @@ export async function getStudentAttempts(id: string, studentId: string, tenantId
     ? await prisma.prAttempt.findMany({
         where: { tenant_id: tenantId, student_id: studentId, assessment_id: { in: papers.map((p) => p.id) } },
         orderBy: { started_at: 'asc' },
-        select: { id: true, assessment_id: true, status: true, pct: true, started_at: true, submitted_at: true, review_pending: true },
+        select: {
+          id: true,
+          assessment_id: true,
+          status: true,
+          pct: true,
+          started_at: true,
+          submitted_at: true,
+          review_pending: true,
+          violation_count: true,
+          violations: true,
+          submit_reason: true,
+        },
       })
     : [];
   const INTERVIEW_CONSUMING = new Set(['active', 'completed', 'scored', 'expired']);
@@ -867,7 +880,19 @@ export async function getStudentAttempts(id: string, studentId: string, tenantId
       const lastReset = stageResets.length ? stageResets[stageResets.length - 1].created_at : null;
       const counts = (at: Date) => !lastReset || at > lastReset;
 
-      let rows: { id: string; no: number; started_at: Date; finished_at: Date | null; score: number | null; status: string; counted: boolean }[] = [];
+      let rows: {
+        id: string;
+        no: number;
+        started_at: Date;
+        finished_at: Date | null;
+        score: number | null;
+        status: string;
+        counted: boolean;
+        // SR 39 proctoring (test stages only)
+        violation_count?: number;
+        violations?: ProctorViolation[];
+        submit_reason?: string | null;
+      }[] = [];
       if (m.kind === 'ai') {
         rows = sessions
           .filter((x) => x.module_key === m.key && INTERVIEW_CONSUMING.has(x.status))
@@ -884,6 +909,9 @@ export async function getStudentAttempts(id: string, studentId: string, tenantId
             score: a.status === 'graded' ? a.pct : null,
             status: a.status === 'submitted' && a.review_pending > 0 ? 'pending_review' : a.status,
             counted: counts(a.started_at),
+            violation_count: a.violation_count,
+            violations: violationLog(a.violations),
+            submit_reason: a.submit_reason,
           }));
       }
       return {
@@ -893,6 +921,7 @@ export async function getStudentAttempts(id: string, studentId: string, tenantId
         score_rule: normalizeScoreRule(m.score_rule),
         attempts_allowed: m.kind === 'manual' ? null : attemptsAllowed(m.attempts),
         attempts_used: rows.filter((r) => r.counted).length,
+        max_violations: m.kind === 'auto' ? m.max_violations : null,
         status: result?.status ?? 'notStarted',
         score: result?.score ?? null,
         unlock: unlock ? { reason: unlock.reason, by: unlock.granted_by_name, at: unlock.created_at } : null,

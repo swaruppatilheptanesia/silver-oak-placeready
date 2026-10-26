@@ -92,15 +92,32 @@ class PrService {
   Future<AttemptResultDto> submitAttempt(
     String assessmentId,
     String attemptId,
-    Map<String, Map<String, dynamic>> responses,
-  ) async {
+    Map<String, Map<String, dynamic>> responses, {
+    String submitReason = 'manual', // manual | timeout | violations (SR 39)
+  }) async {
     final normalized = responses.map((qid, cap) => MapEntry(qid, _normalizeCapture(cap)));
     final res = await _dio.post(
       '/pr/assessments/$assessmentId/attempts/$attemptId/submit',
-      data: {'responses': normalized},
+      data: {'responses': normalized, 'submit_reason': submitReason},
     );
     _ensureOk(res);
     return AttemptResultDto.fromJson(Map<String, dynamic>.from(res.data as Map));
+  }
+
+  /// SR 39 proctoring — log an app switch / blocked paste on the open attempt. The server count is
+  /// authoritative; `autoSubmit` means the limit was reached and the player must submit now.
+  Future<ViolationAck> reportViolation(String assessmentId, String attemptId, String type, {int? awaySec}) async {
+    final res = await _dio.post(
+      '/pr/assessments/$assessmentId/attempts/$attemptId/violations',
+      data: {'type': type, 'at': DateTime.now().toUtc().toIso8601String(), 'away_sec': ?awaySec},
+    );
+    _ensureOk(res);
+    final m = Map<String, dynamic>.from(res.data as Map);
+    return ViolationAck(
+      count: (m['count'] as num?)?.toInt() ?? 0,
+      max: (m['max'] as num?)?.toInt() ?? 0,
+      autoSubmit: m['auto_submit'] == true,
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -335,6 +352,7 @@ class PrService {
       name: (json['name'] as String?) ?? 'Assessment',
       durationMin: (json['duration_min'] as num?)?.toInt() ?? 20,
       cutoff: (json['cutoff'] as num?)?.toInt() ?? 60,
+      maxViolations: ((json['proctoring'] as Map?)?['max_violations'] as num?)?.toInt() ?? 3,
       sections: sections.map((s) {
         final sm = Map<String, dynamic>.from(s as Map);
         final name = (sm['name'] as String?) ?? 'Section';
@@ -674,6 +692,8 @@ class AttemptResultDto {
   final int reviewN;
   final bool hasPending;
   final List<SectionResultDto> sections;
+  final int violationCount; // SR 39: app switches during the attempt
+  final String? submitReason; // manual | timeout | violations
 
   AttemptResultDto({
     required this.attemptId,
@@ -689,6 +709,8 @@ class AttemptResultDto {
     required this.reviewN,
     required this.hasPending,
     required this.sections,
+    this.violationCount = 0,
+    this.submitReason,
   });
 
   factory AttemptResultDto.fromJson(Map<String, dynamic> j) => AttemptResultDto(
@@ -707,7 +729,17 @@ class AttemptResultDto {
         sections: ((j['sections'] as List?) ?? const [])
             .map((s) => SectionResultDto.fromJson(Map<String, dynamic>.from(s as Map)))
             .toList(),
+        violationCount: (j['violation_count'] as num?)?.toInt() ?? 0,
+        submitReason: j['submit_reason'] as String?,
       );
+}
+
+/// Server reply to a proctoring event (SR 39).
+class ViolationAck {
+  final int count;
+  final int max;
+  final bool autoSubmit;
+  const ViolationAck({required this.count, required this.max, required this.autoSubmit});
 }
 
 /// A practice video.

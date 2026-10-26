@@ -4,9 +4,10 @@ import { toast } from "sonner";
 import {
   Search, Plus, ArrowLeft, ArrowRight, Check, Pencil, ChevronUp, ChevronDown,
   Clock, Users, Send, Target, Copy, X, Play, Sparkles, FileText, Loader2, ChevronRight, Trash2, Lock,
-  AlertTriangle, Database,
+  AlertTriangle, Database, ShieldAlert,
 } from "lucide-react";
 import { PageContainer } from "@/components/pr/kit";
+import { ProctorViolations } from "@/components/pr/ProctorViolations";
 import { Pager, useDebouncedValue } from "@/components/pr/Pager";
 import { JD_FIELD_DEFS, SAMPLE_JD_TEXT, type JdConfidence } from "@/mock/drivesFixtures";
 import {
@@ -215,6 +216,8 @@ interface BuilderModule {
   /** auto = opens when earlier gates are cleared; manual = admin unlocks per student. AI is always manual. */
   unlockMode: UnlockMode;
   scoreRule: ScoreRule;
+  /** Auto only — SR 39 proctoring: auto-submit after N app switches (0 = warn + log only). */
+  maxViolations: number;
   /** The source test type (master) id — UI-only, for scoping the bank picker + preventing duplicates. */
   testTypeId?: string;
 }
@@ -368,6 +371,29 @@ function AttemptsInput({ value, onChange }: { value: number; onChange: (v: numbe
   );
 }
 
+/** SR 39 proctoring default — matches the backend column default. */
+const DEFAULT_MAX_VIOLATIONS = 3;
+
+/** Proctoring limit (0–20): the test auto-submits after this many app switches; 0 = warn + log only. */
+function MaxViolationsInput({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+  return (
+    <span className="flex items-center gap-1.5" title="Copy-paste is always blocked in tests. Each time the student leaves the app it is logged and they're warned; at this count the test submits automatically. 0 = warn and log only.">
+      <ShieldAlert size={13} /> Max app switches
+      <input
+        type="number"
+        min={0}
+        max={20}
+        value={value}
+        onChange={(e) => {
+          const n = Math.floor(Number(e.target.value));
+          onChange(e.target.value === "" || !Number.isFinite(n) ? 0 : Math.min(20, Math.max(0, n)));
+        }}
+        className="h-8 w-14 rounded-md border-[1.5px] border-input bg-background text-center font-mono text-xs"
+      />
+    </span>
+  );
+}
+
 type VideoDurationBucket = "any" | "short" | "medium" | "long";
 
 /** "12:30" / "1:02:00" / "15" (minutes) → minutes; null when unparseable. */
@@ -434,6 +460,7 @@ function toBuilderModule(m: DriveModule): BuilderModule {
     autoOnly: m.auto_only,
     unlockMode: m.kind === "ai" ? "manual" : m.unlock_mode ?? "auto",
     scoreRule: m.score_rule ?? "highest",
+    maxViolations: m.max_violations ?? DEFAULT_MAX_VIOLATIONS,
     testTypeId: m.test_type_id ?? undefined,
   };
 }
@@ -587,6 +614,7 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
         autoOnly: true,
         unlockMode: kind === "ai" ? "manual" : "auto",
         scoreRule: "highest",
+        maxViolations: DEFAULT_MAX_VIOLATIONS,
         testTypeId: tt.id,
       },
     ]);
@@ -690,6 +718,7 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
       auto_only: m.kind === "manual" ? false : m.kind === "ai" ? true : m.autoOnly,
       unlock_mode: m.kind === "ai" ? "manual" : m.unlockMode,
       score_rule: m.scoreRule,
+      max_violations: m.kind === "auto" ? m.maxViolations : DEFAULT_MAX_VIOLATIONS,
       sort_order: i,
       test_type_id: m.testTypeId ?? null,
     }));
@@ -738,7 +767,7 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
   const banks = banksQuery.data ?? [];
   const reviewMods = activeMods.map((m) => {
     const bits: string[] = [];
-    if (m.kind === "auto") { bits.push(`${totalQuestions(m)} questions${m.sources.length > 1 ? ` (${m.sources.map((src) => `${banks.find((b) => b.id === src.bankId)?.name ?? "bank"} ${src.numQ}`).join(" → ")})` : ""}`, `${m.timeMin} min`, mixPreset(m.mix) === "mix" ? `${m.mix.easy}/${m.mix.medium}/${m.mix.hard} E·M·H` : `All ${mixPreset(m.mix)}`, m.attempts >= LEGACY_UNLIMITED_ATTEMPTS ? "Unlimited attempts (old drive)" : `${m.attempts} attempt${m.attempts === 1 ? "" : "s"}`); if (m.autoOnly) bits.push("Auto-graded only"); }
+    if (m.kind === "auto") { bits.push(`${totalQuestions(m)} questions${m.sources.length > 1 ? ` (${m.sources.map((src) => `${banks.find((b) => b.id === src.bankId)?.name ?? "bank"} ${src.numQ}`).join(" → ")})` : ""}`, `${m.timeMin} min`, mixPreset(m.mix) === "mix" ? `${m.mix.easy}/${m.mix.medium}/${m.mix.hard} E·M·H` : `All ${mixPreset(m.mix)}`, m.attempts >= LEGACY_UNLIMITED_ATTEMPTS ? "Unlimited attempts (old drive)" : `${m.attempts} attempt${m.attempts === 1 ? "" : "s"}`); if (m.autoOnly) bits.push("Auto-graded only"); bits.push(m.maxViolations > 0 ? `Auto-submit after ${m.maxViolations} app switch${m.maxViolations === 1 ? "" : "es"}` : "App switches logged only"); }
     else if (m.kind === "ai") bits.push(`${m.timeMin} min`, "Uses drive JD + candidate resume");
     else bits.push("Manual scoring");
     if (m.kind !== "manual") bits.push(`${SCORE_RULE_LABEL[m.scoreRule]} score counts`);
@@ -991,6 +1020,7 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
                             </span>
                             <ScoreRuleSelect value={m.scoreRule} onChange={(scoreRule) => patch(idx, { scoreRule })} />
                             <UnlockModeSelect value={m.unlockMode} onChange={(unlockMode) => patch(idx, { unlockMode })} />
+                            <MaxViolationsInput value={m.maxViolations} onChange={(maxViolations) => patch(idx, { maxViolations })} />
                           </>
                         )}
                         {m.kind === "ai" && (() => {
@@ -1630,6 +1660,9 @@ function StudentAttemptsDialog({ driveId, student, onClose }: { driveId: string;
                     <div className="mt-1.5 text-[11.5px] text-muted-foreground">
                       {st.attempts_allowed === null ? `${st.attempts_used} used · unlimited (old drive)` : `${st.attempts_used} of ${st.attempts_allowed} attempts used`}
                       {" · "}{SCORE_RULE_LABEL[st.score_rule]} score counts
+                      {st.kind === "auto" && st.max_violations != null && (
+                        <>{" · "}{st.max_violations > 0 ? `auto-submit after ${st.max_violations} app switch${st.max_violations === 1 ? "" : "es"}` : "app switches logged only"}</>
+                      )}
                     </div>
                   )}
                   {st.manual_unlock && (
@@ -1646,7 +1679,7 @@ function StudentAttemptsDialog({ driveId, student, onClose }: { driveId: string;
                   )}
                   {st.attempts.length > 0 && (
                     <table className="mt-2.5 w-full text-[12px]">
-                      <thead><tr className="text-left text-[10.5px] uppercase tracking-wide text-muted-foreground"><th className="py-1">#</th><th>Started</th><th>Finished</th><th>Status</th><th className="text-right">Score</th></tr></thead>
+                      <thead><tr className="text-left text-[10.5px] uppercase tracking-wide text-muted-foreground"><th className="py-1">#</th><th>Started</th><th>Finished</th><th>Status</th>{st.kind === "auto" && <th>Proctoring</th>}<th className="text-right">Score</th></tr></thead>
                       <tbody>
                         {st.attempts.map((a) => (
                           <tr key={a.id} className={cn("border-t border-dashed border-border", !a.counted && "text-muted-foreground")}>
@@ -1654,6 +1687,11 @@ function StudentAttemptsDialog({ driveId, student, onClose }: { driveId: string;
                             <td>{fmtWhen(a.started_at)}</td>
                             <td>{fmtWhen(a.finished_at)}</td>
                             <td>{ATTEMPT_STATUS_LABEL[a.status] ?? a.status}</td>
+                            {st.kind === "auto" && (
+                              <td className="py-1">
+                                <ProctorViolations count={a.violation_count} violations={a.violations} submitReason={a.submit_reason} max={st.max_violations} />
+                              </td>
+                            )}
                             <td className="text-right font-mono">{a.score != null ? `${a.score}%` : "—"}</td>
                           </tr>
                         ))}

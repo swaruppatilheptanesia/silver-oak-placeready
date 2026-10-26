@@ -51,6 +51,8 @@ export const createAssessmentSchema = z.object({
   module_key: z.string().trim().max(60).optional().nullable(),
   duration_min: z.number().int().min(1).max(600).optional().default(20),
   cutoff: z.number().int().min(0).max(100).optional().default(60),
+  // SR 39 proctoring: auto-submit after N app switches (0 = warn + log only).
+  max_violations: z.number().int().min(0).max(20).optional().default(3),
   sections: z.array(sectionInputSchema).min(1),
 });
 
@@ -86,6 +88,16 @@ const answerCaptureSchema = z
 export const submitAttemptSchema = z.object({
   // { [questionId]: <answer-capture map> }
   responses: z.record(z.string(), answerCaptureSchema).optional().default({}),
+  // Why the player submitted (SR 39). The server forces `violations` once the limit is reached.
+  submit_reason: z.enum(['manual', 'timeout', 'violations']).optional(),
+});
+
+/** SR 39 — a proctoring event from the player. Only `app_switch` counts toward the limit. */
+export const VIOLATION_TYPES = ['app_switch', 'paste_blocked'] as const;
+export const reportViolationSchema = z.object({
+  type: z.enum(VIOLATION_TYPES),
+  at: z.coerce.date().optional(),
+  away_sec: z.number().int().min(0).max(86400).optional(),
 });
 
 // ---- Params ----
@@ -101,4 +113,5 @@ export const attemptResultParamSchema = z.object({ attemptId: z.string().uuid() 
 export type CreateAssessmentInput = z.infer<typeof createAssessmentSchema>;
 export type QueryAssessmentsInput = z.infer<typeof queryAssessmentsSchema>;
 export type SubmitAttemptInput = z.infer<typeof submitAttemptSchema>;
+export type ReportViolationInput = z.infer<typeof reportViolationSchema>;
 export type AnswerCapture = z.infer<typeof answerCaptureSchema>;

@@ -262,6 +262,7 @@ model PrDriveModule {
   auto_only      Boolean @default(true) // objective-only vs includes written-for-review
   unlock_mode    String  @default("auto") @db.VarChar(10) // auto | manual (admin unlocks per student). AI modules are always manual (enforced in code).
   score_rule     String  @default("highest") @db.VarChar(10) // highest | average | latest — stage score over all attempts
+  max_violations Int     @default(3) // SR 39 proctoring: auto-submit after N app switches (0 = log only)
   sort_order     Int     @default(0)
 
   drive PrDrive @relation(fields: [drive_id], references: [id], onDelete: Cascade)
@@ -413,16 +414,17 @@ model PrGradeSubmission {
 
 // An assessment definition (a stage's test). Optionally bound to a drive + module.
 model PrAssessment {
-  id           String   @id @default(uuid())
-  tenant_id    String
-  name         String   @db.VarChar(200)
-  drive_id     String? // optional link to a drive
-  module_key   String?  @db.VarChar(60) // which drive stage this backs
-  duration_min Int      @default(20)
-  cutoff       Int      @default(60) // pass % cut-off
-  created_by   String?
-  created_at   DateTime @default(now())
-  updated_at   DateTime @updatedAt
+  id             String   @id @default(uuid())
+  tenant_id      String
+  name           String   @db.VarChar(200)
+  drive_id       String? // optional link to a drive
+  module_key     String?  @db.VarChar(60) // which drive stage this backs
+  duration_min   Int      @default(20)
+  cutoff         Int      @default(60) // pass % cut-off
+  max_violations Int      @default(3) // SR 39: auto-submit after N app switches (0 = log only); drive papers use the module's value
+  created_by     String?
+  created_at     DateTime @default(now())
+  updated_at     DateTime @updatedAt
 
   sections PrAssessmentSection[]
   attempts PrAttempt[]
@@ -486,6 +488,10 @@ model PrAttempt {
   ai_pending        Int       @default(0)
   review_pending    Int       @default(0)
   section_breakdown Json      @default("{}") // { section: { earned, possible } }
+  // SR 39 proctoring. violation_count counts app switches only; the log also holds blocked pastes.
+  violation_count   Int       @default(0)
+  violations        Json      @default("[]") // [{ type: app_switch|paste_blocked, at, away_sec? }]
+  submit_reason     String?   @db.VarChar(20) // manual | timeout | violations
 
   assessment PrAssessment @relation(fields: [assessment_id], references: [id], onDelete: Cascade)
   answers    PrAnswer[]

@@ -7,6 +7,7 @@ import type {
   CreateAssessmentInput,
   QueryAssessmentsInput,
   SubmitAttemptInput,
+  ReportViolationInput,
   AnswerCapture,
 } from './pr-assessment.schema';
 
@@ -251,6 +252,7 @@ export async function createAssessment(tenantId: string, userId: string, data: C
         module_key: data.module_key ?? null,
         duration_min: data.duration_min,
         cutoff: data.cutoff,
+        max_violations: data.max_violations,
         created_by: userId,
       },
     });
@@ -324,8 +326,87 @@ export async function getDefinition(id: string, tenantId: string) {
     name: assessment.name,
     duration_min: assessment.duration_min,
     cutoff: assessment.cutoff,
+    proctoring: { max_violations: await resolveMaxViolations(assessment) },
     sections,
     total_marks: totalMarks,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Proctoring (SR 39)
+// ---------------------------------------------------------------------------
+
+/** One logged proctoring event on an attempt. */
+export interface ProctorViolation {
+  type: 'app_switch' | 'paste_blocked';
+  at: string;
+  away_sec?: number;
+}
+
+/**
+ * The auto-submit limit for a paper. Drive papers follow their stage's setting, read live so a stage
+ * edit applies without rebuilding the paper; standalone/practice tests use their own column.
+ */
+export async function resolveMaxViolations(assessment: {
+  drive_id: string | null;
+  module_key: string | null;
+  max_violations: number;
+}): Promise<number> {
+  if (assessment.drive_id && assessment.module_key) {
+    const module = await prisma.prDriveModule.findFirst({
+      where: { drive_id: assessment.drive_id, key: assessment.module_key },
+      select: { max_violations: true },
+    });
+    if (module) return module.max_violations;
+  }
+  return assessment.max_violations;
+}
+
+/** Normalise the stored JSON log (defensive: legacy rows are `[]`). */
+export function violationLog(raw: unknown): ProctorViolation[] {
+  return Array.isArray(raw) ? (raw as ProctorViolation[]) : [];
+}
+
+/**
+ * Log a proctoring event on the student's open attempt. Only app switches count toward the limit;
+ * blocked pastes are logged for staff. The server count is authoritative — `auto_submit` tells the
+ * player to submit now (it still sends the answers, which live on the device until submit).
+ */
+export async function reportViolation(
+  assessmentId: string,
+  attemptId: string,
+  tenantId: string,
+  studentId: string,
+  input: ReportViolationInput,
+) {
+  const attempt = await prisma.prAttempt.findFirst({
+    where: { id: attemptId, tenant_id: tenantId, assessment_id: assessmentId, student_id: studentId },
+    include: { assessment: { select: { drive_id: true, module_key: true, max_violations: true } } },
+  });
+  if (!attempt) throw new NotFoundError('Attempt', 'PR_ATTEMPT_NOT_FOUND');
+  if (attempt.status !== 'in_progress') {
+    throw new BusinessRuleError('This attempt has already been submitted.', 'PR_ATTEMPT_ALREADY_SUBMITTED');
+  }
+
+  const entry: ProctorViolation = {
+    type: input.type,
+    at: (input.at ?? new Date()).toISOString(),
+    ...(input.away_sec !== undefined ? { away_sec: input.away_sec } : {}),
+  };
+  const counts = input.type === 'app_switch';
+  const updated = await prisma.prAttempt.update({
+    where: { id: attempt.id },
+    data: {
+      violations: [...violationLog(attempt.violations), entry] as unknown as Prisma.InputJsonValue,
+      ...(counts ? { violation_count: { increment: 1 } } : {}),
+    },
+    select: { violation_count: true },
+  });
+  const max = await resolveMaxViolations(attempt.assessment);
+  return {
+    count: updated.violation_count,
+    max,
+    auto_submit: max > 0 && updated.violation_count >= max,
   };
 }
 
@@ -397,7 +478,7 @@ export async function startAttempt(assessmentId: string, tenantId: string, stude
       status: 'in_progress',
     },
   });
-  return { attempt_id: attempt.id };
+  return { attempt_id: attempt.id, proctoring: { max_violations: await resolveMaxViolations(assessment) } };
 }
 
 /** The scored result payload returned by both submit and get-result. */
@@ -415,6 +496,9 @@ interface AttemptResult {
   review_n: number;
   has_pending: boolean;
   sections: { name: string; earned: number; possible: number; pct: number }[];
+  violation_count: number;
+  violations: ProctorViolation[];
+  submit_reason: string | null;
 }
 
 /**
@@ -451,6 +535,10 @@ export async function submitAttempt(
   if (!assessment) throw new NotFoundError('Assessment', 'PR_ASSESSMENT_NOT_FOUND');
 
   const responses = input.responses ?? {};
+  // Once the violation limit is reached the submission is recorded as auto-submitted, whatever the client says.
+  const maxViolations = await resolveMaxViolations(assessment);
+  const submitReason =
+    maxViolations > 0 && attempt.violation_count >= maxViolations ? 'violations' : input.submit_reason ?? 'manual';
 
   let earned = 0;
   let possible = 0;
@@ -531,6 +619,7 @@ export async function submitAttempt(
         ai_pending: aiPending,
         review_pending: reviewPending,
         section_breakdown: sectionBreakdown as unknown as Prisma.InputJsonValue,
+        submit_reason: submitReason,
       },
     }),
   ];
@@ -565,6 +654,9 @@ export async function submitAttempt(
     review_n: reviewPending,
     has_pending: hasPending,
     sections: sectionsPayload,
+    violation_count: attempt.violation_count,
+    violations: violationLog(attempt.violations),
+    submit_reason: submitReason,
   };
 }
 
@@ -764,5 +856,8 @@ export async function getAttemptResult(attemptId: string, tenantId: string, stud
     review_n: attempt.review_pending,
     has_pending: attempt.ai_pending + attempt.review_pending > 0,
     sections,
+    violation_count: attempt.violation_count,
+    violations: violationLog(attempt.violations),
+    submit_reason: attempt.submit_reason,
   };
 }

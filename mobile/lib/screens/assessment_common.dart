@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../core/test_proctor.dart';
 import '../mock/assessment_fixtures.dart';
 import '../theme.dart';
 
@@ -118,7 +120,12 @@ class QuestionRenderer extends StatelessWidget {
   final AItem q;
   final Map<String, dynamic> resp;
   final void Function(Map<String, dynamic> patch) onSet;
-  const QuestionRenderer({super.key, required this.q, required this.resp, required this.onSet});
+  /// SR 39: called when a paste into an answer field is blocked (the player logs it).
+  final VoidCallback? onPasteBlocked;
+  const QuestionRenderer({super.key, required this.q, required this.resp, required this.onSet, this.onPasteBlocked});
+
+  /// Paste is disabled in every typed answer: no clipboard toolbar + large-insert guard (SR 39).
+  List<TextInputFormatter> get _noPaste => [PasteGuardFormatter(onBlocked: onPasteBlocked)];
 
   @override
   Widget build(BuildContext context) {
@@ -235,6 +242,8 @@ class QuestionRenderer extends StatelessWidget {
         Expanded(
           child: TextFormField(
             initialValue: resp['v'] as String?,
+            contextMenuBuilder: noPasteContextMenu,
+            inputFormatters: _noPaste,
             decoration: _dec(q.placeholder ?? 'Your answer'),
             onChanged: (v) => onSet({'v': v}),
           ),
@@ -258,6 +267,8 @@ class QuestionRenderer extends StatelessWidget {
       if (q.figure != null) ...[Center(child: _figure(q.figure!)), const SizedBox(height: 13)],
       TextFormField(
         initialValue: txt,
+        contextMenuBuilder: noPasteContextMenu,
+        inputFormatters: _noPaste,
         minLines: 5,
         maxLines: 10,
         decoration: _dec(q.placeholder ?? 'Write your response…'),
@@ -366,6 +377,8 @@ class QuestionRenderer extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
         child: TextFormField(
           initialValue: val,
+          contextMenuBuilder: noPasteContextMenu,
+          inputFormatters: _noPaste,
           minLines: 6,
           maxLines: 14,
           cursorColor: _editorFg,
@@ -592,7 +605,13 @@ class QuestionRenderer extends StatelessWidget {
           ],
         ])
       else
-        TextFormField(initialValue: resp['v'] as String?, decoration: _dec(q.placeholder ?? 'Your answer'), onChanged: (v) => onSet({'v': v})),
+        TextFormField(
+          initialValue: resp['v'] as String?,
+          contextMenuBuilder: noPasteContextMenu,
+          inputFormatters: _noPaste,
+          decoration: _dec(q.placeholder ?? 'Your answer'),
+          onChanged: (v) => onSet({'v': v}),
+        ),
     ]);
   }
 }

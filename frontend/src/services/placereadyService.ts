@@ -298,7 +298,18 @@ export interface StudentAttemptRow {
   status: string;
   /** Counts against the budget (started after the latest reset). */
   counted: boolean;
+  /** SR 39 proctoring (test stages only): app switches, the event log, and why it was submitted. */
+  violation_count?: number;
+  violations?: ProctorViolation[];
+  submit_reason?: SubmitReason | null;
 }
+/** One logged proctoring event (SR 39). Only `app_switch` counts toward the stage limit. */
+export interface ProctorViolation {
+  type: "app_switch" | "paste_blocked";
+  at: string;
+  away_sec?: number;
+}
+export type SubmitReason = "manual" | "timeout" | "violations";
 export interface StudentStageAttempts {
   stage_key: string;
   kind: "auto" | "ai" | "manual";
@@ -306,6 +317,8 @@ export interface StudentStageAttempts {
   score_rule: ScoreRule;
   attempts_allowed: number | null;
   attempts_used: number;
+  /** SR 39: auto-submit limit for test stages (0 = log only); null for AI/manual stages. */
+  max_violations?: number | null;
   status: string;
   score: number | null;
   unlock: { reason: string; by: string | null; at: string } | null;
@@ -344,6 +357,8 @@ export interface DriveModule {
   /** auto = opens when earlier gates are cleared; manual = admin unlocks per student (AI is always manual). */
   unlock_mode: UnlockMode;
   score_rule: ScoreRule;
+  /** SR 39 proctoring: auto-submit after N app switches (0 = warn + log only). */
+  max_violations: number;
   sort_order: number;
   /** Source test type (AI modules resolve their model/prompt/PDF config through it). */
   test_type_id: string | null;
@@ -413,6 +428,7 @@ export interface BuilderModulePayload {
   auto_only?: boolean;
   unlock_mode?: UnlockMode;
   score_rule?: ScoreRule;
+  max_violations?: number;
   sort_order?: number;
   test_type_id?: string | null;
 }
@@ -822,6 +838,8 @@ export interface CreateAssessmentPayload {
   module_key?: string | null;
   duration_min?: number;
   cutoff?: number;
+  /** SR 39 proctoring: auto-submit after N app switches (0 = warn + log only). */
+  max_violations?: number;
   sections: AssessmentSectionInput[];
 }
 export interface AssessmentDefinition {
@@ -1173,6 +1191,9 @@ export interface HistoryAttempt {
   transcript?: { role: string; text: string }[];
   duration_sec?: number | null;
   notes?: string | null;
+  violation_count?: number;
+  violations?: ProctorViolation[];
+  submit_reason?: SubmitReason | null;
 }
 export interface StudentHistory {
   generated_at: string;
@@ -1232,7 +1253,7 @@ export interface StudentHistory {
     comments: { body: string; author: string | null; at: string; on_answer: boolean }[];
   }[];
   practice: {
-    attempts: { test: string; category: string; pct: number | null; band: string | null; passed: boolean | null; at: string | null }[];
+    attempts: { test: string; category: string; pct: number | null; band: string | null; passed: boolean | null; at: string | null; violation_count?: number; submit_reason?: SubmitReason | null }[];
     videos: { title: string; duration: string | null; progress_pct: number; completed: boolean; views: number; last_viewed_at: string }[];
     skills: TestSkills[];
   };

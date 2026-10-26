@@ -50,6 +50,8 @@ const builderModuleSchema = z.object({
   unlock_mode: z.enum(['auto', 'manual']).default('auto'),
   // How the stage score is derived from a student's attempts.
   score_rule: z.enum(['highest', 'average', 'latest']).default('highest'),
+  // SR 39 proctoring (auto stages): auto-submit after N app switches; 0 = warn + log only.
+  max_violations: z.number().int().min(0).max(20).default(3),
   sort_order: z.number().int().min(0).default(0),
   // Source test type (AI modules resolve their model/prompt/reference config through it).
   test_type_id: z.string().uuid().optional().nullable(),

@@ -6,6 +6,7 @@ import {
   createAssessmentSchema,
   queryAssessmentsSchema,
   submitAttemptSchema,
+  reportViolationSchema,
   assessmentIdParamSchema,
   attemptStartParamSchema,
   attemptSubmitParamSchema,
@@ -56,6 +57,14 @@ router.post(
   validate(attemptSubmitParamSchema, 'params'),
   validate(submitAttemptSchema),
   ctrl.submitAttempt,
+);
+// SR 39 proctoring — the player reports app switches / blocked pastes while the attempt is open.
+router.post(
+  '/:id/attempts/:attemptId/violations',
+  requirePermission('pr_assessments', 'view'),
+  validate(attemptSubmitParamSchema, 'params'),
+  validate(reportViolationSchema),
+  ctrl.reportViolation,
 );
 
 export default router;
