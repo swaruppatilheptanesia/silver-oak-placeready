@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { Search, Plus, ArrowLeft, Loader2, Mic, Trash2 } from "lucide-react";
 import { PageContainer } from "@/components/pr/kit";
@@ -43,7 +44,12 @@ function sessionTone(status: string): string {
 }
 
 export default function MockPage() {
-  const [tab, setTab] = useState<"pi" | "reviews">("pi");
+  // ?tab=reviews opens the Reviews tab (notification deep link, Batch J).
+  const [searchParams] = useSearchParams();
+  const [tab, setTab] = useState<"pi" | "reviews">(searchParams.get("tab") === "reviews" ? "reviews" : "pi");
+  useEffect(() => {
+    if (searchParams.get("tab") === "reviews") setTab("reviews");
+  }, [searchParams]);
   const tabBtn = (k: "pi" | "reviews", l: string) => (
     <button onClick={() => setTab(k)} className={cn("border-b-2 px-3 pb-2.5 pt-1 text-[13px] font-semibold", tab === k ? "border-primary text-foreground" : "border-transparent text-muted-foreground")}>{l}</button>
   );

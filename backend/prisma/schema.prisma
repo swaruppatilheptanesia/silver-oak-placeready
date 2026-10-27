@@ -630,6 +630,40 @@ model PrNudge {
   @@map("pr_nudges")
 }
 
+// Batch J (SR 28/36) — one in-app notification for one PlaceReady user (student or staff). Created by
+// automatic triggers (drive published, stage unlocked, result ready, review pending, …), nudges and the SOU
+// event webhook. `data` carries the deep-link target ({ route, drive_id?, session_id?, … }).
+model PrNotification {
+  id         String    @id @default(uuid())
+  tenant_id  String
+  user_id    String // pr_users.id
+  type       String    @db.VarChar(30)
+  title      String    @db.VarChar(200)
+  body       String?   @db.Text
+  data       Json      @default("{}")
+  read       Boolean   @default(false)
+  read_at    DateTime?
+  created_at DateTime  @default(now())
+
+  @@index([tenant_id, user_id, read])
+  @@index([user_id, created_at])
+  @@map("pr_notifications")
+}
+
+// A mobile device registered for push (FCM token). A token belongs to the user who last signed in on it.
+model PrDeviceToken {
+  id         String   @id @default(uuid())
+  tenant_id  String
+  user_id    String
+  token      String   @unique @db.VarChar(512)
+  platform   String   @db.VarChar(10) // android | ios
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([user_id])
+  @@map("pr_device_tokens")
+}
+
 // One student's receipt of a nudge (in-app inbox row + read state).
 model PrNudgeRecipient {
   id         String    @id @default(uuid())

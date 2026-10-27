@@ -5,6 +5,7 @@ import { env } from '../../config/env';
 import { NotFoundError, BusinessRuleError } from '../../shared/errors';
 import { fetchAllStudents, attrsOf, inScopeStudent, recomputeStudentReadiness } from '../pr-readiness/pr-readiness.service';
 import type { UserScope } from '../../shared/utils/user-scope';
+import { notifyStaff, notifyStudents, studentName } from '../pr-notifications/pr-notifications.service';
 import type { CreateInterviewInput, UpdateInterviewInput, CommentInput, ReviewInput } from './pr-mock-interview.schema';
 
 // ---------------------------------------------------------------------------
@@ -248,7 +249,7 @@ export async function deleteComment(tenantId: string, sessionId: string, comment
 export async function reviewSession(tenantId: string, userId: string, reviewerName: string, sessionId: string, input: ReviewInput) {
   const session = await prisma.prMockSession.findFirst({
     where: { id: sessionId, tenant_id: tenantId },
-    include: { interview: { select: { drive_id: true, module_key: true } } },
+    include: { interview: { select: { drive_id: true, module_key: true, name: true } } },
   });
   if (!session) throw new NotFoundError('Session', 'PR_MOCK_SESSION_NOT_FOUND');
   if (session.status === 'in_progress') throw new BusinessRuleError('The student has not submitted this interview yet', 'PR_MOCK_NOT_SUBMITTED');
@@ -272,6 +273,15 @@ export async function reviewSession(tenantId: string, userId: string, reviewerNa
       /* best-effort — readiness failure must not break the review */
     }
   }
+  // Batch J: the student's feedback is ready.
+  void notifyStudents({
+    tenantId,
+    studentIds: [session.student_id],
+    type: 'mock',
+    title: 'Feedback on your mock interview',
+    body: `${session.interview.name} — ${reviewerName || 'Your reviewer'} scored it ${input.overall_score}%. Open it to read the comments.`,
+    data: { route: 'mock', session_id: sessionId, ...(driveId ? { drive_id: driveId } : {}) },
+  });
   return { id: sessionId, overall_score: input.overall_score, readiness_updated: !!driveId };
 }
 
@@ -413,12 +423,24 @@ export async function saveAnswer(
 export async function submitSession(tenantId: string, studentId: string, sessionId: string) {
   const session = await prisma.prMockSession.findFirst({
     where: { id: sessionId, tenant_id: tenantId, student_id: studentId },
-    select: { id: true, status: true, interview: { select: { status: true } }, _count: { select: { answers: true } } },
+    select: { id: true, status: true, interview: { select: { status: true, name: true } }, _count: { select: { answers: true } } },
   });
   if (!session) throw new NotFoundError('Session', 'PR_MOCK_SESSION_NOT_FOUND');
   assertRecordable(session);
   if (session._count.answers === 0) throw new BusinessRuleError('Record at least one answer before submitting', 'PR_MOCK_NO_ANSWERS');
   await prisma.prMockSession.update({ where: { id: sessionId }, data: { status: 'submitted', submitted_at: new Date() } });
+  // Batch J: reviewers (TPO + faculty whose scope covers the student) get a review-pending alert.
+  void (async () => {
+    const name = await studentName(tenantId, studentId);
+    await notifyStaff({
+      tenantId,
+      facultyFor: studentId,
+      type: 'review',
+      title: `Mock interview to review: ${name}`,
+      body: `${session.interview.name} — ${session._count.answers} recorded answer${session._count.answers === 1 ? '' : 's'}.`,
+      data: { route: 'mock_review', session_id: sessionId, student_id: studentId },
+    });
+  })().catch(() => undefined);
   return { id: sessionId, status: 'submitted' };
 }
 

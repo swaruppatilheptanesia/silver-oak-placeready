@@ -24,6 +24,7 @@ import prAdminRoutes from './modules/pr-admin/pr-admin.routes';
 import prStudentRoutes from './modules/pr-students/pr-student.routes';
 import prSouRoutes from './modules/pr-sou/pr-sou.routes';
 import prInterviewRoutes, { agentRouter as prAgentRoutes, aiRouter as prAiRoutes } from './modules/pr-interviews/pr-interview.routes';
+import prNotificationRoutes, { integrationRouter as prIntegrationRoutes } from './modules/pr-notifications/pr-notifications.routes';
 import authRoutes from './modules/auth/auth.routes';
 import fs from 'fs';
 
@@ -107,6 +108,9 @@ app.use('/api/auth', authRoutes);
 // user JWT, so it must sit ABOVE the blanket `authenticate` below.
 app.use('/api/pr/agent', prAgentRoutes);
 
+// SOU portal → PlaceReady webhooks (SR 36). Shared-secret auth (x-sou-webhook-key), so ABOVE `authenticate`.
+app.use('/api/pr/integrations', prIntegrationRoutes);
+
 // -----------------------------------------------
 // Auth for all other /api routes. Tenant comes from the JWT claim (req.user.tenant_id); the
 // authenticate middleware loads the user row and attaches identity + (for students) student_id.
@@ -120,6 +124,7 @@ app.use('/api/pr/assessments', prAssessmentRoutes);
 app.use('/api/pr/readiness', prReadinessRoutes);
 app.use('/api/pr/reports', prReportsRoutes);
 app.use('/api/pr/nudges', prNudgeRoutes);
+app.use('/api/pr/notifications', prNotificationRoutes);
 app.use('/api/pr/crm', prCrmRoutes);
 app.use('/api/pr/mock-interviews', prMockInterviewRoutes);
 app.use('/api/pr/config', prConfigRoutes);

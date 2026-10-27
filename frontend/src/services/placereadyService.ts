@@ -1584,3 +1584,42 @@ export const mockService = {
   reviewSession: (sid: string, body: { overall_score: number }) =>
     apiClient.post<{ id: string; overall_score: number; readiness_updated: boolean }>(`/pr/mock-interviews/sessions/${sid}/review`, body).then((r) => unwrap(r, "Failed to submit review")),
 };
+
+// ============================ Notifications (Batch J — SR 28/36) ============================
+
+/** Where a notification leads. */
+export interface PrNotificationData {
+  route?: "drive" | "drive_report" | "drives" | "mock" | "mock_review" | "grading" | "interviews" | "deletion" | "inbox";
+  drive_id?: string;
+  session_id?: string;
+  student_id?: string;
+  stage?: string;
+  sou_event_id?: string;
+  nudge_id?: string;
+}
+export interface PrNotification {
+  id: string;
+  type: string;
+  title: string;
+  body: string | null;
+  data: PrNotificationData;
+  read: boolean;
+  created_at: string;
+}
+export interface PrNotificationPage {
+  data: PrNotification[];
+  unread_count: number;
+  pagination: { page: number; limit: number; total: number; total_pages: number };
+}
+
+export const notificationService = {
+  /** The signed-in user's notifications (newest first) + unread count. */
+  mine: (params: { page?: number; limit?: number; unread_only?: boolean } = {}) =>
+    apiClient
+      .get<PrNotificationPage>(`/pr/notifications/mine${toQuery({ page: params.page, limit: params.limit, unread_only: params.unread_only })}`)
+      .then((r) => unwrap(r, "Failed to load notifications")),
+  markRead: (id: string) =>
+    apiClient.post<{ success: boolean }>(`/pr/notifications/mine/${id}/read`, {}).then((r) => unwrap(r, "Failed to update notification")),
+  markAllRead: () =>
+    apiClient.post<{ updated: number }>("/pr/notifications/mine/read-all", {}).then((r) => unwrap(r, "Failed to update notifications")),
+};

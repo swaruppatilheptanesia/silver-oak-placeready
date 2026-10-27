@@ -25,3 +25,7 @@ uploads/
 
 # Internal Q&A / notes PDFs (local only)
 docs/AI-Interview-QnA.pdf
+
+# Firebase service-account keys (push, Batch J) — SECRET, never commit
+*firebase-adminsdk*.json
+firebase-service-account*.json

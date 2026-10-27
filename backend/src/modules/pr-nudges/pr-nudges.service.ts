@@ -6,22 +6,27 @@ import { souGetEvent, souGetEvents } from '../../shared/utils/sou-client';
 import { getFeatureFlags } from '../pr-config/pr-config.service';
 import { BusinessRuleError } from '../../shared/errors';
 import type { AudienceInput, SendNudgeInput, QueryNudgesInput } from './pr-nudges.schema';
+import { notifyStudents, resolveStudents } from '../pr-notifications/pr-notifications.service';
 
 const APTITUDE_GATE = 60;
 
-/** The set of SOU Student.ids registered/assigned to a SOU campus drive (event), + the event title. */
-async function driveRegisteredIds(token: string, driveId: string): Promise<{ ids: string[]; title: string }> {
+/**
+ * The PlaceReady students assigned to a SOU campus drive (event), + the event title. SOU returns its own
+ * Student ids; they're matched to local pr_students by id, else by enrollment number (Batch J fix — a
+ * student who signed up in PlaceReady has a different id from their SOU record).
+ */
+async function driveRegisteredIds(tenantId: string, driveId: string): Promise<{ ids: string[]; title: string }> {
   const event = (await souGetEvent(driveId)) as
-    | { title?: string; assigned_students?: Array<{ student_id?: string; student?: { id?: string } }> }
+    | {
+        title?: string;
+        assigned_students?: Array<{ student_id?: string; student?: { id?: string; enrollment_number?: string | null } }>;
+      }
     | null;
-  const assigned = event?.assigned_students ?? [];
-  const ids = [
-    ...new Set(
-      assigned
-        .map((r) => String(r.student_id ?? r.student?.id ?? ''))
-        .filter((id) => id && id !== 'undefined' && id !== 'null'),
-    ),
-  ];
+  const refs = (event?.assigned_students ?? []).map((r) => ({
+    id: r.student_id ?? r.student?.id ?? null,
+    enrollment_number: r.student?.enrollment_number ?? null,
+  }));
+  const ids = (await resolveStudents(tenantId, refs)).map((s) => s.id);
   return { ids, title: event?.title?.trim() || 'Drive' };
 }
 
@@ -79,7 +84,7 @@ async function resolveRecipients(
   // 1. Base set — a drive's registered students, else the whole student universe.
   let ids: string[];
   if (a.drive_id) {
-    const drive = await driveRegisteredIds(token, a.drive_id);
+    const drive = await driveRegisteredIds(tenantId, a.drive_id);
     ids = drive.ids;
     parts.push(`${drive.title} · registered`);
   } else {
@@ -177,6 +182,15 @@ export async function sendNudge(tenantId: string, userId: string, token: string,
     await prisma.prNudgeRecipient.createMany({
       data: ids.map((sid) => ({ tenant_id: tenantId, nudge_id: nudge.id, student_id: sid })),
       skipDuplicates: true,
+    });
+    // Batch J: nudges land in the unified notification feed (+ push). Reading it there marks the receipt read.
+    await notifyStudents({
+      tenantId,
+      studentIds: ids,
+      type: 'nudge',
+      title: input.title?.trim() || 'Message from your TPO',
+      body: input.message,
+      data: { route: 'inbox', nudge_id: nudge.id },
     });
   }
   return { id: nudge.id, recipient_count: ids.length };

@@ -1,11 +1,12 @@
 import { NavLink, Outlet, useLocation } from "react-router-dom";
-import { Search, Bell } from "lucide-react";
+import { Search } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { hasPermission } from "@/lib/permissions";
 import { consoleForRole, navForConsole, isHead, type NavItem } from "@/lib/consoleNav";
 import { useQuery } from "@tanstack/react-query";
 import { mockService } from "@/services/placereadyService";
 import { UserMenu } from "./UserMenu";
+import { NotificationBell } from "./pr/NotificationBell";
 import { cn } from "@/lib/utils";
 
 function initials(name: string): string {
@@ -94,16 +95,18 @@ export function AppShell() {
         <header className="flex h-16 flex-none items-center gap-4 border-b border-border bg-card px-6">
           {kind === "admin" ? (
             <>
-              {/* Operator wall — no search, no notification bell. */}
+              {/* Operator wall — no search. */}
               <div className="flex-1 text-[13px] font-medium text-muted-foreground">
                 Silver Oak University · Platform administration
               </div>
+              <NotificationBell />
               <UserMenu />
             </>
           ) : kind === "faculty" ? (
             <>
               {/* The screen title lives in the page body. */}
               <div className="flex-1" />
+              <NotificationBell />
               <UserMenu />
             </>
           ) : (
@@ -116,9 +119,7 @@ export function AppShell() {
                 />
               </div>
               <div className="ml-auto flex items-center gap-4">
-                <button className="relative flex h-10 w-10 items-center justify-center rounded-full border border-border bg-card text-foreground">
-                  <Bell size={18} />
-                </button>
+                <NotificationBell />
                 <UserMenu />
               </div>
             </>

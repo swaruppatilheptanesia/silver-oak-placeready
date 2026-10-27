@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import {
   Search, Plus, ArrowLeft, ArrowRight, Check, Pencil, ChevronUp, ChevronDown,
@@ -88,11 +89,22 @@ type View =
 export default function DrivesPage() {
   const [view, setView] = useState<View>({ mode: "list" });
   const [savedBanner, setSavedBanner] = useState<{ name: string; status: string } | null>(null);
+  // Notification deep link (Batch J): /drives?drive=<id>&tab=<grading|interviews|…> opens that drive's tab.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [initialTab, setInitialTab] = useState<DetailTab | undefined>();
+  useEffect(() => {
+    const driveId = searchParams.get("drive");
+    if (!driveId) return;
+    const tab = searchParams.get("tab");
+    setInitialTab(DETAIL_TABS.includes(tab as DetailTab) ? (tab as DetailTab) : undefined);
+    setView({ mode: "detail", id: driveId });
+    setSearchParams({}, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   if (view.mode === "build")
     return <DriveBuilder baseId={view.baseId} onExit={() => setView({ mode: "list" })} onDone={(name, status) => { setSavedBanner({ name, status }); setView({ mode: "list" }); }} />;
   if (view.mode === "detail")
-    return <DriveDetail id={view.id} onBack={() => setView({ mode: "list" })} onEdit={(id) => setView({ mode: "build", baseId: id })} onGd={(id) => setView({ mode: "gd", id })} onDone={(name, status) => { setSavedBanner({ name, status }); setView({ mode: "list" }); }} />;
+    return <DriveDetail key={`${view.id}:${initialTab ?? ""}`} id={view.id} initialTab={initialTab} onBack={() => setView({ mode: "list" })} onEdit={(id) => setView({ mode: "build", baseId: id })} onGd={(id) => setView({ mode: "gd", id })} onDone={(name, status) => { setSavedBanner({ name, status }); setView({ mode: "list" }); }} />;
   if (view.mode === "gd")
     return <GdRubric id={view.id} onBack={() => setView({ mode: "list" })} />;
 
@@ -1291,12 +1303,13 @@ function OverviewField({ label, value, className }: { label: string; value?: str
 }
 
 type DetailTab = "modules" | "videos" | "students" | "grading" | "interviews" | "funnel" | "eligibility";
+const DETAIL_TABS: DetailTab[] = ["modules", "videos", "students", "grading", "interviews", "funnel", "eligibility"];
 
-function DriveDetail({ id, onBack, onEdit, onGd, onDone }: {
-  id: string; onBack: () => void; onEdit: (id: string) => void; onGd: (id: string) => void; onDone: (name: string, status: string) => void;
+function DriveDetail({ id, initialTab, onBack, onEdit, onGd, onDone }: {
+  id: string; initialTab?: DetailTab; onBack: () => void; onEdit: (id: string) => void; onGd: (id: string) => void; onDone: (name: string, status: string) => void;
 }) {
   const qc = useQueryClient();
-  const [tab, setTab] = useState<DetailTab>("students");
+  const [tab, setTab] = useState<DetailTab>(initialTab ?? "students");
   const driveQuery = useQuery({ queryKey: ["pr", "drive", id], queryFn: () => driveService.get(id) });
   const overviewQuery = useQuery({ queryKey: ["pr", "drive-overview", id], queryFn: () => driveService.getOverview(id) });
   const gradingHeadQuery = useQuery({ queryKey: ["pr", "grading", id, "head"], queryFn: () => driveService.getGrading(id, { limit: 1, status: "all" }) });

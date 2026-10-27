@@ -63,6 +63,13 @@ export const env = {
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
   // Shared secret the agent worker presents on /api/pr/agent/* (header x-pr-agent-key).
   prAgentSharedSecret: process.env.PR_AGENT_SHARED_SECRET || '',
+  // Batch J — SOU portal → PlaceReady event webhook (header x-sou-webhook-key). SECRET; must equal the SOU
+  // backend's PLACEREADY_WEBHOOK_SECRET. Empty = webhook disabled (503).
+  prSouWebhookSecret: process.env.PR_SOU_WEBHOOK_SECRET || '',
+  // Batch J — Firebase Cloud Messaging (mobile push). Path to the Firebase service-account JSON, or the JSON
+  // itself (raw or base64) in FIREBASE_SERVICE_ACCOUNT_JSON. SECRET; never commit. Empty = push disabled.
+  firebaseServiceAccountPath: process.env.FIREBASE_SERVICE_ACCOUNT_PATH || '',
+  firebaseServiceAccountJson: process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '',
   aiDocsDir: process.env.PR_AI_DOCS_DIR || path.resolve(projectRoot, 'uploads', 'pr-ai-docs'),
   rateLimitWindowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS || '900000', 10),
   rateLimitMaxRequests: parseInt(

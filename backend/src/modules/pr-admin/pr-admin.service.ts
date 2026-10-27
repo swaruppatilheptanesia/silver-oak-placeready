@@ -3,6 +3,7 @@ import { NotFoundError, BusinessRuleError, ConflictError } from '../../shared/er
 import { paginate } from '../../shared/utils/pagination';
 import { writeAudit, type AuditActor } from '../../shared/utils/audit';
 import { fetchAllStudents, attrsOf } from '../pr-readiness/pr-readiness.service';
+import { notifyStaff, notifyStudents } from '../pr-notifications/pr-notifications.service';
 import type { QueryUsersInput, QueryAuditInput, QueryDeletionInput, CreateDeletionInput, ReviewDeletionInput } from './pr-admin.schema';
 
 const OPEN_STATUSES = ['requested', 'approved'];
@@ -171,6 +172,15 @@ export async function createDeletionRequest(tenantId: string, actor: AuditActor,
   } catch {
     /* best-effort */
   }
+  // Batch J: data deletion is a TPO Head decision.
+  void notifyStaff({
+    tenantId,
+    roles: ['tpo_admin'],
+    type: 'deletion',
+    title: `Data deletion request: ${studentLabel || 'a student'}`,
+    body: input.reason ? `Reason: ${input.reason}` : 'Review it under Data Deletion.',
+    data: { route: 'deletion', student_id: studentId },
+  });
   return mapDeletion(row);
 }
 
@@ -212,6 +222,14 @@ export async function approveDeletion(tenantId: string, actor: AuditActor, revie
   } catch {
     /* best-effort */
   }
+  void notifyStudents({
+    tenantId,
+    studentIds: [row.student_id],
+    type: 'deletion',
+    title: 'Your data deletion request was approved',
+    body: input.note ? `Note from the TPO: ${input.note}` : 'Your PlaceReady data will be erased shortly.',
+    data: { route: 'inbox' },
+  });
   return { id, status: 'approved' };
 }
 
@@ -224,6 +242,14 @@ export async function rejectDeletion(tenantId: string, actor: AuditActor, review
   } catch {
     /* best-effort */
   }
+  void notifyStudents({
+    tenantId,
+    studentIds: [row.student_id],
+    type: 'deletion',
+    title: 'Your data deletion request was declined',
+    body: input.note ? `Note from the TPO: ${input.note}` : 'Contact your TPO for details.',
+    data: { route: 'inbox' },
+  });
   return { id, status: 'rejected' };
 }
 
@@ -233,6 +259,7 @@ export async function executeDeletion(tenantId: string, actor: AuditActor, id: s
   if (row.status !== 'approved') throw new BusinessRuleError('Only an approved deletion can be executed', 'PR_DELETION_BAD_STATE');
   const sid = row.student_id;
   const w = { tenant_id: tenantId, student_id: sid };
+  const owner = await prisma.student.findFirst({ where: { id: sid, tenant_id: tenantId }, select: { user_id: true } });
 
   await prisma.$transaction([
     // Children first (relation-filtered — safe even without DB cascade).
@@ -252,6 +279,8 @@ export async function executeDeletion(tenantId: string, actor: AuditActor, id: s
     prisma.prStageResult.deleteMany({ where: w }),
     prisma.prReadiness.deleteMany({ where: w }),
     prisma.prNudgeRecipient.deleteMany({ where: w }),
+    // Batch J: the student's notification inbox (user-keyed).
+    prisma.prNotification.deleteMany({ where: { tenant_id: tenantId, user_id: owner?.user_id ?? '__none__' } }),
     prisma.prDeletionRequest.update({ where: { id }, data: { status: 'executed', executed_by: actor.id ?? null, executed_at: new Date() } }),
   ]);
 

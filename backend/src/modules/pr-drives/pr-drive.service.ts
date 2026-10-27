@@ -10,6 +10,7 @@ import { checkModuleSupply, ensureDrivePapers, type BankSource, type SupplyIssue
 import { buildStudentStages, loadLatestResets, loadUnlocks, needsManualUnlock, normalizeScoreRule } from './stage-lock';
 import { driveReadinessMap } from './my-drive-report';
 import { applyManualGrades, attemptsAllowed, reopenManualGrades, violationLog, type ProctorViolation } from '../pr-assessments/pr-assessment.service';
+import { notifyStudents } from '../pr-notifications/pr-notifications.service';
 import type {
   QueryDrivesInput,
   CreateDriveInput,
@@ -348,6 +349,19 @@ export async function createDrive(tenantId: string, userId: string, data: Create
 
     return drive;
   });
+
+  // Batch J: a drive published at create time tells its audience (best-effort, never blocks the save).
+  if (data.publish) {
+    const audience = uniqueStudentIds.filter((sid) => !excluded.has(sid));
+    void notifyStudents({
+      tenantId,
+      studentIds: audience,
+      type: 'drive',
+      title: `New drive: ${created.name}`,
+      body: created.company ? `${created.company} — open the drive to see your stages.` : 'Open the drive to see your stages.',
+      data: { route: 'drive', drive_id: created.id },
+    });
+  }
 
   // Draft saves go through with the shortfall reported as warnings.
   return { ...(await getDrive(created.id, tenantId)), supply_warnings: supplyIssues };
@@ -774,6 +788,19 @@ export async function unlockStages(id: string, tenantId: string, actor: StaffAct
       ),
     );
     await auditBestEffort(tenantId, actor, 'stage.unlock', id, data.reason, { stage_key: data.stage_key ?? 'next_locked', targets });
+    // Batch J: tell each student which stage opened (grouped so one message per stage).
+    const byStage = new Map<string, string[]>();
+    targets.forEach((t) => byStage.set(t.stage_key, [...(byStage.get(t.stage_key) ?? []), t.student_id]));
+    for (const [stageKey, studentIds] of byStage) {
+      void notifyStudents({
+        tenantId,
+        studentIds,
+        type: 'stage',
+        title: `${stageKey} is unlocked`,
+        body: `${drive.name} — you can start ${stageKey} now.`,
+        data: { route: 'drive', drive_id: id, stage: stageKey },
+      });
+    }
   }
   return { unlocked: targets.length, skipped: ids.length - targets.length - skippedAi, skipped_ai: skippedAi };
 }
@@ -824,6 +851,14 @@ export async function resetAttempts(
     data: { tenant_id: tenantId, drive_id: id, student_id: studentId, stage_key: stageKey, reason: data.reason, reset_by: actor.id, reset_by_name: actor.name ?? null },
   });
   await auditBestEffort(tenantId, actor, 'stage.attempts_reset', id, data.reason, { student_id: studentId, stage_key: stageKey });
+  void notifyStudents({
+    tenantId,
+    studentIds: [studentId],
+    type: 'stage',
+    title: `Your ${stageKey} attempts were reset`,
+    body: `${drive.name} — you can take ${stageKey} again.`,
+    data: { route: 'drive', drive_id: id, stage: stageKey },
+  });
   return { id: reset.id, reset_at: reset.created_at };
 }
 
@@ -1053,12 +1088,29 @@ export async function decideEligibility(
   userId: string,
   data: EligibilityDecisionInput,
 ) {
-  await requireDrive(id, tenantId);
+  const drive = await requireDrive(id, tenantId);
   const decision = await prisma.prEligibilityDecision.upsert({
     where: { drive_id_student_id: { drive_id: id, student_id: studentId } },
     create: { tenant_id: tenantId, drive_id: id, student_id: studentId, action: data.action, decided_by: userId },
     update: { action: data.action, decided_by: userId },
   });
+  // Batch J: approvals / rejections / holds reach the student (a re-evaluation is internal — no message).
+  const ELIGIBILITY_MESSAGE: Record<string, string> = {
+    approved: "You've been approved for this drive.",
+    rejected: "You haven't been shortlisted for this drive.",
+    hold: 'Your eligibility is on hold — your TPO will update you.',
+  };
+  const message = ELIGIBILITY_MESSAGE[data.action];
+  if (message) {
+    void notifyStudents({
+      tenantId,
+      studentIds: [studentId],
+      type: 'eligibility',
+      title: `Eligibility update — ${drive.name}`,
+      body: message,
+      data: { route: 'drive', drive_id: id },
+    });
+  }
   return decision;
 }
 
@@ -1212,7 +1264,7 @@ export async function submitGrading(
   userId: string,
   data: SubmitGradingInput,
 ) {
-  await requireDrive(id, tenantId);
+  const drive = await requireDrive(id, tenantId);
   for (const [qid, score] of Object.entries(data.scores)) {
     if (typeof score !== 'number' || score < 0) {
       throw new BusinessRuleError(`Invalid score for question ${qid}`, 'PR_GRADING_SCORE_INVALID');
@@ -1233,6 +1285,14 @@ export async function submitGrading(
       graded_by: userId,
     },
     update: { scores: data.scores as Prisma.InputJsonValue, done: true, graded_by: userId },
+  });
+  void notifyStudents({
+    tenantId,
+    studentIds: [studentId],
+    type: 'result',
+    title: `Your ${moduleKey} result is ready`,
+    body: `${drive.name} — your written answers have been graded.`,
+    data: { route: 'drive_report', drive_id: id, stage: moduleKey },
   });
   return submission;
 }

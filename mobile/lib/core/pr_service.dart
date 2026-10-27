@@ -218,6 +218,43 @@ class PrService {
   }
 
   // -------------------------------------------------------------------------
+  // Notifications (Batch J — SR 28/36): unified feed (drive / stage / result / mock / SOU event / nudge)
+  // -------------------------------------------------------------------------
+
+  /// The student's notifications, newest first, with the unread total. `GET /pr/notifications/mine`.
+  Future<NotificationPageDto> myNotifications({int page = 1, int limit = 30}) async {
+    final res = await _dio.get('/pr/notifications/mine', queryParameters: {'page': page, 'limit': limit});
+    _ensureOk(res);
+    final m = Map<String, dynamic>.from(res.data as Map);
+    return NotificationPageDto(
+      items: ((m['data'] as List?) ?? const []).map((e) => PrNotificationDto.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+      unread: (m['unread_count'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Future<void> markNotificationRead(String id) async {
+    final res = await _dio.post('/pr/notifications/mine/$id/read');
+    _ensureOk(res);
+  }
+
+  Future<void> markAllNotificationsRead() async {
+    final res = await _dio.post('/pr/notifications/mine/read-all');
+    _ensureOk(res);
+  }
+
+  /// Register this phone's FCM token for push. `POST /pr/notifications/devices`.
+  Future<void> registerDevice(String token, String platform) async {
+    final res = await _dio.post('/pr/notifications/devices', data: {'token': token, 'platform': platform});
+    _ensureOk(res);
+  }
+
+  /// Stop push to this phone (logout). `DELETE /pr/notifications/devices`.
+  Future<void> unregisterDevice(String token) async {
+    final res = await _dio.delete('/pr/notifications/devices', data: {'token': token});
+    _ensureOk(res);
+  }
+
+  // -------------------------------------------------------------------------
   // Mock interviews (record one clip per question → submit → staff review)
   // -------------------------------------------------------------------------
 
@@ -732,6 +769,37 @@ class AttemptResultDto {
         violationCount: (j['violation_count'] as num?)?.toInt() ?? 0,
         submitReason: j['submit_reason'] as String?,
       );
+}
+
+/// One in-app notification (Batch J). `data` holds the deep link: route + drive_id / session_id / …
+class PrNotificationDto {
+  final String id;
+  final String type;
+  final String title;
+  final String? body;
+  final Map<String, dynamic> data;
+  final bool read;
+  final String? createdAt;
+  const PrNotificationDto({required this.id, required this.type, required this.title, this.body, this.data = const {}, this.read = false, this.createdAt});
+
+  PrNotificationDto copyWith({bool? read}) =>
+      PrNotificationDto(id: id, type: type, title: title, body: body, data: data, read: read ?? this.read, createdAt: createdAt);
+
+  factory PrNotificationDto.fromJson(Map<String, dynamic> j) => PrNotificationDto(
+        id: (j['id'] as String?) ?? '',
+        type: (j['type'] as String?) ?? '',
+        title: (j['title'] as String?) ?? '',
+        body: j['body'] as String?,
+        data: j['data'] is Map ? Map<String, dynamic>.from(j['data'] as Map) : const {},
+        read: j['read'] == true,
+        createdAt: j['created_at'] as String?,
+      );
+}
+
+class NotificationPageDto {
+  final List<PrNotificationDto> items;
+  final int unread;
+  const NotificationPageDto({required this.items, required this.unread});
 }
 
 /// Server reply to a proctoring event (SR 39).

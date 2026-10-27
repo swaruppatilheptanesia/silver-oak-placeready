@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../config.dart';
 import '../models/auth_user.dart';
 import 'api_client.dart';
+import 'push_service.dart';
 import 'token_store.dart';
 
 enum AuthStatus { unknown, authenticated, unauthenticated }
@@ -161,6 +162,7 @@ class AuthController extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    await PushService.instance.detach(); // stop push to this phone while the token is still valid
     final rt = await _tokens.getRefresh();
     try {
       await api.dio.post('/auth/logout', data: rt != null ? {'refresh_token': rt} : {});

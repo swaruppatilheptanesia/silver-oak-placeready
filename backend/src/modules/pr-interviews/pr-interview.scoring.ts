@@ -7,6 +7,7 @@ import { callJsonModel as callScoringModel, extractJson } from '../../shared/llm
 import { recomputeStudentReadiness } from '../pr-readiness/pr-readiness.service';
 import { ruleScore } from '../pr-drives/stage-lock';
 import { buildScoringPrompt, type SnapshotBankQuestion } from './pr-interview.prompt';
+import { notifyStaff, notifyStudents, studentName } from '../pr-notifications/pr-notifications.service';
 import type { TranscriptTurn } from './pr-interview.schema';
 
 interface ScoreBreakdown {
@@ -35,6 +36,38 @@ function clampPct(v: unknown): number {
 export async function scoreInterviewSession(sessionId: string): Promise<{ score: number }> {
   const session = await prisma.prInterviewSession.findUnique({ where: { id: sessionId } });
   if (!session) throw new NotFoundError('Interview session', 'PR_INTERVIEW_NOT_FOUND');
+  try {
+    const result = await scoreLoadedSession(session);
+    // Batch J: the student's feedback is ready.
+    void notifyStudents({
+      tenantId: session.tenant_id,
+      studentIds: [session.student_id],
+      type: 'interview',
+      title: `Your ${session.module_key} feedback is ready`,
+      body: 'Open the drive to see your interview score and what to work on.',
+      data: { route: 'drive_report', drive_id: session.drive_id, session_id: session.id, stage: session.module_key },
+    });
+    return result;
+  } catch (err) {
+    // Batch J: scoring failed (provider/config) — TPO can rescore from the AI Interviews tab.
+    void (async () => {
+      const name = await studentName(session.tenant_id, session.student_id);
+      await notifyStaff({
+        tenantId: session.tenant_id,
+        type: 'interview',
+        title: `AI interview scoring failed: ${name}`,
+        body: `${session.module_key} — rescore it from the drive's AI Interviews tab.`,
+        data: { route: 'interviews', drive_id: session.drive_id, session_id: session.id, student_id: session.student_id },
+      });
+    })().catch(() => undefined);
+    throw err;
+  }
+}
+
+type LoadedSession = NonNullable<Awaited<ReturnType<typeof prisma.prInterviewSession.findUnique>>>;
+
+async function scoreLoadedSession(session: LoadedSession): Promise<{ score: number }> {
+  const sessionId = session.id;
 
   const snapshot = (session.config_snapshot ?? {}) as {
     model?: string;

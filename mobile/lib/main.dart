@@ -2,11 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import 'core/auth.dart';
+import 'core/push_service.dart';
 import 'screens/home_screen.dart';
 import 'screens/login_screen.dart';
 import 'theme.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // Push (Batch J) — a no-op until the Firebase config files are added to the build.
+  await PushService.instance.init();
   runApp(const PlaceReadyApp());
 }
 

@@ -3,6 +3,7 @@ import { prisma } from '../../config/database';
 import { NotFoundError, BusinessRuleError } from '../../shared/errors';
 import { recomputeStudentReadiness } from '../pr-readiness/pr-readiness.service';
 import { loadLatestResets, loadStudentStageState, ruleScore } from '../pr-drives/stage-lock';
+import { notifyStaff, studentName } from '../pr-notifications/pr-notifications.service';
 import type {
   CreateAssessmentInput,
   QueryAssessmentsInput,
@@ -634,6 +635,25 @@ export async function submitAttempt(
       await recomputeStudentReadiness(tenantId, studentId);
     } catch {
       /* best-effort */
+    }
+    // Batch J: written answers wait in the drive's Grading tab → tell TPO + faculty whose scope covers the student.
+    if (reviewPending > 0) {
+      const driveId = attempt.drive_id;
+      const moduleKey = assessment.module_key;
+      void (async () => {
+        const [name, drive] = await Promise.all([
+          studentName(tenantId, studentId),
+          prisma.prDrive.findFirst({ where: { id: driveId, tenant_id: tenantId }, select: { name: true } }),
+        ]);
+        await notifyStaff({
+          tenantId,
+          facultyFor: studentId,
+          type: 'review',
+          title: `${name}: ${moduleKey} needs grading`,
+          body: `${drive?.name ?? 'Drive'} — ${reviewPending} written answer${reviewPending === 1 ? '' : 's'} to grade.`,
+          data: { route: 'grading', drive_id: driveId, student_id: studentId, stage: moduleKey },
+        });
+      })().catch(() => undefined);
     }
   }
 
