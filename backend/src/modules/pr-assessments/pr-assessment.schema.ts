@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { codeConfigIssues } from '../../shared/code-config';
+import { CODE_LANGUAGE_IDS } from '../../shared/code-runner';
 
 /**
  * The 15 QFamily values. `family` is stored as a plain string on
@@ -28,15 +30,22 @@ export const Q_EVALS = ['auto', 'ai', 'manual'] as const;
 // ---- Authoring (create assessment) ----
 
 /** One question inside a section. `config` carries the family-specific fields (options/correct/...). */
-const questionInputSchema = z.object({
-  source_question_id: z.string().uuid().optional().nullable(),
-  family: z.enum(Q_FAMILIES),
-  eval: z.enum(Q_EVALS).optional().default('auto'),
-  prompt: z.string().trim().min(1).max(20000),
-  marks: z.number().int().min(0).max(1000).optional().default(1),
-  config: z.record(z.string(), z.any()).optional().default({}),
-  sort_order: z.number().int().min(0).optional().default(0),
-});
+const questionInputSchema = z
+  .object({
+    source_question_id: z.string().uuid().optional().nullable(),
+    family: z.enum(Q_FAMILIES),
+    eval: z.enum(Q_EVALS).optional().default('auto'),
+    prompt: z.string().trim().min(1).max(20000),
+    marks: z.number().int().min(0).max(1000).optional().default(1),
+    config: z.record(z.string(), z.any()).optional().default({}),
+    sort_order: z.number().int().min(0).optional().default(0),
+  })
+  // SR 17 — code/sql configs carrying the runner fields must be complete (legacy shapes pass → review).
+  .superRefine((q, ctx) => {
+    for (const message of codeConfigIssues(q.family, q.config)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['config'], message });
+    }
+  });
 
 /** One section (a named group of questions). */
 const sectionInputSchema = z.object({
@@ -82,8 +91,23 @@ const answerCaptureSchema = z
     spot: z.number().optional(),
     rec: z.boolean().optional(),
     file: z.string().optional(),
+    // SR 17 — the language a code answer (`v`) is written in.
+    lang: z.string().max(20).optional(),
   })
   .passthrough();
+
+/** SR 17 — where the player runs. Missing = a pre-SR-17 mobile build → treated as mobile. */
+export const startAttemptSchema = z.object({
+  platform: z.enum(['android', 'ios', 'web']).optional().default('android'),
+});
+
+/** SR 17 — run a code/SQL answer against the question's visible sample tests (and an optional custom input). */
+export const runCodeSchema = z.object({
+  question_id: z.string().uuid(),
+  language: z.enum(CODE_LANGUAGE_IDS),
+  source: z.string().max(65_536),
+  stdin: z.string().max(16_000).optional(),
+});
 
 export const submitAttemptSchema = z.object({
   // { [questionId]: <answer-capture map> }
@@ -115,3 +139,5 @@ export type QueryAssessmentsInput = z.infer<typeof queryAssessmentsSchema>;
 export type SubmitAttemptInput = z.infer<typeof submitAttemptSchema>;
 export type ReportViolationInput = z.infer<typeof reportViolationSchema>;
 export type AnswerCapture = z.infer<typeof answerCaptureSchema>;
+export type StartAttemptInput = z.infer<typeof startAttemptSchema>;
+export type RunCodeInput = z.infer<typeof runCodeSchema>;

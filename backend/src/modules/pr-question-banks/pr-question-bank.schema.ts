@@ -1,5 +1,7 @@
 import { z } from 'zod';
-import { QUESTION_DIFFICULTIES, isValidQuestionTypeKey } from './question-type-catalog';
+import { QUESTION_DIFFICULTIES, getQuestionType, isValidQuestionTypeKey } from './question-type-catalog';
+import { codeConfigIssues } from '../../shared/code-config';
+import { CODE_LANGUAGE_IDS } from '../../shared/code-runner';
 
 // ---- Banks ----
 export const createBankSchema = z.object({
@@ -21,7 +23,7 @@ const optionSchema = z.object({
   is_correct: z.boolean().optional().default(false),
 });
 
-export const createQuestionSchema = z.object({
+const questionFields = z.object({
   text: z.string().trim().min(1).max(8000),
   question_type_key: z
     .string()
@@ -42,7 +44,30 @@ export const createQuestionSchema = z.object({
   mandatory_order: z.number().int().min(1).max(100000).optional().nullable(),
 });
 
-export const updateQuestionSchema = createQuestionSchema.partial();
+/** SR 17 — a coding/SQL question's `correct` must be a complete runner config when it uses the new fields. */
+function refineCodeConfig(d: { question_type_key?: string; correct?: unknown }, ctx: z.RefinementCtx) {
+  if (!d.question_type_key || d.correct === undefined) return;
+  const type = getQuestionType(d.question_type_key);
+  if (!type) return;
+  for (const message of codeConfigIssues(type.family, d.correct)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['correct'], message });
+  }
+}
+
+export const createQuestionSchema = questionFields.superRefine(refineCodeConfig);
+
+export const updateQuestionSchema = questionFields.partial().superRefine(refineCodeConfig);
+
+/** SR 17 — staff "run this code" (fill expected outputs / compute a SQL result) from the console. */
+export const codeRunSchema = z.object({
+  language: z.enum(CODE_LANGUAGE_IDS),
+  source: z.string().max(65_536),
+  stdin: z.string().max(16_000).optional(),
+  // Run the same source once per test input (coding questions).
+  tests: z.array(z.object({ input: z.string().max(16_000).optional().default('') })).max(50).optional(),
+  // SQL: the schema the query runs against.
+  schema_sql: z.string().max(64_000).optional(),
+});
 
 export const bulkImportSchema = z.object({
   questions: z.array(createQuestionSchema).min(1).max(1000),
@@ -70,3 +95,4 @@ export type UpdateQuestionInput = z.infer<typeof updateQuestionSchema>;
 export type BulkImportInput = z.infer<typeof bulkImportSchema>;
 export type CopyQuestionsInput = z.infer<typeof copyQuestionsSchema>;
 export type MandatoryOrderInput = z.infer<typeof mandatoryOrderSchema>;
+export type CodeRunInput = z.infer<typeof codeRunSchema>;

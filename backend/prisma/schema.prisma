@@ -511,6 +511,9 @@ model PrAnswer {
   auto_frac   Float? // 0..1 for auto-scored
   awarded     Int? // marks awarded (auto or after manual grading)
   graded      Boolean  @default(false)
+  // SR 17 — per-test results of a coding/SQL answer (status graded|compile_error|runner_error|budget_exceeded,
+  // passed/total, tests[]). Staff-only; null for every other family.
+  run_results Json?
   created_at  DateTime @default(now())
 
   attempt PrAttempt @relation(fields: [attempt_id], references: [id], onDelete: Cascade)

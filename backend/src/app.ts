@@ -27,6 +27,7 @@ import prInterviewRoutes, { agentRouter as prAgentRoutes, aiRouter as prAiRoutes
 import prNotificationRoutes, { integrationRouter as prIntegrationRoutes } from './modules/pr-notifications/pr-notifications.routes';
 import authRoutes from './modules/auth/auth.routes';
 import fs from 'fs';
+import path from 'path';
 
 const app = express();
 
@@ -60,7 +61,9 @@ app.use(
   rateLimit({
     windowMs: env.rateLimitWindowMs,
     max: env.isDevelopment ? 10000 : env.rateLimitMaxRequests,
-    skip: () => env.isTest,
+    // SR 17 — a lab of students behind one NAT IP would exhaust the per-IP wall during a coding test
+    // (start + runs + violations + submit); attempt traffic has its own per-attempt run limiter.
+    skip: (req) => env.isTest || /^\/api\/pr\/assessments\/[^/]+\/attempts\//.test(req.path),
     standardHeaders: true,
     legacyHeaders: false,
     message: {
@@ -90,6 +93,35 @@ app.use(
     },
   }),
 );
+
+// SR 17 — the student WEB app (Flutter web build of the mobile app) is served from this backend at /app,
+// so coding tests run on the same origin as the API (no CORS). Build + copy with `npm run web:sync`
+// (see .env.example / changefile). helmet()'s default CSP would block Flutter's CanvasKit/wasm, so this
+// mount sets its own policy; API routes keep helmet's defaults. Mounted ABOVE `authenticate`.
+const studentWebDir = path.resolve(__dirname, '..', 'public', 'app');
+const STUDENT_WEB_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' data: https://fonts.gstatic.com",
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob: data:",
+  "connect-src 'self' https: wss: ws: data: blob:",
+  "worker-src 'self' blob:",
+  "frame-src 'self'",
+].join('; ');
+const studentWebHeaders = (res: express.Response) => {
+  res.setHeader('Content-Security-Policy', STUDENT_WEB_CSP);
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+};
+if (fs.existsSync(studentWebDir)) {
+  app.use('/app', express.static(studentWebDir, { index: 'index.html', setHeaders: studentWebHeaders }));
+  // SPA fallback: any deep link under /app serves the shell (Flutter routes client-side).
+  app.get(/^\/app(\/.*)?$/, (_req, res) => {
+    studentWebHeaders(res);
+    res.sendFile(path.join(studentWebDir, 'index.html'));
+  });
+}
 
 // Health check (public)
 app.get('/health', (_req, res) => {

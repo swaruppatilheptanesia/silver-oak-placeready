@@ -1,7 +1,9 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../core/auth.dart';
 import '../core/pr_service.dart';
+import '../core/web_link.dart';
 import '../theme.dart';
 import '../widgets/pr_widgets.dart';
 import 'assessment_player_screen.dart';
@@ -164,23 +166,33 @@ class _PracticeHubScreenState extends State<PracticeHubScreen> {
     );
   }
 
-  Widget _testCard(PracticeTestDto t) => PRCard(
-        radius: 14,
-        onTap: () => Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => AssessmentPlayerScreen(assessmentId: t.id, title: t.name)),
-        ),
-        child: Row(children: [
-          Container(width: 40, height: 40, decoration: BoxDecoration(color: PRColors.primary.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(12)), child: const Icon(Icons.quiz_outlined, color: PRColors.primary)),
-          const SizedBox(width: 12),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(t.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: PRColors.foreground)),
-            const SizedBox(height: 3),
-            Text('${t.questionCount} question${t.questionCount == 1 ? '' : 's'} · ${t.durationMin} min · pass ${t.cutoff}%', style: const TextStyle(fontSize: 11.5, color: PRColors.muted)),
-          ])),
-          const Icon(Icons.play_arrow_rounded, color: PRColors.primary),
-        ]),
-      );
+  Widget _testCard(PracticeTestDto t) {
+    // SR 17 — coding / SQL practice tests are taken in the web app; the phone only links there.
+    final webOnlyHere = t.webOnly && !kIsWeb;
+    return PRCard(
+      radius: 14,
+      onTap: () => webOnlyHere
+          ? openStudentWeb(context, t.webUrl)
+          : Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => AssessmentPlayerScreen(assessmentId: t.id, title: t.name)),
+            ),
+      child: Row(children: [
+        Container(width: 40, height: 40, decoration: BoxDecoration(color: PRColors.primary.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(12)), child: Icon(webOnlyHere ? Icons.laptop_mac : Icons.quiz_outlined, color: PRColors.primary)),
+        const SizedBox(width: 12),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(t.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: PRColors.foreground)),
+          const SizedBox(height: 3),
+          Text('${t.questionCount} question${t.questionCount == 1 ? '' : 's'} · ${t.durationMin} min · pass ${t.cutoff}%', style: const TextStyle(fontSize: 11.5, color: PRColors.muted)),
+          if (webOnlyHere) ...[
+            const SizedBox(height: 4),
+            const Text('Available on web only · tap to open', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: PRColors.accentFg)),
+          ],
+        ])),
+        Icon(webOnlyHere ? Icons.open_in_new : Icons.play_arrow_rounded, color: PRColors.primary, size: webOnlyHere ? 18 : 24),
+      ]),
+    );
+  }
 
   Widget _interviewCard(MockInterviewDto it) {
     final status = switch (it.sessionStatus) {

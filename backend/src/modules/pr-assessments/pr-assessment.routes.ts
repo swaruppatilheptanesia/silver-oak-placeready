@@ -7,6 +7,8 @@ import {
   queryAssessmentsSchema,
   submitAttemptSchema,
   reportViolationSchema,
+  startAttemptSchema,
+  runCodeSchema,
   assessmentIdParamSchema,
   attemptStartParamSchema,
   attemptSubmitParamSchema,
@@ -35,6 +37,13 @@ router.get(
   validate(attemptResultParamSchema, 'params'),
   ctrl.getAttemptResult,
 );
+// SR 17 — staff: re-run the code grading of an attempt whose coding answers could not be graded (runner down).
+router.post(
+  '/attempts/:attemptId/regrade-code',
+  requirePermission('pr_assessments', 'create'),
+  validate(attemptResultParamSchema, 'params'),
+  ctrl.regradeCode,
+);
 
 // Assessment definition (student-facing)
 router.get(
@@ -49,7 +58,16 @@ router.post(
   '/:id/attempts',
   requirePermission('pr_assessments', 'view'),
   validate(attemptStartParamSchema, 'params'),
+  validate(startAttemptSchema),
   ctrl.startAttempt,
+);
+// SR 17 — run a coding/SQL answer against the question's sample tests while the attempt is open.
+router.post(
+  '/:id/attempts/:attemptId/run',
+  requirePermission('pr_assessments', 'view'),
+  validate(attemptSubmitParamSchema, 'params'),
+  validate(runCodeSchema),
+  ctrl.runCode,
 );
 router.post(
   '/:id/attempts/:attemptId/submit',

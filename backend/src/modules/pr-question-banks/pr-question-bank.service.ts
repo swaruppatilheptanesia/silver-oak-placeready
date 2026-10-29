@@ -1,9 +1,20 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
-import { NotFoundError } from '../../shared/errors';
+import { AppError, BusinessRuleError, NotFoundError, ValidationError } from '../../shared/errors';
 import { assertSkillIdsValid } from '../pr-skills/pr-skill.service';
 import { ensureTenantPlaceReadySeeded } from '../pr-test-types/pr-test-type.service';
-import { QUESTION_TYPE_CATALOG } from './question-type-catalog';
+import { CODE_TYPE_KEYS, QUESTION_TYPE_CATALOG, getQuestionType } from './question-type-catalog';
+import { codeConfigIssues, isNewSqlConfig } from '../../shared/code-config';
+import {
+  CODE_LANGUAGES,
+  CodeRunnerUnavailableError,
+  getCodeRunner,
+  headOf,
+  mapLimit,
+  sqlProgram,
+  type CodeLanguageId,
+} from '../../shared/code-runner';
+import { SlidingWindow } from '../../shared/utils/sliding-window';
 import type {
   CreateBankInput,
   UpdateBankInput,
@@ -13,6 +24,7 @@ import type {
   BulkImportInput,
   CopyQuestionsInput,
   MandatoryOrderInput,
+  CodeRunInput,
 } from './pr-question-bank.schema';
 
 export function getQuestionTypeCatalog() {
@@ -35,6 +47,15 @@ export async function listBanks(tenantId: string, query: QueryBanksInput) {
     },
     orderBy: { updated_at: 'desc' },
   });
+  // SR 17 — coding / SQL questions per bank (a stage drawing from such a bank is web-only).
+  const codeCounts = rows.length
+    ? await prisma.prQuestion.groupBy({
+        by: ['bank_id'],
+        where: { tenant_id: tenantId, bank_id: { in: rows.map((b) => b.id) }, question_type_key: { in: [...CODE_TYPE_KEYS] } },
+        _count: { _all: true },
+      })
+    : [];
+  const codeCountByBank = new Map(codeCounts.map((c) => [c.bank_id, c._count._all]));
   return {
     data: rows.map((b) => ({
       id: b.id,
@@ -42,6 +63,7 @@ export async function listBanks(tenantId: string, query: QueryBanksInput) {
       tags: b.tags,
       test_type: b.test_type,
       questions_count: b._count.questions,
+      code_count: codeCountByBank.get(b.id) ?? 0,
       created_at: b.created_at,
       updated_at: b.updated_at,
     })),
@@ -124,6 +146,100 @@ export async function deleteBank(id: string, tenantId: string) {
   return { success: true };
 }
 
+// ---- SR 17: code runner (staff side) ----
+
+const staffRunLimiter = new SlidingWindow(30, 60_000);
+
+function runnerUnavailable(err: unknown): never {
+  const msg = err instanceof CodeRunnerUnavailableError ? err.message : 'Code runner is not configured';
+  throw new AppError(msg, 503, 'PR_CODE_RUNNER_UNAVAILABLE');
+}
+
+/** Languages the console can offer on a coding question, with whether the runner can execute them now. */
+export async function codeLanguages() {
+  const runner = getCodeRunner();
+  let available = new Set<CodeLanguageId>();
+  let error: string | null = null;
+  if (runner) {
+    try {
+      available = new Set(await runner.listLanguages());
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Code runner is not reachable';
+    }
+  } else {
+    error = 'Code runner is not configured (PR_CODE_RUNNER_URL)';
+  }
+  return {
+    configured: !!runner,
+    error,
+    data: CODE_LANGUAGES.map((l) => ({ id: l.id, label: l.label, available: available.has(l.id) })),
+  };
+}
+
+/**
+ * Run a reference solution for the console: once per test input (coding) or once against a schema (SQL),
+ * so the TPO can fill a question's expected outputs from a known-good solution instead of typing them.
+ */
+export async function runCodeForStaff(userId: string, input: CodeRunInput) {
+  if (staffRunLimiter.hit(userId) < 0) throw new AppError('Too many runs — wait a minute', 429, 'PR_CODE_RUN_RATE_LIMITED');
+  const runner = getCodeRunner();
+  if (!runner) runnerUnavailable(null);
+  const inputs = input.language === 'sql' ? [''] : (input.tests?.map((t) => t.input ?? '') ?? [input.stdin ?? '']);
+  const source = input.language === 'sql' ? sqlProgram(input.schema_sql ?? '', input.source) : input.source;
+  try {
+    const results = await mapLimit(inputs, 3, (stdin) => runner.runCode({ language: input.language, source, stdin, limits: { timeMs: 5_000 } }));
+    return {
+      compile_error: results[0]?.compileError ?? null,
+      results: results.map((r, i) => ({
+        input: inputs[i],
+        stdout: headOf(r.stdout, 16_000),
+        stderr: headOf(r.stderr, 4_000),
+        exit_code: r.exitCode,
+        timed_out: r.timedOut,
+        time_ms: r.timeMs,
+      })),
+    };
+  } catch (err) {
+    if (err instanceof CodeRunnerUnavailableError) runnerUnavailable(err);
+    throw err;
+  }
+}
+
+/**
+ * SQL questions: when the TPO gave a reference query but no expected output, compute it now by running
+ * schema + reference on the runner. Coding questions are stored as given (expected outputs come from
+ * the console's "run reference solution" or by hand).
+ */
+async function prepareCorrect(questionTypeKey: string, correct: unknown): Promise<unknown> {
+  const type = getQuestionType(questionTypeKey);
+  if (!type) return correct;
+  // The Zod refine only runs when the request carries `question_type_key`; an update that sends just
+  // `correct` is checked here against the stored type (an empty test-case list must not slip through).
+  const issues = codeConfigIssues(type.family, correct);
+  if (issues.length) throw new ValidationError(issues.join('; '), [{ field: 'correct', message: issues[0] }]);
+  if (type.family !== 'sql' || !isNewSqlConfig(correct)) return correct;
+  const cfg = correct as Record<string, unknown>;
+  const reference = typeof cfg.reference_query === 'string' ? cfg.reference_query.trim() : '';
+  if (typeof cfg.expected_output === 'string' || !reference) return correct;
+  const runner = getCodeRunner();
+  if (!runner) {
+    throw new BusinessRuleError('Code runner is not configured — enter the expected output manually', 'PR_CODE_RUNNER_UNAVAILABLE');
+  }
+  let result;
+  try {
+    result = await runner.runCode({ language: 'sql', source: sqlProgram(String(cfg.schema_sql ?? ''), reference), limits: { timeMs: 5_000 } });
+  } catch (err) {
+    throw new BusinessRuleError(
+      err instanceof CodeRunnerUnavailableError ? `${err.message} — enter the expected output manually` : 'Could not run the reference query',
+      'PR_CODE_RUNNER_UNAVAILABLE',
+    );
+  }
+  if (result.timedOut || result.exitCode !== 0) {
+    throw new BusinessRuleError(`The reference query failed: ${(result.stderr || 'timed out').slice(0, 300)}`, 'PR_SQL_REFERENCE_FAILED');
+  }
+  return { ...cfg, expected_output: result.stdout };
+}
+
 // ---- Questions ----
 
 function questionData(tenantId: string, bankId: string, data: CreateQuestionInput, mandatoryOrder: number | null = null) {
@@ -174,9 +290,10 @@ export async function listQuestions(bankId: string, tenantId: string) {
   return { data: rows };
 }
 
-export async function addQuestion(bankId: string, tenantId: string, data: CreateQuestionInput) {
+export async function addQuestion(bankId: string, tenantId: string, input: CreateQuestionInput) {
   await requireBank(bankId, tenantId);
-  await assertSkillIdsValid(tenantId, data.skill_ids ?? []);
+  await assertSkillIdsValid(tenantId, input.skill_ids ?? []);
+  const data = { ...input, correct: await prepareCorrect(input.question_type_key, input.correct) };
   const order = data.mandatory ? (await maxMandatoryOrder(bankId)) + 1 : null;
   const [question] = await prisma.$transaction([
     prisma.prQuestion.create({ data: questionData(tenantId, bankId, data, order) }),
@@ -191,9 +308,13 @@ async function requireQuestion(questionId: string, tenantId: string) {
   return q;
 }
 
-export async function updateQuestion(questionId: string, tenantId: string, data: UpdateQuestionInput) {
+export async function updateQuestion(questionId: string, tenantId: string, input: UpdateQuestionInput) {
   const current = await requireQuestion(questionId, tenantId);
-  if (data.skill_ids !== undefined) await assertSkillIdsValid(tenantId, data.skill_ids, current.skill_ids);
+  if (input.skill_ids !== undefined) await assertSkillIdsValid(tenantId, input.skill_ids, current.skill_ids);
+  const data =
+    input.correct !== undefined
+      ? { ...input, correct: await prepareCorrect(input.question_type_key ?? current.question_type_key, input.correct) }
+      : input;
   return prisma.$transaction(async (tx) => {
     // Mandatory toggle: on → appended last; off → cleared and the rest renumbered.
     let mandatoryPatch: { mandatory_order: number | null } | Record<string, never> = {};
@@ -250,9 +371,13 @@ export async function reorderMandatory(bankId: string, tenantId: string, input: 
   return { data: finalOrder.map((id, i) => ({ id, mandatory_order: i + 1 })) };
 }
 
-export async function bulkImport(bankId: string, tenantId: string, input: BulkImportInput) {
+export async function bulkImport(bankId: string, tenantId: string, raw: BulkImportInput) {
   await requireBank(bankId, tenantId);
-  await assertSkillIdsValid(tenantId, input.questions.flatMap((q) => q.skill_ids ?? []));
+  await assertSkillIdsValid(tenantId, raw.questions.flatMap((q) => q.skill_ids ?? []));
+  const input = {
+    ...raw,
+    questions: await mapLimit(raw.questions, 3, async (q) => ({ ...q, correct: await prepareCorrect(q.question_type_key, q.correct) })),
+  };
   // Imported mandatory rows are appended after the bank's existing mandatory questions, in the relative
   // order of their `mandatory_order` (row order breaks ties / when only `mandatory: true` is given).
   const base = await maxMandatoryOrder(bankId);

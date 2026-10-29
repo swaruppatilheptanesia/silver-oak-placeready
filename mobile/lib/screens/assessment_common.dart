@@ -1,9 +1,11 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../core/pr_service.dart' show CodeRunResultDto;
 import '../core/test_proctor.dart';
 import '../mock/assessment_fixtures.dart';
 import '../theme.dart';
+import '../widgets/code_question_editor.dart';
 
 /// Shared building blocks for the graded-assessment journey screens:
 /// the multi-format question renderer, the score ring, the per-question
@@ -12,9 +14,7 @@ import '../theme.dart';
 
 // ---- editor / code surface tones (prototype's near-black green editor) ----
 const _editorBg = Color(0xFF15221B);
-const _editorBar = Color(0xFF10190F);
 const _editorFg = Color(0xFFE4EFE8);
-const _editorMuted = Color(0xFF8FA79A);
 
 /// 5-tier readiness band label from a marks-weighted percentage.
 /// Mirrors prototype: >=91 Highly Recommended … else Beginner.
@@ -122,7 +122,9 @@ class QuestionRenderer extends StatelessWidget {
   final void Function(Map<String, dynamic> patch) onSet;
   /// SR 39: called when a paste into an answer field is blocked (the player logs it).
   final VoidCallback? onPasteBlocked;
-  const QuestionRenderer({super.key, required this.q, required this.resp, required this.onSet, this.onPasteBlocked});
+  /// SR 17: runs a coding / SQL answer on the server (null = no runner → Run disabled).
+  final Future<CodeRunResultDto> Function(AItem q, String language, String source, String? stdin)? onRunCode;
+  const QuestionRenderer({super.key, required this.q, required this.resp, required this.onSet, this.onPasteBlocked, this.onRunCode});
 
   /// Paste is disabled in every typed answer: no clipboard toolbar + large-insert guard (SR 39).
   List<TextInputFormatter> get _noPaste => [PasteGuardFormatter(onBlocked: onPasteBlocked)];
@@ -358,59 +360,14 @@ class QuestionRenderer extends StatelessWidget {
         child: Container(width: 32, height: 32, alignment: Alignment.center, decoration: BoxDecoration(color: PRColors.card, border: Border.all(color: PRColors.border), borderRadius: BorderRadius.circular(8)), child: Icon(icon, size: 18, color: PRColors.foreground)),
       );
 
-  Widget _code() {
-    final lang = q.fam == QFamily.sql ? 'SQL' : q.lang;
-    final val = (resp['v'] as String?) ?? q.starter;
-    final ran = resp['ran'] == true;
-    final isSql = q.fam == QFamily.sql;
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Container(
-        decoration: const BoxDecoration(color: _editorBar, borderRadius: BorderRadius.vertical(top: Radius.circular(10))),
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
-        child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Text(lang, style: PR.mono(11.5, color: const Color(0xFFA8C0B4))),
-          const Text('Editor', style: TextStyle(fontSize: 10.5, color: _editorMuted)),
-        ]),
-      ),
-      Container(
-        decoration: const BoxDecoration(color: _editorBg, borderRadius: BorderRadius.vertical(bottom: Radius.circular(10))),
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
-        child: TextFormField(
-          initialValue: val,
-          contextMenuBuilder: noPasteContextMenu,
-          inputFormatters: _noPaste,
-          minLines: 6,
-          maxLines: 14,
-          cursorColor: _editorFg,
-          style: PR.mono(12.5, weight: FontWeight.w400, color: _editorFg),
-          decoration: const InputDecoration(isDense: true, filled: false, border: InputBorder.none, enabledBorder: InputBorder.none, focusedBorder: InputBorder.none, contentPadding: EdgeInsets.zero),
-          onChanged: (v) => onSet({'v': v}),
-        ),
-      ),
-      const SizedBox(height: 11),
-      Row(children: [
-        OutlinedButton(
-          onPressed: () => onSet({'ran': true}),
-          style: OutlinedButton.styleFrom(side: const BorderSide(color: PRColors.primary), foregroundColor: PRColors.primary, minimumSize: const Size(0, 38), padding: const EdgeInsets.symmetric(horizontal: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9))),
-          child: Text(isSql ? 'Run query' : 'Run tests', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-        ),
-        const SizedBox(width: 11),
-        Expanded(child: Text(q.tests > 0 ? '${q.tests} hidden test cases' : 'Evaluated on submit', style: const TextStyle(fontSize: 11.5, color: PRColors.muted))),
-      ]),
-      if (ran) ...[
-        const SizedBox(height: 11),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
-          decoration: BoxDecoration(color: PRColors.primary.withValues(alpha: 0.08), border: Border.all(color: PRColors.primary.withValues(alpha: 0.3)), borderRadius: BorderRadius.circular(9)),
-          child: Row(children: [
-            const Icon(Icons.check_circle_outline, size: 15, color: PRColors.primary),
-            const SizedBox(width: 8),
-            Expanded(child: Text(isSql ? 'Query executed · 3 rows returned' : 'Compiled · sample tests passed', style: const TextStyle(fontSize: 12.5, color: PRColors.primary))),
-          ]),
-        ),
-      ],
-    ]);
-  }
+  /// Coding / SQL (SR 17): syntax-highlighted editor, language picker, Run against sample tests.
+  Widget _code() => CodeQuestionEditor(
+        q: q,
+        resp: resp,
+        onSet: onSet,
+        onPasteBlocked: onPasteBlocked,
+        onRun: onRunCode == null ? null : (lang, source, stdin) => onRunCode!(q, lang, source, stdin),
+      );
 
   Widget _upload() {
     final file = resp['file'] as String?;

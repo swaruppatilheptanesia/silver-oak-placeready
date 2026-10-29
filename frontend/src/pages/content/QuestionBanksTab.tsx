@@ -35,6 +35,8 @@ import {
 } from "@/components/ui/select";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { columnRulesFor, downloadQuestionBank, downloadQuestionTemplate, parseQuestionFile, QUESTION_HEADERS, type ParsedImport } from "@/lib/questionImport";
+import { CodeQuestionFields } from "@/components/pr/CodeQuestionFields";
+import { codingConfigPayload, isCodeConfigComplete, meaningfulTestCases, normalizeCodingConfig, normalizeSqlConfig, sqlConfigPayload, type CodingConfig, type SqlConfig } from "@/lib/codeQuestion";
 import { Pager } from "@/components/pr/Pager";
 
 const DIFFICULTIES = ["easy", "medium", "hard", "open"];
@@ -69,7 +71,6 @@ function evaluationHint(def?: QuestionTypeDef) {
   return "Reviewed and graded manually.";
 }
 
-const CODE_LANGS = ["Python", "Java", "C++", "JavaScript", "C", "Go"];
 const RECORD_LIMITS = ["1 min", "2 min", "3 min", "5 min"];
 const RATING_SCALES = [3, 5, 7, 10];
 const UPLOAD_KINDS = ["file", "image", "video", "audio"];
@@ -119,10 +120,14 @@ function summarize(q: SummarizableQuestion, catalog: QuestionTypeDef[]): string 
       return `${Array.isArray(c.pairs) ? c.pairs.length : 0} match pair(s)`;
     case "order":
       return `Sequence of ${Array.isArray(c.items) ? c.items.length : 0}`;
-    case "code":
-      return `Language: ${typeof c.lang === "string" ? c.lang : "—"}`;
+    case "code": {
+      if (!isCodeConfigComplete("code", c)) return "No test cases — graded by faculty until added";
+      const n = Array.isArray(c.test_cases) ? c.test_cases.length : 0;
+      const langs = Array.isArray(c.languages) ? c.languages.length : 0;
+      return `${n} test case${n === 1 ? "" : "s"} · ${langs} language${langs === 1 ? "" : "s"} · auto-graded on the web`;
+    }
     case "sql":
-      return "SQL query";
+      return isCodeConfigComplete("sql", c) ? "SQL · expected output set · auto-graded on the web" : "SQL · no schema / expected output — graded by faculty";
     case "passage":
       return typeof c.passage === "string" && c.passage ? "Reading-comprehension passage" : "Passage";
     case "rating":
@@ -709,6 +714,15 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
                           <span className="inline-flex items-center rounded-full border border-primary/35 bg-primary/[0.08] px-2 py-0.5 text-[10px] font-bold text-primary">
                             {bank.test_type.label}
                           </span>
+                          {(() => {
+                            const fam = familyOf(q.question_type_key, catalog);
+                            if (fam !== "code" && fam !== "sql") return null;
+                            return isCodeConfigComplete(fam, q.correct) ? (
+                              <span className="inline-flex items-center rounded-full border border-border bg-card px-2 py-0.5 text-[10px] font-bold text-muted-foreground" title="Coding / SQL questions are taken in the student web app">Web only</span>
+                            ) : (
+                              <span className="inline-flex items-center rounded-full border border-[hsl(var(--chart-3))]/50 bg-[hsl(var(--chart-3))]/[0.1] px-2 py-0.5 text-[10px] font-bold text-[hsl(var(--chart-3))]" title="Open the question and add test cases (or a schema + expected output) so the code runner can grade it">Needs test cases</span>
+                            );
+                          })()}
                           {q.mandatory_order != null && (
                             <span className="inline-flex items-center gap-1 rounded-full bg-primary px-2 py-0.5 text-[10px] font-bold text-primary-foreground">
                               <Star size={10} /> Mandatory #{mandatoryList.findIndex((m) => m.id === q.id) + 1}
@@ -910,10 +924,9 @@ function QuestionDraftPanel({
   const [orderItems, setOrderItems] = useState<string[]>(
     Array.isArray(c0.items) && c0.items.length ? asStrArr(c0.items) : ["", ""],
   );
-  // code / sql
-  const [lang, setLang] = useState(asStr(c0.lang, "Python"));
-  const [starter, setStarter] = useState(asStr(c0.starter));
-  const [tests, setTests] = useState(asNum(c0.tests));
+  // code / sql (SR 17 — runner config; legacy {lang, starter, tests} rows are upgraded on open)
+  const [coding, setCoding] = useState<CodingConfig>(() => normalizeCodingConfig(c0));
+  const [sqlCfg, setSqlCfg] = useState<SqlConfig>(() => normalizeSqlConfig(c0));
   // passage
   const [passage, setPassage] = useState(asStr(c0.passage));
   const [sub, setSub] = useState(asStr(c0.sub));
@@ -953,9 +966,8 @@ function QuestionDraftPanel({
     setAlternates("");
     setPairs([{ left: "", right: "" }, { left: "", right: "" }]);
     setOrderItems(["", ""]);
-    setLang(next === "sql" ? "SQL" : "Python");
-    setStarter("");
-    setTests(0);
+    setCoding(normalizeCodingConfig(null));
+    setSqlCfg(normalizeSqlConfig(null));
     setPassage("");
     setSub("");
     setSubOptions(["", "", "", ""]);
@@ -992,8 +1004,10 @@ function QuestionDraftPanel({
       case "order":
         return { ...base, options: [], reference_answer: null, correct: { items: orderItems.map((s) => s.trim()).filter(Boolean) } };
       case "code":
+        // The reference solution stays in reference_answer (never sent to students); the runner config in `correct`.
+        return { ...base, options: [], reference_answer: referenceAnswer.trim() || null, correct: codingConfigPayload(coding) };
       case "sql":
-        return { ...base, options: [], reference_answer: referenceAnswer.trim() || null, correct: { lang: family === "sql" ? "SQL" : lang, starter, tests: family === "sql" ? 0 : tests } };
+        return { ...base, options: [], reference_answer: null, correct: sqlConfigPayload(sqlCfg) };
       case "passage": {
         const raw = subOptions.map((s) => s.trim());
         const keptIdx = raw.map((s, i) => (s ? i : -1)).filter((i) => i >= 0);
@@ -1026,6 +1040,14 @@ function QuestionDraftPanel({
     } else if (family === "passage") {
       if (!passage.trim()) return "Add the passage text.";
       if (subOptions.filter((s) => s.trim()).length < 2) return "Add at least 2 sub-question options.";
+    } else if (family === "code") {
+      if (!coding.languages.length) return "Pick at least one language.";
+      const cases = meaningfulTestCases(coding);
+      if (!cases.length) return "Add at least one test case with an expected output.";
+      if (cases.some((t) => !t.expected_output.trim())) return "Every test case needs an expected output — paste a reference solution and use \"Run → fill expected outputs\".";
+    } else if (family === "sql") {
+      if (!sqlCfg.schema_sql.trim()) return "Add the schema (CREATE / INSERT statements).";
+      if (!sqlCfg.reference_query.trim() && !(sqlCfg.expected_output ?? "").trim()) return "Add a reference query or the expected output.";
     }
     return null;
   }
@@ -1225,38 +1247,16 @@ function QuestionDraftPanel({
     }
 
     if (family === "code" || family === "sql") {
-      const isSql = family === "sql";
       return (
-        <div className="flex flex-col gap-3">
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className={label}>Language</label>
-              {isSql ? (
-                <input value="SQL" disabled className={`${miniInput} mt-1.5`} />
-              ) : (
-                <select value={lang} onChange={(e) => setLang(e.target.value)} className={`${miniInput} mt-1.5`}>
-                  {CODE_LANGS.map((l) => <option key={l} value={l}>{l}</option>)}
-                </select>
-              )}
-            </div>
-            {!isSql && (
-              <div>
-                <label className={label}>Hidden tests (optional)</label>
-                <input value={tests} onChange={(e) => setTests(Math.max(0, +e.target.value || 0))} className={`${miniInput} mt-1.5 font-mono`} />
-              </div>
-            )}
-          </div>
-          <div>
-            <label className={label}>{isSql ? "Starter / expected query (optional)" : "Starter code (optional)"}</label>
-            <textarea
-              value={starter}
-              onChange={(e) => setStarter(e.target.value)}
-              placeholder={isSql ? "SELECT * FROM …" : "// Write your solution here"}
-              className="mt-1.5 min-h-[90px] w-full rounded-[11px] border-[1.5px] border-input bg-background p-3 font-mono text-[12.5px] leading-[1.5] text-foreground outline-none"
-            />
-          </div>
-          <div className="text-[11.5px] text-muted-foreground">Auto-scored by heuristic until a code runner is wired.</div>
-        </div>
+        <CodeQuestionFields
+          family={family}
+          coding={coding}
+          sql={sqlCfg}
+          onCoding={setCoding}
+          onSql={setSqlCfg}
+          referenceSolution={referenceAnswer}
+          onReferenceSolution={setReferenceAnswer}
+        />
       );
     }
 

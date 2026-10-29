@@ -3,6 +3,8 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Plus, Eye, ArrowLeft, ChevronUp, ChevronDown, Trash2, Clock, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { CodeQuestionFields } from "@/components/pr/CodeQuestionFields";
+import { codeLanguageLabel, codingConfigPayload, emptyCodingConfig, emptySqlConfig, meaningfulTestCases, type CodingConfig } from "@/lib/codeQuestion";
 import { assessmentService, type CreateAssessmentPayload } from "@/services/placereadyService";
 
 /** Assessment Builder + Preview-as-student, wired to the PlaceReady assessments API. */
@@ -49,14 +51,12 @@ interface Q {
   correctMulti?: number[];   // msq — correct option indices (grader key)
   answerKey?: string;        // fib — accepted answer (grader key)
   placeholder?: string;      // fib / short / long — input hint
-  lang?: string;             // coding — language label
-  starter?: string;          // coding — starter code
-  tests?: number;            // coding — hidden test count
+  coding?: CodingConfig;     // coding — SR 17 runner config (languages, starters, test cases, limits)
+  referenceSolution?: string; // coding — used only to fill expected outputs (never persisted)
   recordLimit?: string;      // audio — max recording length
 }
 interface Section { id: string; name: string; questions: Q[]; picking: boolean; }
 
-const CODE_LANGS = ["Python", "Java", "C++", "JavaScript", "SQL"];
 const RECORD_LIMITS = ["1 min", "2 min", "3 min", "5 min"];
 
 /** Per-family seed fields for a freshly-added question. */
@@ -66,7 +66,7 @@ function seedFields(key: string): Partial<Q> {
     case "msq": return { options: ["", "", "", ""], correctMulti: [] };
     case "tf": return { options: ["True", "False"], correct: 0 };
     case "fib": return { answerKey: "" };
-    case "coding": return { lang: "Python", starter: "", tests: 0 };
+    case "coding": return { coding: emptyCodingConfig() };
     case "audio": return { recordLimit: "2 min" };
     default: return {};
   }
@@ -89,9 +89,10 @@ function buildConfig(q: Q): Record<string, unknown> {
   } else if (key === "short" || key === "long") {
     if (q.placeholder?.trim()) cfg.placeholder = q.placeholder.trim();
   } else if (key === "coding") {
-    cfg.lang = q.lang || "Code";
-    if (q.starter?.trim()) cfg.starter = q.starter;
-    if (q.tests && q.tests > 0) cfg.tests = q.tests;
+    // SR 17 — full runner config when test cases exist; otherwise the legacy shape (graded by faculty).
+    const c = q.coding ?? emptyCodingConfig();
+    if (meaningfulTestCases(c).length) Object.assign(cfg, codingConfigPayload(c));
+    else { cfg.lang = codeLanguageLabel(c.languages[0] ?? "python"); const st = c.starter[c.languages[0] ?? "python"]; if (st?.trim()) cfg.starter = st; }
   } else if (key === "audio") {
     cfg.recordLimit = q.recordLimit || "2 min";
   }
@@ -426,17 +427,17 @@ function QEditor({ secId, q, patchQ }: { secId: string; q: Q; patchQ: (secId: st
 
   if (key === "coding") {
     return (
-      <div className="mt-2.5 flex flex-col gap-2">
-        <div className="grid grid-cols-2 gap-2">
-          <label className="text-[11px] font-semibold text-foreground">Language
-            <select value={q.lang ?? "Python"} onChange={(e) => set({ lang: e.target.value })} className={cn(fieldCls, "mt-1")}>
-              {CODE_LANGS.map((l) => <option key={l} value={l}>{l}</option>)}
-            </select>
-          </label>
-          <label className="text-[11px] font-semibold text-foreground">Hidden tests (optional)<input value={q.tests ?? 0} onChange={(e) => set({ tests: Math.max(0, +e.target.value || 0) })} className={cn(fieldCls, "mt-1 font-mono")} /></label>
-        </div>
-        <label className="text-[11px] font-semibold text-foreground">Starter code (optional)<textarea value={q.starter ?? ""} onChange={(e) => set({ starter: e.target.value })} placeholder="// Write your solution here" className="mt-1 min-h-[70px] w-full resize-y rounded-[9px] border-[1.5px] border-input bg-card px-3 py-2 font-mono text-[12.5px] text-foreground outline-none focus:border-primary" /></label>
-        <div className={noteCls}>Auto-scored by heuristic until a code runner is wired.</div>
+      <div className="mt-2.5">
+        <CodeQuestionFields
+          family="code"
+          coding={q.coding ?? emptyCodingConfig()}
+          sql={emptySqlConfig()}
+          onCoding={(c) => set({ coding: c })}
+          onSql={() => {}}
+          referenceSolution={q.referenceSolution ?? ""}
+          onReferenceSolution={(v) => set({ referenceSolution: v })}
+          compact
+        />
       </div>
     );
   }
@@ -498,7 +499,11 @@ function PreviewInput({ q }: { q: Q }) {
       <label key={i} className="flex cursor-pointer items-center gap-3 rounded-[11px] border border-border bg-background px-4 py-3 text-[13.5px] text-foreground"><span className={cn("h-4 w-4 border-2 border-border", box ? "rounded-[4px]" : "rounded-full")} />{o}</label>
     ))}</div>;
   }
-  if (type === "coding") return <div className="rounded-[11px] border border-border bg-[hsl(150_22%_13%)] p-4 font-mono text-[12.5px] text-white/80"><div className="mb-1 text-white/50">{q.lang ?? "Code"}</div><pre className="whitespace-pre-wrap">{q.starter?.trim() || "// Write your solution here"}</pre></div>;
+  if (type === "coding") {
+    const c = q.coding ?? emptyCodingConfig();
+    const first = c.languages[0] ?? "python";
+    return <div className="rounded-[11px] border border-border bg-[hsl(150_22%_13%)] p-4 font-mono text-[12.5px] text-white/80"><div className="mb-1 text-white/50">{c.languages.map(codeLanguageLabel).join(" / ")} · {meaningfulTestCases(c).length} test case(s)</div><pre className="whitespace-pre-wrap">{c.starter[first]?.trim() || "// Write your solution here"}</pre></div>;
+  }
   if (type === "fib") return <input placeholder={q.placeholder?.trim() || "Your answer"} className="h-11 w-full rounded-[11px] border-[1.5px] border-input bg-background px-3.5 text-[13.5px] text-foreground outline-none" />;
   if (type === "audio") return <div className="rounded-[11px] border border-border bg-background px-4 py-6 text-center text-[13px] text-muted-foreground">🎙 Tap to record your audio response{q.recordLimit ? ` · up to ${q.recordLimit}` : ""}</div>;
   return <textarea placeholder={q.placeholder?.trim() || "Type your answer…"} className="min-h-[110px] w-full resize-y rounded-[11px] border-[1.5px] border-input bg-background px-3.5 py-3 text-[13.5px] text-foreground outline-none" />;

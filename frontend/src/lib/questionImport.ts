@@ -1,5 +1,6 @@
 import ExcelJS from "exceljs";
 import type { Question, QuestionInput, QuestionOption, QuestionTypeDef } from "@/services/placereadyService";
+import { CODE_LANGUAGE_IDS, normalizeCodingConfig, normalizeSqlConfig, toLanguageId } from "@/lib/codeQuestion";
 
 export const QUESTION_HEADERS = ["Question", "Question Type", "Difficulty", "Marks", "Options", "Correct", "Reference / Extra", "Language", "Skills", "Mandatory"];
 
@@ -17,7 +18,8 @@ const EXAMPLE_ROWS: (string | number)[][] = [
   ["Explain the CAP theorem with an example.", "long_answer", "hard", 5, "", "", "Mentions Consistency, Availability, Partition tolerance; only two can be guaranteed.", ""],
   ["Match each language to its paradigm.", "match", "medium", 2, "Haskell=Functional|Java=Object-Oriented|Prolog=Logic", "", "", ""],
   ["Arrange the SDLC phases in order.", "ordering", "medium", 2, "Requirements|Design|Implementation|Testing|Deployment", "", "", ""],
-  ["Write a function that reverses a string.", "coding", "medium", 5, "", "", "def reverse(s):\n    # your code here", "Python"],
+  ["Read N and then N integers; print their sum.", "coding", "medium", 5, "", "3\\n1 2 3 => 6|[hidden]4\\n10 20 30 40 => 100", "# read from stdin, print to stdout", "python|cpp|java"],
+  ["Count the employees in each department (dept, count), ordered by dept.", "sql", "medium", 3, "CREATE TABLE emp(id INT, name TEXT, dept TEXT); INSERT INTO emp VALUES (1,'Asha','HR'),(2,'Ravi','IT'),(3,'Meera','HR');", "", "SELECT dept, COUNT(*) FROM emp GROUP BY dept ORDER BY dept;", ""],
   ["What is the author's main argument?", "passage", "medium", 2, "Climate policy|Economic growth|Social reform|New technology", "A", "The passage argues that climate policy must be weighed against short-term economic growth...", ""],
   ["I enjoy working as part of a team.", "likert", "open", 1, "", "5", "Strongly disagree|Strongly agree", ""],
   ["Introduce yourself in 60 seconds.", "audio_response", "open", 5, "", "", "1 min", ""],
@@ -40,6 +42,8 @@ export const GUIDE_RULES: string[] = [
   "• Correct accepts option letters (A, B, C, …) or 1-based numbers (1, 2, 3, …); mark several with A|C.",
   "• Choice types need 2+ Options and at least one Correct. Short/Fill/Numerical/Integer need an answer in Correct. Match needs Left=Right pairs in Options. Ordering needs 2+ items in Options. Reading-comprehension needs 2+ sub-options in Options.",
   "• True/False expects Correct = True or False; Yes/No expects Yes or No.",
+  "• Coding types (coding, debugging, code_completion): Correct holds the test cases as input => expected output, separated by |; prefix hidden tests with [hidden]; write a new line inside a cell as \\n (e.g. 3\\n1 2 3 => 6|[hidden]5\\n1 2 3 4 5 => 15). Language = allowed languages separated by | (python, cpp, c, java, javascript, csharp, go). Reference = starter code. Rows without test cases import but need manual grading.",
+  "• sql: Options = the schema SQL (CREATE/INSERT statements, SQLite), Reference = the reference query, Correct = expected output rows (optional — computed from the reference query on import when the code runner is running).",
   "• Skills (optional): skill names from Content → Skills, separated by | (e.g. Probability|Percentages). Unknown or inactive skill names are rejected.",
   "• Mandatory (optional): an order number (1, 2, 3, …) makes the question mandatory — mandatory questions always appear first in tests, in this order. Yes = mandatory, placed last. Blank = not mandatory.",
   "• Rows that break a rule are skipped and reported after upload; the valid rows still import.",
@@ -53,8 +57,9 @@ export const GUIDE_ROWS: string[][] = [
   ["long_answer, essay, case_study", "—", "—", "Model answer / rubric (optional)", "—"],
   ["match", "Pairs as Left=Right, e.g. Cat=Animal|Rose=Flower", "—", "—", "—"],
   ["ordering", "Items in the correct order: First|Second|Third", "—", "—", "—"],
-  ["coding, debugging, code_completion, pseudocode", "—", "—", "Starter code (optional)", "Language, e.g. Python"],
-  ["sql", "—", "—", "Starter / expected query (optional)", "auto = SQL"],
+  ["coding, debugging, code_completion", "—", "Test cases: input => expected output, separated by |; [hidden] prefix for hidden ones; \\n = new line (e.g. 3\\n1 2 3 => 6|[hidden]4\\n1 2 3 4 => 10)", "Starter code (optional)", "Allowed languages separated by |: python|cpp|c|java|javascript|csharp|go"],
+  ["pseudocode", "—", "—", "Model answer / rubric (optional)", "—"],
+  ["sql", "Schema SQL: CREATE TABLE …; INSERT … (SQLite)", "Expected output rows (optional — computed from the reference query on import)", "Reference query (the correct SELECT)", "auto = SQL"],
   ["passage", "Sub-question options: A|B|C|D  (the Question cell is the sub-question)", "Correct option letter/number", "The passage text", "—"],
   ["likert", "—", "Scale max: 3, 5, 7 or 10", "Low|High axis labels (optional)", "—"],
   ["file_upload, image_upload", "—", "—", "Instructions for the student (optional)", "—"],
@@ -144,6 +149,11 @@ function indexToken(i: number): string {
 }
 
 const asText = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
+/** Multi-line cell values travel as literal \\n (and | inside a value as \\|). */
+const escapeCell = (v: string) => v.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, "\\n");
+const unescapeCell = (v: string) => v.replace(/\\n/g, "\n").replace(/\\\|/g, "|").replace(/\\\\/g, "\\");
+/** Split on | but keep escaped \| inside a value. */
+const splitEscapedPipe = (cell: string) => cell.split(/(?<!\\)\|/).map((x) => x.trim()).filter(Boolean);
 const asList = (v: unknown) => (Array.isArray(v) ? v.map(asText).filter(Boolean) : []);
 
 /**
@@ -181,7 +191,17 @@ export function questionToRow(
     return row(pairs.map((p) => `${asText(p.left)}=${asText(p.right)}`).join("|"), "", "");
   }
   if (fam === "order") return row(asList(c.items).join("|"), "", "");
-  if (fam === "code" || fam === "sql") return row("", "", asText(c.starter), fam === "sql" ? "" : asText(c.lang));
+  if (fam === "sql") {
+    const cfg = normalizeSqlConfig(c);
+    return row(cfg.schema_sql, escapeCell(cfg.expected_output ?? ""), cfg.reference_query, "");
+  }
+  if (fam === "code") {
+    const cfg = normalizeCodingConfig(c);
+    const hasTests = Array.isArray(c.test_cases) && c.test_cases.length > 0;
+    const cases = hasTests ? cfg.test_cases.map((t) => `${t.hidden ? "[hidden]" : ""}${escapeCell(t.input)} => ${escapeCell(t.expected_output)}`).join("|") : "";
+    const starter = cfg.starter[cfg.languages[0]] ?? Object.values(cfg.starter)[0] ?? "";
+    return row("", cases, starter, cfg.languages.join("|"));
+  }
   if (fam === "passage") {
     const sub = asText(c.sub) || q.text;
     return row(asList(c.subOptions).join("|"), indexToken(typeof c.subCorrect === "number" ? c.subCorrect : 0), asText(c.passage), "", sub);
@@ -442,14 +462,51 @@ function parseRows(rows: string[][], catalog: QuestionTypeDef[], skills?: SkillR
       continue;
     }
 
-    // ----- Code / SQL -----
-    if (fam === "code" || fam === "sql") {
-      const lang = fam === "sql" ? "SQL" : langCell || "Python";
+    // ----- SQL (Options = schema, Reference = reference query, Correct = expected output) -----
+    if (fam === "sql") {
+      const schema = optionsCell.trim();
+      if (!schema) {
+        // Legacy row (no schema): keep the old shape — the question needs manual grading until edited.
+        questions.push({ ...base, options: [], reference_answer: null, correct: { lang: "SQL", starter: refCell, tests: 0 } });
+        continue;
+      }
+      const expected = unescapeCell(correctCell.trim());
+      if (!refCell.trim() && !expected) {
+        errors.push(`Row ${rowNo}: sql needs a reference query in Reference / Extra or the expected output in Correct.`);
+        continue;
+      }
       questions.push({
         ...base,
         options: [],
         reference_answer: null,
-        correct: { lang, starter: refCell, tests: 0 },
+        correct: { schema_sql: unescapeCell(schema), reference_query: refCell.trim() || null, expected_output: expected || null, show_expected: false, order_insensitive: true },
+      });
+      continue;
+    }
+
+    // ----- Coding (Correct = test cases, Language = allowed languages, Reference = starter) -----
+    if (fam === "code") {
+      const langs = splitPipe(langCell).map(toLanguageId).filter((l): l is string => !!l && CODE_LANGUAGE_IDS.includes(l));
+      const languages = Array.from(new Set(langs));
+      const cases = splitEscapedPipe(correctCell).map((raw) => {
+        const hidden = /^\[hidden\]/i.test(raw);
+        const body = raw.replace(/^\[hidden\]\s*/i, "");
+        const at = body.indexOf("=>");
+        const input = at >= 0 ? body.slice(0, at).trim() : "";
+        const expected = at >= 0 ? body.slice(at + 2).trim() : body.trim();
+        return { input: unescapeCell(input), expected_output: unescapeCell(expected), hidden, marks_weight: 1 };
+      }).filter((t) => t.expected_output !== "");
+      const starter = unescapeCell(refCell);
+      if (!cases.length || !languages.length) {
+        // No runnable config → legacy shape (saves fine; graded by faculty until test cases are added).
+        questions.push({ ...base, options: [], reference_answer: null, correct: { lang: langCell || "Python", starter, tests: 0 } });
+        continue;
+      }
+      questions.push({
+        ...base,
+        options: [],
+        reference_answer: null,
+        correct: { languages, starter: starter ? { [languages[0]]: starter } : {}, test_cases: cases, time_limit_sec: 2, memory_mb: 256 },
       });
       continue;
     }

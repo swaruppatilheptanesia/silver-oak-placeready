@@ -1,15 +1,41 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
-import { NotFoundError, BusinessRuleError } from '../../shared/errors';
+import { env } from '../../config/env';
+import { logger } from '../../config/logger';
+import { AppError, NotFoundError, BusinessRuleError } from '../../shared/errors';
 import { recomputeStudentReadiness } from '../pr-readiness/pr-readiness.service';
 import { loadLatestResets, loadStudentStageState, ruleScore } from '../pr-drives/stage-lock';
+import { paperIdsWithCode } from '../pr-drives/drive-paper';
 import { notifyStaff, studentName } from '../pr-notifications/pr-notifications.service';
+import {
+  CODE_FAMILIES,
+  allowedLanguages,
+  codingConfigGradable,
+  normalizeCodingConfig,
+  normalizeSqlConfig,
+  sqlConfigGradable,
+} from '../../shared/code-config';
+import {
+  CodeRunnerUnavailableError,
+  getCodeRunner,
+  headOf,
+  isCodeLanguage,
+  isCompiledLanguage,
+  mapLimit,
+  outputsMatch,
+  sqlProgram,
+  type CodeLanguageId,
+  type RunResult,
+} from '../../shared/code-runner';
+import { SlidingWindow } from '../../shared/utils/sliding-window';
 import type {
   CreateAssessmentInput,
   QueryAssessmentsInput,
   SubmitAttemptInput,
   ReportViolationInput,
   AnswerCapture,
+  StartAttemptInput,
+  RunCodeInput,
 } from './pr-assessment.schema';
 
 // ---------------------------------------------------------------------------
@@ -47,8 +73,9 @@ function toNum(value: unknown): number {
 
 /**
  * True when an auto-capable family actually carries the key it needs to be scored.
- * Without a key the question is ungradeable and falls through to manual review
- * (except code/sql, which use a length heuristic and never need a stored key).
+ * Without a key the question is ungradeable and falls through to manual review.
+ * Code/SQL (SR 17) need test cases (resp. a schema + expected output) — graded by the code runner,
+ * never by the generic `scoreAutoFrac`.
  */
 function hasAnswerKey(family: string, cfg: Record<string, unknown>): boolean {
   switch (family) {
@@ -63,8 +90,9 @@ function hasAnswerKey(family: string, cfg: Record<string, unknown>): boolean {
     case 'short':
       return typeof cfg.answerKey === 'string' && cfg.answerKey.trim() !== '';
     case 'code':
+      return codingConfigGradable(normalizeCodingConfig(cfg));
     case 'sql':
-      return true; // placeholder heuristic, no stored key
+      return sqlConfigGradable(normalizeSqlConfig(cfg));
     default:
       return false;
   }
@@ -98,12 +126,8 @@ function scoreAutoFrac(family: string, cfg: Record<string, unknown>, resp: Answe
     case 'short':
       // 1 iff normalized free text equals the normalized answer key.
       return normalizeText(resp.v) === normalizeText(cfg.answerKey) ? 1 : 0;
-    case 'code':
-    case 'sql':
-      // Placeholder heuristic (no real runner/DB here): any non-trivial (>8 char)
-      // submission earns full credit. Swap for a test/exec runner when available.
-      return typeof resp.v === 'string' && resp.v.trim().length > 8 ? 1 : 0;
     default:
+      // code / sql are graded by the runner (`gradeCodeAnswers`), never here.
       return 0;
   }
 }
@@ -121,7 +145,7 @@ function gradeQuestion(
 ): AsmGrade {
   if (evalMode === 'ai') return { kind: 'ai', frac: 0 };
   if (evalMode === 'manual') return { kind: 'review', frac: 0 };
-  if (AUTO_FAMILIES.has(family) && hasAnswerKey(family, cfg)) {
+  if (AUTO_FAMILIES.has(family) && !CODE_FAMILIES.has(family) && hasAnswerKey(family, cfg)) {
     return { kind: 'auto', frac: scoreAutoFrac(family, cfg, resp) };
   }
   return { kind: 'review', frac: 0 };
@@ -137,13 +161,45 @@ function bandFor(pct: number): string {
 }
 
 /** Answer-key fields that must never be sent to a student in a question's config. */
-const ANSWER_KEY_FIELDS = ['correct', 'correctMulti', 'answerKey', 'hotspotCorrect', 'subCorrect'];
+const ANSWER_KEY_FIELDS = ['correct', 'correctMulti', 'answerKey', 'hotspotCorrect', 'subCorrect', 'reference_query', 'expected_output'];
 
-/** Shallow-clone a question config with all correctness fields removed (student-safe view). */
-function stripAnswerKeys(config: Prisma.JsonValue): Record<string, unknown> {
+/**
+ * Student-safe view of a question config: correctness fields removed; for coding questions only the
+ * visible sample tests go out (hidden ones become a count); SQL keeps its schema (the student must see
+ * the tables) and the expected output only when the author chose to show it (SR 17).
+ */
+function studentConfig(family: string, config: Prisma.JsonValue): Record<string, unknown> {
   const cfg = { ...((config ?? {}) as unknown as Record<string, unknown>) };
+  const showExpected = family === 'sql' && cfg.show_expected === true ? cfg.expected_output : undefined;
   for (const field of ANSWER_KEY_FIELDS) delete cfg[field];
+  if (family === 'code') {
+    const c = normalizeCodingConfig(config);
+    return {
+      ...cfg,
+      languages: c.languages,
+      starter: c.starter,
+      time_limit_sec: c.time_limit_sec,
+      memory_mb: c.memory_mb,
+      test_cases: c.test_cases.filter((t) => !t.hidden).map((t) => ({ input: t.input, expected_output: t.expected_output })),
+      hidden_tests: c.test_cases.filter((t) => t.hidden).length,
+    };
+  }
+  if (family === 'sql') {
+    const c = normalizeSqlConfig(config);
+    return {
+      ...cfg,
+      schema_sql: c.schema_sql,
+      show_expected: c.show_expected,
+      order_insensitive: c.order_insensitive,
+      ...(showExpected !== undefined ? { expected_output: showExpected } : {}),
+    };
+  }
   return cfg;
+}
+
+/** SR 17 — a paper is web-only when it holds any coding / SQL question. */
+async function isWebOnlyPaper(assessmentId: string): Promise<boolean> {
+  return (await paperIdsWithCode([assessmentId])).has(assessmentId);
 }
 
 // ---------------------------------------------------------------------------
@@ -196,6 +252,7 @@ export async function listPracticeAssessments(tenantId: string) {
     include: { _count: { select: { sections: true } }, sections: { select: { _count: { select: { questions: true } } } } },
     orderBy: { updated_at: 'desc' },
   });
+  const codePapers = await paperIdsWithCode(rows.map((a) => a.id));
   return {
     data: rows.map((a) => ({
       id: a.id,
@@ -205,6 +262,9 @@ export async function listPracticeAssessments(tenantId: string) {
       cutoff: a.cutoff,
       sections_count: a._count.sections,
       question_count: a.sections.reduce((n, s) => n + s._count.questions, 0),
+      // SR 17 — coding / SQL practice tests run in the web app only.
+      web_only: codePapers.has(a.id),
+      web_url: env.studentWebUrl || null,
     })),
   };
 }
@@ -307,17 +367,19 @@ export async function getDefinition(id: string, tenantId: string) {
   if (!assessment) throw new NotFoundError('Assessment', 'PR_ASSESSMENT_NOT_FOUND');
 
   let totalMarks = 0;
+  let webOnly = false;
   const sections = assessment.sections.map((section) => ({
     name: section.name,
     questions: section.questions.map((q) => {
       totalMarks += q.marks;
+      if (CODE_FAMILIES.has(q.family)) webOnly = true;
       return {
         id: q.id,
         family: q.family,
         eval: q.eval,
         prompt: q.prompt,
         marks: q.marks,
-        config: stripAnswerKeys(q.config), // answer keys removed
+        config: studentConfig(q.family, q.config), // answer keys / hidden tests removed
       };
     }),
   }));
@@ -328,6 +390,10 @@ export async function getDefinition(id: string, tenantId: string) {
     duration_min: assessment.duration_min,
     cutoff: assessment.cutoff,
     proctoring: { max_violations: await resolveMaxViolations(assessment) },
+    // SR 17 — coding / SQL papers can only be taken in the web app.
+    web_only: webOnly,
+    web_url: env.studentWebUrl || null,
+    code_runner: !!getCodeRunner(),
     sections,
     total_marks: totalMarks,
   };
@@ -426,8 +492,18 @@ export function attemptsAllowed(attempts: number | null | undefined): number | n
   return n >= 99 ? null : n;
 }
 
-export async function startAttempt(assessmentId: string, tenantId: string, studentId: string) {
+export async function startAttempt(
+  assessmentId: string,
+  tenantId: string,
+  studentId: string,
+  input: StartAttemptInput = { platform: 'android' },
+) {
   const assessment = await requireAssessment(assessmentId, tenantId);
+  // SR 17 — papers with coding / SQL questions are taken in the web app only; the mobile app shows the link.
+  const webOnly = await isWebOnlyPaper(assessment.id);
+  if (webOnly && input.platform !== 'web') {
+    throw new BusinessRuleError('This test has coding questions and can only be taken on the web.', 'PR_WEB_ONLY_TEST');
+  }
   // Drive-linked papers honour the module's attempt budget. Every started attempt counts (an abandoned
   // one too), so a student can't open the paper, read the questions and restart for free.
   if (assessment.drive_id && assessment.module_key) {
@@ -479,7 +555,7 @@ export async function startAttempt(assessmentId: string, tenantId: string, stude
       status: 'in_progress',
     },
   });
-  return { attempt_id: attempt.id, proctoring: { max_violations: await resolveMaxViolations(assessment) } };
+  return { attempt_id: attempt.id, web_only: webOnly, proctoring: { max_violations: await resolveMaxViolations(assessment) } };
 }
 
 /** The scored result payload returned by both submit and get-result. */
@@ -502,11 +578,295 @@ interface AttemptResult {
   submit_reason: string | null;
 }
 
+// ---------------------------------------------------------------------------
+// SR 17 — coding / SQL answers run on the code runner
+// ---------------------------------------------------------------------------
+
+export interface CodeTestResult {
+  index: number;
+  hidden: boolean;
+  passed: boolean;
+  timed_out: boolean;
+  exit_code: number | null;
+  time_ms: number;
+  stdout_head: string;
+  stderr_head: string;
+  skipped?: boolean;
+}
+
+/** Stored on `PrAnswer.run_results` for every coding / SQL answer. */
+export interface CodeRunResults {
+  language: string | null;
+  status: 'graded' | 'compile_error' | 'runner_error' | 'budget_exceeded' | 'not_configured' | 'invalid_language' | 'empty';
+  passed: number;
+  total: number;
+  weight_passed: number;
+  weight_total: number;
+  tests: CodeTestResult[];
+  compile_error: string | null;
+  error: string | null;
+  graded_at: string;
+}
+
+interface CodeGrade {
+  grade: AsmGrade;
+  run_results: CodeRunResults;
+}
+
+type CodeQuestion = { id: string; family: string; config: Prisma.JsonValue };
+
+const CODE_RUN_CONCURRENCY = 3;
+
+function testResultOf(index: number, hidden: boolean, r: RunResult, passed: boolean): CodeTestResult {
+  return {
+    index,
+    hidden,
+    passed,
+    timed_out: r.timedOut,
+    exit_code: r.exitCode,
+    time_ms: r.timeMs,
+    stdout_head: headOf(r.stdout),
+    stderr_head: headOf(r.stderr),
+  };
+}
+
+function skippedTest(index: number, hidden: boolean): CodeTestResult {
+  return { index, hidden, passed: false, timed_out: false, exit_code: null, time_ms: 0, stdout_head: '', stderr_head: '', skipped: true };
+}
+
+/**
+ * Grade one coding / SQL answer: every test case (visible + hidden) runs on the code runner; credit is the
+ * weighted share of passed tests. Anything that stops the tests from running (runner down, budget spent,
+ * unknown language) sends the answer to manual review instead of failing the submission.
+ */
+async function gradeCodeAnswer(q: CodeQuestion, resp: AnswerCapture, deadline: number): Promise<CodeGrade> {
+  const now = () => new Date().toISOString();
+  const source = typeof resp.v === 'string' ? resp.v : '';
+  const review = (status: CodeRunResults['status'], error: string, language: string | null, tests: CodeTestResult[] = []): CodeGrade => ({
+    grade: { kind: 'review', frac: 0 },
+    run_results: { language, status, passed: 0, total: tests.length, weight_passed: 0, weight_total: 0, tests, compile_error: null, error, graded_at: now() },
+  });
+
+  const allowed = allowedLanguages(q.family, q.config);
+  const language = q.family === 'sql' ? 'sql' : typeof resp.lang === 'string' ? resp.lang : allowed.length === 1 ? allowed[0] : null;
+  if (!language || !isCodeLanguage(language) || !allowed.includes(language)) {
+    return review('invalid_language', `Language "${language ?? ''}" is not allowed on this question`, language);
+  }
+  if (!source.trim()) {
+    return {
+      grade: { kind: 'auto', frac: 0 },
+      run_results: { language, status: 'empty', passed: 0, total: 0, weight_passed: 0, weight_total: 0, tests: [], compile_error: null, error: null, graded_at: now() },
+    };
+  }
+  const runner = getCodeRunner();
+  if (!runner) return review('not_configured', 'Code runner is not configured', language);
+
+  try {
+    if (q.family === 'sql') {
+      const cfg = normalizeSqlConfig(q.config);
+      if (Date.now() > deadline) return review('budget_exceeded', 'Grading budget exhausted before this answer ran', language, [skippedTest(0, false)]);
+      const r = await runner.runCode({ language: 'sql', source: sqlProgram(cfg.schema_sql, source), limits: { timeMs: 5_000 } });
+      const passed = !r.timedOut && r.exitCode === 0 && outputsMatch(r.stdout, cfg.expected_output ?? '', { orderInsensitive: cfg.order_insensitive });
+      return {
+        grade: { kind: 'auto', frac: passed ? 1 : 0 },
+        run_results: {
+          language,
+          status: 'graded',
+          passed: passed ? 1 : 0,
+          total: 1,
+          weight_passed: passed ? 1 : 0,
+          weight_total: 1,
+          tests: [testResultOf(0, false, r, passed)],
+          compile_error: null,
+          error: null,
+          graded_at: now(),
+        },
+      };
+    }
+
+    const cfg = normalizeCodingConfig(q.config);
+    const tests = cfg.test_cases;
+    const limits = { timeMs: cfg.time_limit_sec * 1000, memoryMb: cfg.memory_mb };
+    const results: CodeTestResult[] = new Array(tests.length);
+    let compileError: string | null = null;
+
+    const runTest = async (i: number) => {
+      if (Date.now() > deadline) {
+        results[i] = skippedTest(i, tests[i].hidden);
+        return;
+      }
+      const r = await runner.runCode({ language, source, stdin: tests[i].input, limits });
+      if (r.compileError) {
+        compileError = r.compileError;
+        results[i] = testResultOf(i, tests[i].hidden, r, false);
+        return;
+      }
+      const passed = !r.timedOut && r.exitCode === 0 && outputsMatch(r.stdout, tests[i].expected_output);
+      results[i] = testResultOf(i, tests[i].hidden, r, passed);
+    };
+
+    // Compiled languages: run the first test alone so a compile error short-circuits the rest.
+    let from = 0;
+    if (isCompiledLanguage(language) && tests.length) {
+      await runTest(0);
+      from = 1;
+      if (compileError) {
+        for (let i = 1; i < tests.length; i++) results[i] = skippedTest(i, tests[i].hidden);
+      }
+    }
+    if (!compileError) {
+      await mapLimit(tests.slice(from).map((_, k) => k + from), CODE_RUN_CONCURRENCY, runTest);
+    }
+
+    const skipped = results.some((r) => r.skipped);
+    if (skipped && !compileError) {
+      return review('budget_exceeded', 'Grading budget exhausted — some tests did not run', language, results);
+    }
+    const weightTotal = tests.reduce((n, t) => n + t.marks_weight, 0) || 1;
+    const weightPassed = tests.reduce((n, t, i) => n + (results[i]?.passed ? t.marks_weight : 0), 0);
+    return {
+      grade: { kind: 'auto', frac: compileError ? 0 : clamp(weightPassed / weightTotal, 0, 1) },
+      run_results: {
+        language,
+        status: compileError ? 'compile_error' : 'graded',
+        passed: results.filter((r) => r.passed).length,
+        total: tests.length,
+        weight_passed: compileError ? 0 : weightPassed,
+        weight_total: weightTotal,
+        tests: results,
+        compile_error: compileError,
+        error: null,
+        graded_at: now(),
+      },
+    };
+  } catch (err) {
+    if (err instanceof CodeRunnerUnavailableError) return review('runner_error', err.message, language);
+    logger.error({ err, questionId: q.id }, 'Code grading failed');
+    return review('runner_error', err instanceof Error ? err.message : 'Code grading failed', language);
+  }
+}
+
+/** Grade every coding / SQL answer of a submission within one overall time budget. */
+async function gradeCodeAnswers(questions: CodeQuestion[], responses: Record<string, AnswerCapture>, budgetMs: number) {
+  const deadline = Date.now() + budgetMs;
+  const out = new Map<string, CodeGrade>();
+  for (const q of questions) {
+    out.set(q.id, await gradeCodeAnswer(q, (responses[q.id] ?? {}) as AnswerCapture, deadline));
+  }
+  return out;
+}
+
+/** Coding / SQL questions of a paper that can be auto-graded (have test cases / expected output). */
+function gradableCodeQuestions(questions: { id: string; family: string; eval: string; config: Prisma.JsonValue }[]): CodeQuestion[] {
+  return questions.filter((q) => CODE_FAMILIES.has(q.family) && q.eval === 'auto' && hasAnswerKey(q.family, (q.config ?? {}) as unknown as Record<string, unknown>));
+}
+
+const studentRunLimiter = new SlidingWindow(env.codeRunPerMin, 60_000);
+
+/**
+ * Run a coding / SQL answer against the question's VISIBLE sample tests (and an optional custom input)
+ * while the attempt is open — the "Run" button. Hidden tests never run here. Per-attempt rate-limited.
+ */
+export async function runCodeForAttempt(
+  assessmentId: string,
+  attemptId: string,
+  tenantId: string,
+  studentId: string,
+  input: RunCodeInput,
+) {
+  const attempt = await prisma.prAttempt.findFirst({
+    where: { id: attemptId, tenant_id: tenantId, assessment_id: assessmentId, student_id: studentId },
+    select: { id: true, status: true },
+  });
+  if (!attempt) throw new NotFoundError('Attempt', 'PR_ATTEMPT_NOT_FOUND');
+  if (attempt.status !== 'in_progress') {
+    throw new BusinessRuleError('This attempt has already been submitted.', 'PR_ATTEMPT_ALREADY_SUBMITTED');
+  }
+  const q = await prisma.prAssessmentQuestion.findFirst({
+    where: { id: input.question_id, assessment_id: assessmentId },
+    select: { id: true, family: true, config: true },
+  });
+  if (!q) throw new NotFoundError('Question', 'PR_QUESTION_NOT_FOUND');
+  if (!CODE_FAMILIES.has(q.family)) throw new BusinessRuleError('This question is not a coding question.', 'PR_NOT_CODE_QUESTION');
+  const language = q.family === 'sql' ? 'sql' : input.language;
+  if (!allowedLanguages(q.family, q.config).includes(language)) {
+    throw new BusinessRuleError('This language is not allowed on this question.', 'PR_LANGUAGE_NOT_ALLOWED');
+  }
+  const runner = getCodeRunner();
+  if (!runner) throw new AppError('Code runner is not available right now.', 503, 'PR_CODE_RUNNER_UNAVAILABLE');
+  const left = studentRunLimiter.hit(attempt.id);
+  if (left < 0) throw new AppError('Too many runs — wait a minute and try again.', 429, 'PR_CODE_RUN_RATE_LIMITED');
+
+  try {
+    if (q.family === 'sql') {
+      const cfg = normalizeSqlConfig(q.config);
+      const r = await runner.runCode({ language: 'sql', source: sqlProgram(cfg.schema_sql, input.source), limits: { timeMs: 5_000 } });
+      const ok = !r.timedOut && r.exitCode === 0;
+      const passed = ok && typeof cfg.expected_output === 'string' && outputsMatch(r.stdout, cfg.expected_output, { orderInsensitive: cfg.order_insensitive });
+      return {
+        language,
+        compile_error: null,
+        tests: [
+          {
+            index: 0,
+            input: '',
+            expected: cfg.show_expected ? cfg.expected_output : null,
+            stdout: headOf(r.stdout, 16_000),
+            stderr: headOf(r.stderr, 4_000),
+            passed,
+            timed_out: r.timedOut,
+            time_ms: r.timeMs,
+          },
+        ],
+        custom: null,
+        runs_left: left,
+      };
+    }
+    const cfg = normalizeCodingConfig(q.config);
+    const visible = cfg.test_cases.map((t, index) => ({ ...t, index })).filter((t) => !t.hidden);
+    const limits = { timeMs: cfg.time_limit_sec * 1000, memoryMb: cfg.memory_mb };
+    const stdinGiven = typeof input.stdin === 'string';
+    const jobs: { kind: 'test' | 'custom'; stdin: string; index: number; expected: string }[] = [
+      ...visible.map((t) => ({ kind: 'test' as const, stdin: t.input, index: t.index, expected: t.expected_output })),
+      ...(stdinGiven || !visible.length ? [{ kind: 'custom' as const, stdin: input.stdin ?? '', index: -1, expected: '' }] : []),
+    ];
+    const results = await mapLimit(jobs, CODE_RUN_CONCURRENCY, (j) => runner.runCode({ language, source: input.source, stdin: j.stdin, limits }));
+    const compileError = results.find((r) => r.compileError)?.compileError ?? null;
+    const tests = jobs
+      .map((j, i) => ({ j, r: results[i] }))
+      .filter(({ j }) => j.kind === 'test')
+      .map(({ j, r }) => ({
+        index: j.index,
+        input: j.stdin,
+        expected: j.expected,
+        stdout: headOf(r.stdout, 16_000),
+        stderr: headOf(r.stderr, 4_000),
+        passed: !r.compileError && !r.timedOut && r.exitCode === 0 && outputsMatch(r.stdout, j.expected),
+        timed_out: r.timedOut,
+        time_ms: r.timeMs,
+      }));
+    const customIdx = jobs.findIndex((j) => j.kind === 'custom');
+    const c = customIdx >= 0 ? results[customIdx] : null;
+    return {
+      language,
+      compile_error: compileError,
+      tests,
+      custom: c ? { stdout: headOf(c.stdout, 16_000), stderr: headOf(c.stderr, 4_000), exit_code: c.exitCode, timed_out: c.timedOut, time_ms: c.timeMs } : null,
+      runs_left: left,
+    };
+  } catch (err) {
+    if (err instanceof CodeRunnerUnavailableError) throw new AppError(err.message, 503, 'PR_CODE_RUNNER_UNAVAILABLE');
+    throw err;
+  }
+}
+
 /**
  * Persist every answer and score the attempt.
  * Scoring is marks-weighted over AUTO questions only; `ai`/`manual` questions are
- * counted as pending and left ungraded. Answer writes + the attempt update run in a
- * single transaction so a submission never lands half-persisted.
+ * counted as pending and left ungraded. Coding / SQL answers run on the code runner first (SR 17);
+ * while that happens the attempt is `grading`, so a double submit is rejected and the student can't
+ * keep reporting violations. Answer writes + the attempt update run in a single transaction so a
+ * submission never lands half-persisted.
  */
 export async function submitAttempt(
   assessmentId: string,
@@ -520,10 +880,28 @@ export async function submitAttempt(
     where: { id: attemptId, tenant_id: tenantId, assessment_id: assessmentId, student_id: studentId },
   });
   if (!attempt) throw new NotFoundError('Attempt', 'PR_ATTEMPT_NOT_FOUND');
-  if (attempt.status !== 'in_progress') {
+  // Claim the attempt atomically: only an in-progress attempt can be submitted, exactly once.
+  const claimed = await prisma.prAttempt.updateMany({ where: { id: attempt.id, status: 'in_progress' }, data: { status: 'grading' } });
+  if (claimed.count === 0) {
     throw new BusinessRuleError('This attempt has already been submitted.', 'PR_ATTEMPT_ALREADY_SUBMITTED');
   }
+  try {
+    return await scoreAndPersist(assessmentId, attempt, tenantId, studentId, input);
+  } catch (err) {
+    // Grading failed before anything was written — hand the attempt back so the student can retry.
+    await prisma.prAttempt.updateMany({ where: { id: attempt.id, status: 'grading' }, data: { status: 'in_progress' } }).catch(() => undefined);
+    throw err;
+  }
+}
 
+async function scoreAndPersist(
+  assessmentId: string,
+  attempt: { id: string; drive_id: string | null; violation_count: number; violations: Prisma.JsonValue },
+  tenantId: string,
+  studentId: string,
+  input: SubmitAttemptInput,
+): Promise<AttemptResult> {
+  const attemptId = attempt.id;
   const assessment = await prisma.prAssessment.findFirst({
     where: { id: assessmentId, tenant_id: tenantId },
     include: {
@@ -541,6 +919,13 @@ export async function submitAttempt(
   const submitReason =
     maxViolations > 0 && attempt.violation_count >= maxViolations ? 'violations' : input.submit_reason ?? 'manual';
 
+  // SR 17 — coding / SQL answers run on the code runner (visible + hidden tests) before the fold below.
+  const codeGrades = await gradeCodeAnswers(
+    gradableCodeQuestions(assessment.sections.flatMap((sec) => sec.questions)),
+    responses as Record<string, AnswerCapture>,
+    env.codeGradeBudgetMs,
+  );
+
   let earned = 0;
   let possible = 0;
   let aiPending = 0;
@@ -556,7 +941,8 @@ export async function submitAttempt(
     for (const q of section.questions) {
       const resp = (responses[q.id] ?? {}) as AnswerCapture;
       const cfg = (q.config ?? {}) as unknown as Record<string, unknown>;
-      const grade = gradeQuestion(q.family, q.eval, cfg, resp);
+      const code = codeGrades.get(q.id);
+      const grade = code ? code.grade : gradeQuestion(q.family, q.eval, cfg, resp);
 
       let autoFrac: number | null = null;
       let awarded: number | null = null;
@@ -584,6 +970,7 @@ export async function submitAttempt(
         auto_frac: autoFrac,
         awarded,
         graded,
+        ...(code ? { run_results: code.run_results as unknown as Prisma.InputJsonValue } : {}),
       });
     }
 
@@ -678,6 +1065,92 @@ export async function submitAttempt(
     violations: violationLog(attempt.violations),
     submit_reason: submitReason,
   };
+}
+
+/**
+ * SR 17 — staff: re-run the code grading of a submitted attempt for the coding / SQL answers that could
+ * not be graded (runner down, budget spent, not configured). Successfully graded answers are left alone.
+ * Totals, pending counts, the stage result and readiness are recomputed afterwards.
+ */
+export async function regradeCodeAnswers(attemptId: string, tenantId: string) {
+  const attempt = await prisma.prAttempt.findFirst({
+    where: { id: attemptId, tenant_id: tenantId, status: { in: ['submitted', 'graded'] } },
+    include: {
+      answers: true,
+      assessment: { include: { sections: { orderBy: [{ sort_order: 'asc' }], include: { questions: true } } } },
+    },
+  });
+  if (!attempt) throw new NotFoundError('Attempt', 'PR_ATTEMPT_NOT_FOUND');
+  const questions = attempt.assessment.sections.flatMap((sec) => sec.questions.map((q) => ({ ...q, section: sec.name })));
+  const questionById = new Map(questions.map((q) => [q.id, q]));
+  const answerByQuestion = new Map(attempt.answers.map((a) => [a.question_id, a]));
+
+  const todo = gradableCodeQuestions(questions).filter((q) => {
+    const a = answerByQuestion.get(q.id);
+    const rr = (a?.run_results ?? null) as CodeRunResults | null;
+    return !!a && (!a.graded || !rr || rr.status !== 'graded');
+  });
+  const responses: Record<string, AnswerCapture> = {};
+  for (const q of todo) responses[q.id] = (answerByQuestion.get(q.id)!.response ?? {}) as AnswerCapture;
+  const grades = await gradeCodeAnswers(todo, responses, env.codeGradeBudgetMs);
+
+  const updates: Prisma.PrismaPromise<unknown>[] = [];
+  for (const [qid, g] of grades) {
+    const a = answerByQuestion.get(qid)!;
+    const q = questionById.get(qid)!;
+    const graded = g.grade.kind === 'auto';
+    const patch = {
+      auto_frac: graded ? g.grade.frac : null,
+      awarded: graded ? Math.round(g.grade.frac * q.marks) : null,
+      graded,
+      run_results: g.run_results as unknown as Prisma.InputJsonValue,
+    };
+    Object.assign(a, patch);
+    updates.push(prisma.prAnswer.update({ where: { id: a.id }, data: patch }));
+  }
+
+  // Fold the totals again over every answer (auto + already manually graded).
+  let earned = 0;
+  let possible = 0;
+  let aiPending = 0;
+  let reviewPending = 0;
+  const breakdown: Record<string, { earned: number; possible: number }> = {};
+  for (const q of questions) {
+    const a = answerByQuestion.get(q.id);
+    if (!a) continue;
+    if (a.graded) {
+      earned += a.awarded ?? 0;
+      possible += q.marks;
+      if (a.auto_frac !== null) {
+        const sec = (breakdown[q.section] ??= { earned: 0, possible: 0 });
+        sec.earned += a.awarded ?? 0;
+        sec.possible += q.marks;
+      }
+    } else if (q.eval === 'ai') {
+      aiPending += 1;
+    } else {
+      reviewPending += 1;
+    }
+  }
+  const pct = possible ? Math.round((earned / possible) * 100) : 0;
+  const status = aiPending + reviewPending > 0 ? 'submitted' : 'graded';
+  updates.push(
+    prisma.prAttempt.update({
+      where: { id: attempt.id },
+      data: { status, earned, possible, pct, band: bandFor(pct), passed: pct >= attempt.assessment.cutoff, ai_pending: aiPending, review_pending: reviewPending, section_breakdown: breakdown as unknown as Prisma.InputJsonValue },
+    }),
+  );
+  await prisma.$transaction(updates);
+
+  if (attempt.drive_id && attempt.assessment.module_key) {
+    await recomputeTestStage(tenantId, attempt.drive_id, attempt.student_id, attempt.assessment.module_key);
+    try {
+      await recomputeStudentReadiness(tenantId, attempt.student_id);
+    } catch {
+      /* best-effort */
+    }
+  }
+  return { regraded: grades.size, graded: [...grades.values()].filter((g) => g.grade.kind === 'auto').length, pct, status };
 }
 
 /**
@@ -844,7 +1317,7 @@ export async function getAttemptResult(attemptId: string, tenantId: string, stud
     },
   });
   if (!attempt) throw new NotFoundError('Attempt', 'PR_ATTEMPT_NOT_FOUND');
-  if (attempt.status === 'in_progress') {
+  if (attempt.status === 'in_progress' || attempt.status === 'grading') {
     throw new BusinessRuleError('This attempt has not been submitted yet.', 'PR_ATTEMPT_NOT_SUBMITTED');
   }
 

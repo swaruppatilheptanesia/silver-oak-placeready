@@ -66,6 +66,11 @@ export const QUESTION_TYPE_CATALOG: QuestionTypeDef[] = [
 
 export const QUESTION_TYPE_KEYS: readonly string[] = QUESTION_TYPE_CATALOG.map((t) => t.key);
 
+/** Auto-graded types that run through the code runner (SR 17) — a paper holding any of these is web-only. */
+export const CODE_TYPE_KEYS: readonly string[] = QUESTION_TYPE_CATALOG.filter(
+  (t) => (t.family === 'code' || t.family === 'sql') && t.evaluation === 'auto',
+).map((t) => t.key);
+
 const catalogByKey = new Map(QUESTION_TYPE_CATALOG.map((t) => [t.key, t]));
 
 export function isValidQuestionTypeKey(key: string): boolean {

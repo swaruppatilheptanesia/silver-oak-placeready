@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../core/auth.dart';
@@ -95,7 +96,17 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
   void dispose() {
     _timer?.cancel();
     _watcher?.dispose();
+    if (_guardsOn) unawaited(setBrowserTestGuards(false));
     super.dispose();
+  }
+
+  bool _guardsOn = false;
+  bool get _hasCode => _flat.any((q) => q.fam == QFamily.code || q.fam == QFamily.sql);
+
+  /// SR 17 — run a coding answer on the server (only in live mode with a runner configured).
+  Future<CodeRunResultDto> Function(AItem q, String language, String source, String? stdin)? get _runCode {
+    if (!_isLive || _attemptId == null || !_asm.codeRunner) return null;
+    return (q, language, source, stdin) => _pr!.runCode(widget.assessmentId!, _attemptId!, questionId: q.qid, language: language, source: source, stdin: stdin);
   }
 
   Future<void> _begin() async {
@@ -117,6 +128,9 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
       _phase = _Phase.run;
     });
     _watcher?.active = true;
+    // Browser: no native context menu (right-click paste) + "leave page?" prompt while the test runs.
+    _guardsOn = true;
+    unawaited(setBrowserTestGuards(true));
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       setState(() => _seconds = _seconds > 0 ? _seconds - 1 : 0);
@@ -127,6 +141,10 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
   Future<void> _submit({String reason = 'manual'}) async {
     _timer?.cancel();
     _watcher?.active = false;
+    if (_guardsOn) {
+      _guardsOn = false;
+      unawaited(setBrowserTestGuards(false));
+    }
     if (_isLive) {
       if (_submitting) return;
       setState(() => _submitting = true);
@@ -189,8 +207,8 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
         title: Text(max > 0 ? 'Warning $_violations of $max' : 'You left the test'),
         content: Text(
           max > 0
-              ? 'You left the test app. This is recorded for your TPO. If you leave $max time${max == 1 ? '' : 's'}, the test is submitted automatically.'
-              : 'You left the test app. This is recorded and visible to your TPO.',
+              ? '${kIsWeb ? 'You switched away from the test tab.' : 'You left the test app.'} This is recorded for your TPO. If you leave $max time${max == 1 ? '' : 's'}, the test is submitted automatically.'
+              : '${kIsWeb ? 'You switched away from the test tab.' : 'You left the test app.'} This is recorded and visible to your TPO.',
           style: const TextStyle(fontSize: 13, height: 1.5),
         ),
         actions: [
@@ -341,7 +359,7 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
             const Icon(Icons.shield_outlined, size: 18, color: PRColors.secondary),
             const SizedBox(width: 10),
             Expanded(child: Text(
-              'Proctored test: copy-paste is disabled, and leaving the app is recorded for your TPO.'
+              'Proctored test: copy-paste is disabled, and ${kIsWeb ? 'switching tabs or windows' : 'leaving the app'} is recorded for your TPO.'
               '${_asm.maxViolations > 0 ? ' After ${_asm.maxViolations} time${_asm.maxViolations == 1 ? '' : 's'}, the test is submitted automatically.' : ''}',
               style: const TextStyle(fontSize: 12, color: PRColors.foreground, height: 1.5),
             )),
@@ -392,7 +410,7 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
           Expanded(child: Text(q.prompt, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: PRColors.foreground, height: 1.45))),
         ]),
         const SizedBox(height: 16),
-        QuestionRenderer(key: ValueKey(q.qid), q: q, resp: _resp[q.qid] ?? const {}, onSet: (patch) => _set(q.qid, patch), onPasteBlocked: _onPasteBlocked),
+        QuestionRenderer(key: ValueKey(q.qid), q: q, resp: _resp[q.qid] ?? const {}, onSet: (patch) => _set(q.qid, patch), onPasteBlocked: _onPasteBlocked, onRunCode: _runCode),
         const SizedBox(height: 22),
         const Divider(color: PRColors.border),
         const SizedBox(height: 12),
@@ -412,7 +430,10 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
             onPressed: _submitting ? null : (_idx < _flat.length - 1 ? () => setState(() => _idx++) : _submit),
             style: FilledButton.styleFrom(backgroundColor: PRColors.primary, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
             child: _submitting
-                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                ? Row(mainAxisAlignment: MainAxisAlignment.center, mainAxisSize: MainAxisSize.min, children: [
+                    const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
+                    if (_hasCode) ...[const SizedBox(width: 10), const Text('Grading your code…', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600))],
+                  ])
                 : Text(_idx < _flat.length - 1 ? 'Next question' : 'Submit assessment', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
           ))),
         ]),

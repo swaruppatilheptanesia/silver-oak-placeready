@@ -6,10 +6,21 @@ import { getDefaultPermissionFlags } from '../../shared/permissions';
 import { paginate, buildPrismaQuery } from '../../shared/utils/pagination';
 import { souGetEvent, souGetPosting, souGetAdminStudent } from '../../shared/utils/sou-client';
 import { logger } from '../../config/logger';
-import { checkModuleSupply, ensureDrivePapers, type BankSource, type SupplyIssue, type SupplyModule } from './drive-paper';
+import {
+  bankIdsWithCode,
+  checkModuleSupply,
+  ensureDrivePapers,
+  moduleBankSources,
+  moduleWebOnly,
+  paperIdsWithCode,
+  type BankSource,
+  type SupplyIssue,
+  type SupplyModule,
+} from './drive-paper';
+import { env } from '../../config/env';
 import { buildStudentStages, loadLatestResets, loadUnlocks, needsManualUnlock, normalizeScoreRule } from './stage-lock';
 import { driveReadinessMap } from './my-drive-report';
-import { applyManualGrades, attemptsAllowed, reopenManualGrades, violationLog, type ProctorViolation } from '../pr-assessments/pr-assessment.service';
+import { applyManualGrades, attemptsAllowed, reopenManualGrades, violationLog, type CodeRunResults, type ProctorViolation } from '../pr-assessments/pr-assessment.service';
 import { notifyStudents } from '../pr-notifications/pr-notifications.service';
 import { languageOptions } from '../../shared/interview-languages';
 import type {
@@ -374,15 +385,27 @@ export async function createDrive(tenantId: string, userId: string, data: Create
  */
 export async function getDrive(id: string, tenantId: string) {
   const drive = await requireDrive(id, tenantId);
-  const [registered, videos] = await Promise.all([
+  const [registered, videos, papers] = await Promise.all([
     countRegistered(id),
     prisma.prDriveVideo.findMany({ where: { drive_id: id }, orderBy: { sort_order: 'asc' } }),
+    prisma.prAssessment.findMany({ where: { tenant_id: tenantId, drive_id: id }, select: { id: true, module_key: true }, orderBy: { created_at: 'asc' } }),
+  ]);
+  // SR 17 — flag stages that contain coding / SQL questions (web only).
+  const paperByModule = new Map<string, string>();
+  papers.forEach((p) => {
+    if (p.module_key && !paperByModule.has(p.module_key)) paperByModule.set(p.module_key, p.id);
+  });
+  const [codeBanks, codePapers] = await Promise.all([
+    bankIdsWithCode(tenantId, drive.modules.flatMap((m) => moduleBankSources(m).map((x) => x.bank_id))),
+    paperIdsWithCode([...paperByModule.values()]),
   ]);
   const { stages, gates } = stagesAndGates(drive.modules);
   return {
     ...mapDriveListItem(drive, registered),
     jd: drive.jd,
-    modules: [...drive.modules].sort((a, b) => a.sort_order - b.sort_order),
+    modules: [...drive.modules]
+      .sort((a, b) => a.sort_order - b.sort_order)
+      .map((m) => ({ ...m, web_only: moduleWebOnly(m, paperByModule.get(m.key), codePapers, codeBanks) })),
     video_ids: videos.map((v) => v.video_id),
   };
 }
@@ -904,6 +927,43 @@ export async function getStudentAttempts(id: string, studentId: string, tenantId
         },
       })
     : [];
+  // SR 17 — per-test results of coding / SQL answers (staff view + "re-run grading").
+  const codeAnswerRows = attempts.length
+    ? (
+        await prisma.prAnswer.findMany({
+          where: { attempt_id: { in: attempts.map((a) => a.id) } },
+          select: { attempt_id: true, question_id: true, response: true, awarded: true, graded: true, run_results: true },
+        })
+      ).filter((a) => a.run_results !== null)
+    : [];
+  const codeQuestionById = new Map(
+    codeAnswerRows.length
+      ? (
+          await prisma.prAssessmentQuestion.findMany({
+            where: { id: { in: [...new Set(codeAnswerRows.map((a) => a.question_id))] } },
+            select: { id: true, prompt: true, marks: true, family: true },
+          })
+        ).map((q) => [q.id, q])
+      : [],
+  );
+  const codeAnswersFor = (attemptId: string) =>
+    codeAnswerRows
+      .filter((a) => a.attempt_id === attemptId)
+      .map((a) => {
+        const q = codeQuestionById.get(a.question_id);
+        const resp = (a.response ?? {}) as { v?: unknown; lang?: unknown };
+        return {
+          question_id: a.question_id,
+          prompt: q?.prompt ?? '',
+          family: q?.family ?? 'code',
+          marks: q?.marks ?? 0,
+          awarded: a.awarded,
+          graded: a.graded,
+          language: typeof resp.lang === 'string' ? resp.lang : q?.family === 'sql' ? 'sql' : null,
+          source: typeof resp.v === 'string' ? resp.v : '',
+          run_results: a.run_results as unknown as CodeRunResults,
+        };
+      });
   const INTERVIEW_CONSUMING = new Set(['active', 'completed', 'scored', 'expired']);
 
   const stages = [...drive.modules]
@@ -928,6 +988,8 @@ export async function getStudentAttempts(id: string, studentId: string, tenantId
         violation_count?: number;
         violations?: ProctorViolation[];
         submit_reason?: string | null;
+        // SR 17 coding answers (test stages only)
+        code_answers?: ReturnType<typeof codeAnswersFor>;
       }[] = [];
       if (m.kind === 'ai') {
         rows = sessions
@@ -948,6 +1010,7 @@ export async function getStudentAttempts(id: string, studentId: string, tenantId
             violation_count: a.violation_count,
             violations: violationLog(a.violations),
             submit_reason: a.submit_reason,
+            code_answers: codeAnswersFor(a.id),
           }));
       }
       return {
@@ -1510,9 +1573,27 @@ export async function getMyDrives(tenantId: string, studentId: string) {
   // Per-drive readiness (SR 22): the weighted-pillar score over that drive's stages only.
   const readinessByDrive = driveReadinessMap(results);
 
+  // SR 17 — stages with coding / SQL questions are web-only (paper decides once built, else the banks).
+  const papers = await prisma.prAssessment.findMany({
+    where: { tenant_id: tenantId, drive_id: { in: driveIds } },
+    select: { id: true, drive_id: true, module_key: true },
+    orderBy: { created_at: 'asc' },
+  });
+  const paperByDriveModule = new Map<string, string>();
+  papers.forEach((p) => {
+    const key = `${p.drive_id}:${p.module_key ?? ''}`;
+    if (p.module_key && !paperByDriveModule.has(key)) paperByDriveModule.set(key, p.id);
+  });
+  const [codeBanks, codePapers] = await Promise.all([
+    bankIdsWithCode(tenantId, drives.flatMap((d) => d.modules.flatMap((m) => moduleBankSources(m).map((x) => x.bank_id)))),
+    paperIdsWithCode([...paperByDriveModule.values()]),
+  ]);
+  const webUrl = env.studentWebUrl || null;
+
   return {
     data: drives.map((d) => {
       const built = buildStudentStages(d.modules, resultsByDrive.get(d.id) ?? new Map(), undefined, unlocksByDrive.get(d.id));
+      const moduleByKey = new Map(d.modules.map((m) => [m.key, m]));
       return {
         id: d.id,
         name: d.name,
@@ -1521,7 +1602,14 @@ export async function getMyDrives(tenantId: string, studentId: string) {
         status: d.status,
         threshold: d.threshold,
         eligible: d.eligible,
-        stages: built.stages,
+        stages: built.stages.map((s) => {
+          const m = moduleByKey.get(s.key);
+          return {
+            ...s,
+            web_only: m ? moduleWebOnly(m, paperByDriveModule.get(`${d.id}:${s.key}`), codePapers, codeBanks) : false,
+            web_url: webUrl,
+          };
+        }),
         cleared_count: built.cleared,
         total_stages: built.total,
         gate_cleared: built.gateCleared,
@@ -1601,6 +1689,13 @@ export async function getMyDriveDetail(id: string, tenantId: string, studentId: 
 
   const built = buildStudentStages(drive.modules, resultsMap, assessmentByModule, unlocks);
 
+  // SR 17 — stages with coding / SQL questions are web-only; the mobile app shows "Open on web" instead.
+  const [codeBanks, codePapers] = await Promise.all([
+    bankIdsWithCode(tenantId, drive.modules.flatMap((m) => moduleBankSources(m).map((x) => x.bank_id))),
+    paperIdsWithCode([...assessmentByModule.values()]),
+  ]);
+  const webUrl = env.studentWebUrl || null;
+
   // AI stages carry their interview launch info (time + attempts budget) so the mobile app can launch
   // a voice interview without an assessment_id. No resume — every launch is a fresh attempt.
   const ATTEMPT_CONSUMING = new Set(['active', 'completed', 'scored', 'expired']);
@@ -1618,7 +1713,13 @@ export async function getMyDriveDetail(id: string, tenantId: string, studentId: 
     const reset = latestResets.get(stageKey);
     return !reset || at > reset;
   };
-  const stages = built.stages.map((s) => {
+  const stages = built.stages.map((s0) => {
+    const m0 = moduleByKey.get(s0.key);
+    const s = {
+      ...s0,
+      web_only: m0 ? moduleWebOnly(m0, s0.assessment_id, codePapers, codeBanks) : false,
+      web_url: webUrl,
+    };
     if (s.kind !== 'ai') {
       if (!s.assessment_id) return s;
       const m = moduleByKey.get(s.key);
