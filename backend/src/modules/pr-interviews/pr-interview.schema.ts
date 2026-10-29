@@ -4,6 +4,8 @@ import { paginationSchema } from '../../shared/schemas/common';
 export const startInterviewSchema = z.object({
   drive_id: z.string().uuid(),
   module_key: z.string().trim().min(1).max(60),
+  // Batch F — the student's interview language (must be one the test type allows; else the first allowed).
+  language: z.string().trim().max(10).optional(),
 });
 
 export const sessionIdParamSchema = z.object({

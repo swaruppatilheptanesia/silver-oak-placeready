@@ -54,8 +54,12 @@ class PrService {
   /// Start a NEW AI voice-interview attempt (no resume) for a drive's AI module. The backend enforces the
   /// attempt budget + gate locks + time limit; this returns the LiveKit join credentials.
   /// `POST /pr/interviews/start`.
-  Future<InterviewStartDto> startInterview(String driveId, String moduleKey) async {
-    final res = await _dio.post('/pr/interviews/start', data: {'drive_id': driveId, 'module_key': moduleKey});
+  Future<InterviewStartDto> startInterview(String driveId, String moduleKey, {String? language}) async {
+    final res = await _dio.post('/pr/interviews/start', data: {
+      'drive_id': driveId,
+      'module_key': moduleKey,
+      'language': ?language, // Batch F — the student's interview language
+    });
     _ensureOk(res);
     return InterviewStartDto.fromJson(Map<String, dynamic>.from(res.data as Map));
   }
@@ -532,11 +536,14 @@ class PrStageInterviewDto {
   final int timeMin;
   final int? attemptsAllowed; // null = unlimited
   final int attemptsUsed;
+  /// Languages the student may run this interview in (Batch F); first is the default.
+  final List<InterviewLanguageDto> languages;
 
   PrStageInterviewDto({
     required this.timeMin,
     required this.attemptsAllowed,
     required this.attemptsUsed,
+    this.languages = const [InterviewLanguageDto(code: 'en-IN', label: 'English', native: 'English')],
   });
 
   bool get exhausted => attemptsAllowed != null && attemptsUsed >= attemptsAllowed!;
@@ -545,6 +552,22 @@ class PrStageInterviewDto {
         timeMin: (j['time_min'] as num?)?.toInt() ?? 15,
         attemptsAllowed: (j['attempts_allowed'] as num?)?.toInt(),
         attemptsUsed: (j['attempts_used'] as num?)?.toInt() ?? 0,
+        languages: (j['languages'] as List?)?.isNotEmpty == true
+            ? (j['languages'] as List).map((e) => InterviewLanguageDto.fromJson(Map<String, dynamic>.from(e as Map))).toList()
+            : const [InterviewLanguageDto(code: 'en-IN', label: 'English', native: 'English')],
+      );
+}
+
+/// One interview language option (Batch F): BCP-47 code + English name + name in its own script.
+class InterviewLanguageDto {
+  final String code;
+  final String label;
+  final String native;
+  const InterviewLanguageDto({required this.code, required this.label, required this.native});
+  factory InterviewLanguageDto.fromJson(Map<String, dynamic> j) => InterviewLanguageDto(
+        code: (j['code'] as String?) ?? 'en-IN',
+        label: (j['label'] as String?) ?? 'English',
+        native: (j['native'] as String?) ?? (j['label'] as String?) ?? 'English',
       );
 }
 

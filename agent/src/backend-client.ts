@@ -13,7 +13,9 @@ export interface SessionContext {
   room_name: string;
   config_snapshot: {
     model: string;
-    provider: 'openai' | 'anthropic';
+    provider: 'openai' | 'anthropic' | 'sarvam';
+    /** Batch F — BCP-47 interview language (e.g. 'hi-IN'); absent on sessions from before Batch F. */
+    language?: string;
     system_prompt: string;
     time_min: number;
     max_turns: number;

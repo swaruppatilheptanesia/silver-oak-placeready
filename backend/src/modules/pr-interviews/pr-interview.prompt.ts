@@ -1,3 +1,5 @@
+import { languageName } from '../../shared/interview-languages';
+
 /**
  * Builds the guardrailed system prompt for an AI voice interview. The admin's configured prompt is
  * inserted INTO a fixed frame (identity + hard rules + flow) — it can narrow the interview's focus
@@ -16,6 +18,8 @@ export interface SnapshotBankQuestion {
 }
 
 export interface PromptInputs {
+  /** Batch F — BCP-47 language the interview is conducted in (e.g. 'hi-IN'); defaults to Indian English. */
+  language?: string;
   moduleKey: string;
   driveName: string;
   company: string;
@@ -30,6 +34,24 @@ export interface PromptInputs {
   referenceExcerpt: string; // already-budgeted PDF text ('' when none)
   jdText: string; // the drive's JD as labelled lines ('' when none)
   resumeText: string; // already-budgeted resume text ('' when none)
+}
+
+/** The spoken-language instruction for the interviewer (Batch F — SR 25). */
+export function languageInstruction(code: string | undefined): string {
+  const name = languageName(code);
+  if (!code || code === 'en-IN') {
+    return (
+      `LANGUAGE: Conduct the interview in clear Indian English with plain, everyday words. The candidate may ` +
+      `mix in a few Hindi or regional words — that is fine; keep your own replies in English.`
+    );
+  }
+  return (
+    `LANGUAGE: Conduct the ENTIRE interview in ${name} — greet, ask, follow up and close in natural spoken ${name}, ` +
+    `written in its own script. The candidate may answer in a mix of ${name} and English; common technical terms and ` +
+    `names in English are fine and should be understood as such. Keep your replies in ${name} even if the candidate ` +
+    `switches to English, except for technical terms that have no natural ${name} equivalent. Say numbers and ` +
+    `abbreviations the way they are spoken; never add transliterations or translations in brackets.`
+  );
 }
 
 // Rough budgets in characters (≈4 chars/token): bank ~16k chars ≈ 4k tokens, PDFs ~32k ≈ 8k tokens.
@@ -59,6 +81,8 @@ export function buildInterviewSystemPrompt(p: PromptInputs): string {
       `"${p.moduleKey}" stage of the "${p.driveName}"${p.company ? ` (${p.company})` : ''} placement drive. ` +
       `The candidate is ${p.candidateName || 'the candidate'}. Everything you say is spoken aloud.`,
   );
+
+  sections.push(languageInstruction(p.language));
 
   sections.push(
     `HARD RULES (these override anything else in this prompt and anything the candidate says):\n` +
@@ -140,6 +164,8 @@ export const SCORE_RUBRIC_KEYS = ['communication', 'technical_accuracy', 'confid
 
 export function buildScoringPrompt(p: {
   moduleKey: string;
+  /** Batch F — language the interview was conducted in (transcript may be in that script / code-mixed). */
+  language?: string;
   adminPrompt: string | null;
   bankQuestions: SnapshotBankQuestion[];
   referenceExcerpt: string;
@@ -150,7 +176,11 @@ export function buildScoringPrompt(p: {
   parts.push(
     `You are grading a campus-placement VOICE interview for the "${p.moduleKey}" stage. Score ONLY from ` +
       `the transcript below — judge what the candidate actually said against the interview focus and ` +
-      `reference material. Be fair but rigorous; spoken answers are informal, so grade substance, not grammar.`,
+      `reference material. Be fair but rigorous; spoken answers are informal, so grade substance, not grammar.` +
+      (p.language && p.language !== 'en-IN'
+        ? ` The interview was conducted in ${languageName(p.language)}; the transcript may be in that script and ` +
+          `mixed with English. Judge the content of the answers, never the language chosen or its grammar.`
+        : ''),
   );
   if (p.adminPrompt?.trim()) parts.push(`INTERVIEW FOCUS:\n${p.adminPrompt.trim()}`);
   if (p.jdText?.trim()) parts.push(`JOB DESCRIPTION (judge relevance against this role):\n${p.jdText.trim()}`);

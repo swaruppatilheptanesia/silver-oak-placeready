@@ -61,6 +61,8 @@ export const env = {
   livekitApiSecret: process.env.LIVEKIT_API_SECRET || '',
   openaiApiKey: process.env.OPENAI_API_KEY || '',
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
+  // Batch F — Sarvam AI (Indian-language LLM for scoring; the agent worker has its own copy for STT/TTS).
+  sarvamApiKey: process.env.SARVAM_API_KEY || '',
   // Shared secret the agent worker presents on /api/pr/agent/* (header x-pr-agent-key).
   prAgentSharedSecret: process.env.PR_AGENT_SHARED_SECRET || '',
   // Batch J — SOU portal → PlaceReady event webhook (header x-sou-webhook-key). SECRET; must equal the SOU

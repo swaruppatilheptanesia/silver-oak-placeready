@@ -10,11 +10,12 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@livekit/agents": "^1.9.1",
-    "@livekit/agents-plugin-anthropic": "^1.9.1",
-    "@livekit/agents-plugin-deepgram": "^1.9.1",
-    "@livekit/agents-plugin-openai": "^1.9.1",
-    "@livekit/agents-plugin-silero": "^1.9.1",
+    "@livekit/agents": "1.9.4",
+    "@livekit/agents-plugin-anthropic": "1.9.4",
+    "@livekit/agents-plugin-deepgram": "1.9.4",
+    "@livekit/agents-plugin-openai": "1.9.4",
+    "@livekit/agents-plugin-sarvam": "1.9.4",
+    "@livekit/agents-plugin-silero": "1.9.4",
     "dotenv": "^18.0.6",
     "livekit-server-sdk": "^2.19.1"
   },

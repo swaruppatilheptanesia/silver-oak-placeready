@@ -71,6 +71,7 @@ async function scoreLoadedSession(session: LoadedSession): Promise<{ score: numb
 
   const snapshot = (session.config_snapshot ?? {}) as {
     model?: string;
+    language?: string;
     admin_prompt?: string | null;
     bank_questions?: SnapshotBankQuestion[];
     reference_excerpt?: string;
@@ -99,6 +100,7 @@ async function scoreLoadedSession(session: LoadedSession): Promise<{ score: numb
       .join('\n');
     const prompt = buildScoringPrompt({
       moduleKey: session.module_key,
+      language: snapshot.language ?? session.language ?? undefined,
       adminPrompt: snapshot.admin_prompt ?? null,
       bankQuestions: snapshot.bank_questions ?? [],
       referenceExcerpt: snapshot.reference_excerpt ?? '',

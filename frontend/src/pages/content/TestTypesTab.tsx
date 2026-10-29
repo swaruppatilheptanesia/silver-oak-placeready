@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Plus, Pencil, Search, Info, Upload, Trash2, FileText, X, ArrowUp, ArrowDown } from "lucide-react";
-import { testTypeService, questionBankService, aiService, type TestType } from "@/services/placereadyService";
+import { testTypeService, questionBankService, aiService, INTERVIEW_LANGUAGES, DEFAULT_INTERVIEW_LANGUAGES, type TestType } from "@/services/placereadyService";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { AiPromptTools, PROMPT_MAX } from "./AiPromptTools";
 import { cn } from "@/lib/utils";
@@ -19,8 +19,10 @@ interface FormState {
   aiModel: string;
   /** AI source banks, in the order the interviewer uses them. */
   aiBankIds: string[];
+  /** AI only — interview languages the student may pick (Batch F). */
+  aiLanguages: string[];
 }
-const EMPTY: FormState = { name: "", label: "", description: "", evaluation: "auto", is_standard: false, aiPrompt: "", aiModel: "", aiBankIds: [] };
+const EMPTY: FormState = { name: "", label: "", description: "", evaluation: "auto", is_standard: false, aiPrompt: "", aiModel: "", aiBankIds: [], aiLanguages: DEFAULT_INTERVIEW_LANGUAGES };
 
 const EVALUATION_OPTIONS: { value: Evaluation; label: string }[] = [
   { value: "auto", label: "Auto-graded" },
@@ -74,6 +76,7 @@ export default function TestTypesTab() {
               ai_prompt: f.aiPrompt.trim() || null,
               ai_model: f.aiModel || null,
               ai_source_bank_ids: f.aiBankIds,
+              ai_languages: f.aiLanguages.length ? f.aiLanguages : DEFAULT_INTERVIEW_LANGUAGES,
             }
           : {}),
       };
@@ -218,6 +221,21 @@ export default function TestTypesTab() {
                   <span className="text-[11px] text-muted-foreground">The interviewer draws its questions from these banks, in this order.</span>
                 </div>
               </div>
+              <div className="flex flex-col gap-1.5"><span className={fieldLabel}>Interview languages</span>
+                <div className="flex flex-wrap gap-2">
+                  {INTERVIEW_LANGUAGES.map((l) => {
+                    const on = draft.aiLanguages.includes(l.code);
+                    return (
+                      <label key={l.code} className={cn("flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12.5px] font-semibold", on ? "border-primary bg-primary/10 text-primary" : "border-border bg-card text-foreground")}>
+                        <input type="checkbox" className="accent-primary" checked={on}
+                          onChange={(e) => setDraft({ ...draft, aiLanguages: e.target.checked ? [...draft.aiLanguages, l.code] : draft.aiLanguages.filter((c) => c !== l.code) })} />
+                        {l.label}
+                      </label>
+                    );
+                  })}
+                </div>
+                <span className="text-[11px] text-muted-foreground">The student picks one of these before joining; the AI interviewer speaks and listens in that language (Indian-accent voice). The first ticked language is the default.{draft.aiLanguages.length === 0 && " At least one is required — English, Hindi and Gujarati will be used."}</span>
+              </div>
               <div className="flex flex-col gap-1.5"><span className={fieldLabel}>Prompt</span>
                 <AiPromptTools value={draft.aiPrompt} onChange={(aiPrompt) => setDraft({ ...draft, aiPrompt })} />
                 <textarea value={draft.aiPrompt} maxLength={PROMPT_MAX} onChange={(e) => setDraft({ ...draft, aiPrompt: e.target.value })} placeholder="Tell the AI what this interview should cover — role, topics, depth, what a strong answer looks like… or start from the Structure guide / Prompt library above." className="min-h-[120px] w-full resize-y rounded-[11px] border-[1.5px] border-input bg-card p-3 text-[13px] leading-relaxed text-foreground outline-none" />
@@ -301,7 +319,7 @@ export default function TestTypesTab() {
               <button onClick={() => activeMutation.mutate({ id: t.id, is_active: !t.is_active })} className={cn("relative h-6 w-11 flex-none rounded-full transition-colors", t.is_active ? "bg-primary" : "bg-muted")}>
                 <span className={cn("absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all", t.is_active ? "left-[22px]" : "left-0.5")} />
               </button>
-              <button onClick={() => { setDraft({ id: t.id, name: t.name, label: t.label, description: t.description ?? "", evaluation: t.evaluation, is_standard: t.is_standard, aiPrompt: t.ai_prompt ?? "", aiModel: t.ai_model ?? "", aiBankIds: sourceBankIds(t) }); setPendingFiles([]); }} className="flex h-[34px] w-[34px] flex-none items-center justify-center rounded-[9px] border border-border bg-card text-foreground">
+              <button onClick={() => { setDraft({ id: t.id, name: t.name, label: t.label, description: t.description ?? "", evaluation: t.evaluation, is_standard: t.is_standard, aiPrompt: t.ai_prompt ?? "", aiModel: t.ai_model ?? "", aiBankIds: sourceBankIds(t), aiLanguages: t.ai_languages?.length ? t.ai_languages : DEFAULT_INTERVIEW_LANGUAGES }); setPendingFiles([]); }} className="flex h-[34px] w-[34px] flex-none items-center justify-center rounded-[9px] border border-border bg-card text-foreground">
                 <Pencil size={15} />
               </button>
               {!t.is_standard && (

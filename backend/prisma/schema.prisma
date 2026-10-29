@@ -30,6 +30,7 @@ model PrTestType {
   ai_model           String?  @db.VarChar(60) // ai only — model registry id (src/shared/ai-models.ts)
   ai_source_bank_id  String? // ai only — legacy mirror of ai_source_bank_ids[0]
   ai_source_bank_ids String[] @default([]) // ai only — pr_question_banks ids used as the question source, in order
+  ai_languages       String[] @default(["en-IN", "hi-IN", "gu-IN"]) // ai only — interview languages the student may pick (Batch F, BCP-47 codes)
   created_by         String?
   created_at         DateTime @default(now())
   updated_at         DateTime @updatedAt
@@ -975,6 +976,7 @@ model PrInterviewSession {
   status          String    @default("created") @db.VarChar(12) // created | active | completed | scored | expired | failed
   room_name       String    @db.VarChar(80) // LiveKit room ("pr-int-<id>")
   config_snapshot Json // { model, system_prompt, rubric, max_turns, time_min, bank_questions[] }
+  language        String?   @db.VarChar(10) // Batch F — interview language the student chose (e.g. hi-IN)
   started_at      DateTime? // set when the student joins (attempt consumed from here)
   ends_at         DateTime
   ended_at        DateTime?

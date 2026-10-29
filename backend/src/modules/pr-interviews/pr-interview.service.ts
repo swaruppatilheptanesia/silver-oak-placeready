@@ -7,6 +7,7 @@ import { logger } from '../../config/logger';
 import { BusinessRuleError, NotFoundError } from '../../shared/errors';
 import { paginate } from '../../shared/utils/pagination';
 import { getAiModel, DEFAULT_REALTIME_MODEL } from '../../shared/ai-models';
+import { resolveInterviewLanguage } from '../../shared/interview-languages';
 import { getFeatureFlags } from '../pr-config/pr-config.service';
 import { buildStudentStages, loadLatestResets, loadUnlocks } from '../pr-drives/stage-lock';
 import { sourceBankIdsOf } from '../pr-test-types/pr-test-type.service';
@@ -32,7 +33,9 @@ export const AGENT_NAME = 'pr-interviewer'; // must match the worker's registere
 
 interface ConfigSnapshot {
   model: string;
-  provider: 'openai' | 'anthropic';
+  provider: 'openai' | 'anthropic' | 'sarvam';
+  /** Batch F — BCP-47 interview language the student chose (STT/TTS + prompt), e.g. 'hi-IN'. */
+  language: string;
   admin_prompt: string | null;
   system_prompt: string;
   time_min: number;
@@ -126,6 +129,7 @@ async function buildConfigSnapshot(
   drive: { id: string; name: string; company: string; jd: Prisma.JsonValue; sou_event_id: string | null },
   module: { key: string; test_type_id: string | null; time_min: number | null; is_gate: boolean; gate_threshold: number },
   studentId: string,
+  requestedLanguage?: string | null,
 ): Promise<ConfigSnapshot> {
   const testType = module.test_type_id
     ? await prisma.prTestType.findFirst({ where: { id: module.test_type_id, tenant_id: tenantId } })
@@ -155,12 +159,15 @@ async function buildConfigSnapshot(
   const candidateName = (student?.full_name ?? '').split(/\s+/)[0] || 'Candidate';
   const referenceExcerpt = buildReferenceExcerpt(docs.map((d) => d.extracted_text));
   const jd = jdText(drive.jd);
+  const language = resolveInterviewLanguage(requestedLanguage, testType?.ai_languages);
 
   return {
     model: model.id,
     provider: model.provider,
+    language,
     admin_prompt: testType?.ai_prompt ?? null,
     system_prompt: buildInterviewSystemPrompt({
+      language,
       moduleKey: module.key,
       driveName: drive.name,
       company: drive.company,
@@ -231,6 +238,7 @@ function mapSessionForStudent(s: PrInterviewSession) {
     module_key: s.module_key,
     attempt_no: s.attempt_no,
     status: s.status,
+    language: s.language,
     started_at: s.started_at,
     ends_at: s.ends_at,
     ended_at: s.ended_at,
@@ -358,7 +366,7 @@ export async function startInterviewSession(tenantId: string, studentId: string,
     );
   }
 
-  const snapshot = await buildConfigSnapshot(tenantId, drive, module, studentId);
+  const snapshot = await buildConfigSnapshot(tenantId, drive, module, studentId, input.language);
   const sessionId = randomUUID();
   const roomName = `pr-int-${sessionId}`;
   const endsAt = new Date(Date.now() + snapshot.time_min * 60_000);
@@ -375,6 +383,7 @@ export async function startInterviewSession(tenantId: string, studentId: string,
       status: 'created',
       room_name: roomName,
       config_snapshot: snapshot as unknown as Prisma.InputJsonValue,
+      language: snapshot.language,
       ends_at: endsAt,
     },
   });
@@ -400,6 +409,7 @@ export async function startInterviewSession(tenantId: string, studentId: string,
     room_name: roomName,
     ends_at: endsAt,
     time_min: snapshot.time_min,
+    language: snapshot.language,
   };
 }
 
@@ -533,6 +543,7 @@ export async function listSessions(tenantId: string, query: QueryInterviewsInput
       enrollment_number: byId.get(r.student_id)?.enrollment_number ?? null,
       attempt_no: r.attempt_no,
       status: r.status,
+      language: r.language,
       model_used: r.model_used,
       duration_sec: r.duration_sec,
       score: r.score,
@@ -560,6 +571,7 @@ export async function getSessionDetail(tenantId: string, id: string) {
     transcript: s.transcript,
     config: {
       model: snapshot?.model ?? null,
+      language: snapshot?.language ?? s.language ?? null,
       time_min: snapshot?.time_min ?? null,
       max_turns: snapshot?.max_turns ?? null,
       admin_prompt: snapshot?.admin_prompt ?? null,

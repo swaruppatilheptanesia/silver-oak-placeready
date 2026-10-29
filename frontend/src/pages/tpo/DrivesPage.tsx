@@ -16,7 +16,7 @@ import {
   type DriveModule,
   type JdFields, type MatrixRow, type MatrixBucket, type EligAction, type EligBucket,
   type GradingRow, type GradingModule, type BuilderModulePayload, type SouStudent,
-  type InterviewSessionRow, type InterviewSessionDetail, type UnlockMode, type ScoreRule, type StudentAttempts, type SupplyIssue,
+  type InterviewSessionRow, type InterviewSessionDetail, interviewLanguageLabel, type UnlockMode, type ScoreRule, type StudentAttempts, type SupplyIssue,
 } from "@/services/placereadyService";
 import { useAuth } from "@/contexts/AuthContext";
 import { isHead } from "@/lib/consoleNav";
@@ -2169,7 +2169,7 @@ function AiInterviewsTab({ id, aiModules }: { id: string; aiModules: string[] })
                     <div className="font-semibold text-foreground">{r.student_name ?? r.student_id.slice(0, 8)}</div>
                     {r.enrollment_number && <div className="font-mono text-[11px] text-muted-foreground">{r.enrollment_number}</div>}
                   </td>
-                  <td className="px-3 py-3 font-mono text-xs text-foreground">#{r.attempt_no}</td>
+                  <td className="px-3 py-3 font-mono text-xs text-foreground">#{r.attempt_no}{r.language && r.language !== "en-IN" && <span className="ml-1.5 rounded-full border border-border px-1.5 py-0.5 font-sans text-[10px] font-semibold text-muted-foreground">{interviewLanguageLabel(r.language)}</span>}</td>
                   <td className="px-3 py-3">
                     <span className={cn("rounded-full px-2.5 py-[3px] text-[10.5px] font-semibold", r.status === "scored" ? "bg-[hsl(var(--primary)/0.12)] text-primary" : r.status === "failed" || r.status === "expired" ? "bg-[hsl(var(--destructive)/0.1)] text-destructive" : "bg-[hsl(var(--muted)/0.4)] text-muted-foreground")}>
                       {SESSION_STATUS_LABEL[r.status]}
@@ -2200,7 +2200,7 @@ function AiInterviewsTab({ id, aiModules }: { id: string; aiModules: string[] })
             <div className="flex flex-col gap-4">
               <div className="flex flex-wrap items-center gap-3">
                 <div className="text-sm font-bold text-foreground">{detail.student_name ?? "Student"} · attempt #{detail.attempt_no}</div>
-                <span className="text-xs text-muted-foreground">{detail.config.model ?? "default model"} · {detail.config.time_min ?? "—"} min budget</span>
+                <span className="text-xs text-muted-foreground">{detail.config.model ?? "default model"} · {detail.config.time_min ?? "—"} min budget · {interviewLanguageLabel(detail.config.language ?? detail.language)}</span>
                 {detail.config.resume !== undefined && (
                   <span className="text-xs text-muted-foreground">
                     {interviewContextLabel(detail.config)}

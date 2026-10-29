@@ -6,7 +6,7 @@ import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
 import { env } from '../config/env';
 import { BusinessRuleError } from './errors';
-import { getAiModel, DEFAULT_AI_MODEL } from './ai-models';
+import { getAiModel, DEFAULT_AI_MODEL, SARVAM_OPENAI_BASE_URL } from './ai-models';
 
 /** Pull the first JSON object out of an LLM reply (tolerates markdown fences / prose around it). */
 export function extractJson(text: string): Record<string, unknown> {
@@ -28,6 +28,21 @@ export async function callJsonModel(modelId: string | null | undefined, prompt: 
       messages: [{ role: 'user', content: prompt }],
     });
     return res.content.map((b) => ('text' in b ? b.text : '')).join('');
+  }
+  if (model.provider === 'sarvam') {
+    // Sarvam speaks the OpenAI chat-completions dialect. `response_format` isn't confirmed there, so the
+    // prompt's "JSON only" instruction + extractJson carry the contract.
+    if (!env.sarvamApiKey) throw new BusinessRuleError('SARVAM_API_KEY is not configured', 'PR_AI_NOT_CONFIGURED');
+    const client = new OpenAI({ apiKey: env.sarvamApiKey, baseURL: SARVAM_OPENAI_BASE_URL });
+    // Sarvam-105B is a thinking model: without this it spends the whole token budget on hidden reasoning and
+    // returns an empty `content` (verified 2026-10-28). 'low' is the minimum Sarvam accepts.
+    const res = await client.chat.completions.create({
+      model: model.id,
+      reasoning_effort: 'low',
+      ...(maxTokens ? { max_tokens: maxTokens } : {}),
+      messages: [{ role: 'user', content: prompt }],
+    });
+    return res.choices[0]?.message?.content ?? '';
   }
   if (!env.openaiApiKey) throw new BusinessRuleError('OPENAI_API_KEY is not configured', 'PR_AI_NOT_CONFIGURED');
   const client = new OpenAI({ apiKey: env.openaiApiKey });

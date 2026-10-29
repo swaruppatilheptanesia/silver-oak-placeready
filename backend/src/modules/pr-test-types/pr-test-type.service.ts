@@ -56,6 +56,7 @@ function mapTestType(row: Prisma.PrTestTypeGetPayload<{ include: typeof testType
     ai_model: row.ai_model,
     ai_source_bank_id: row.ai_source_bank_id,
     ai_source_bank_ids: sourceBankIdsOf(row),
+    ai_languages: row.ai_languages,
     docs: row.ai_docs,
     banks_count: row._count.question_banks,
     created_at: row.created_at,
@@ -130,6 +131,7 @@ export async function createTestType(tenantId: string, userId: string, data: Cre
         ai_model: data.ai_model ?? null,
         ai_source_bank_id: null,
         ...sourceBankPatch(data),
+        ...(data.ai_languages ? { ai_languages: data.ai_languages } : {}),
         is_standard: false,
         created_by: userId,
       },
@@ -167,6 +169,7 @@ export async function updateTestType(id: string, tenantId: string, data: UpdateT
         ...(data.ai_reference_docs !== undefined ? { ai_reference_docs: data.ai_reference_docs } : {}),
         ...(data.ai_model !== undefined ? { ai_model: data.ai_model } : {}),
         ...sourceBankPatch(data),
+        ...(data.ai_languages !== undefined ? { ai_languages: data.ai_languages } : {}),
       },
       include: testTypeInclude,
     });

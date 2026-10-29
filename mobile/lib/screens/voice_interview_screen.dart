@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert' show utf8;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:livekit_client/livekit_client.dart' as lk;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
@@ -48,6 +50,10 @@ class _VoiceInterviewScreenState extends State<VoiceInterviewScreen> {
   final List<_TranscriptTurn> _turns = [];
   final ScrollController _scroll = ScrollController();
 
+  // Batch F — the interview language (chip on the preflight screen; last choice remembered on this phone).
+  static const _langPrefKey = 'pr_interview_language';
+  String? _language;
+
   Timer? _ticker; // countdown repaint
   Timer? _pollTimer; // score polling
   int _pollCount = 0;
@@ -58,6 +64,7 @@ class _VoiceInterviewScreenState extends State<VoiceInterviewScreen> {
   void initState() {
     super.initState();
     _svc = PrService(context.read<AuthController>().prApi.dio);
+    _loadLanguagePref();
     // No resume: switching away from the app (home, another app, a phone call) ends the interview
     // and uses the attempt. `inactive` is ignored (it also fires for system sheets/permission prompts).
     if (!kIsWeb) {
@@ -85,6 +92,27 @@ class _VoiceInterviewScreenState extends State<VoiceInterviewScreen> {
     super.dispose();
   }
 
+  // ---------------------------------------------------------------- language
+
+  List<InterviewLanguageDto> get _languages => widget.interview?.languages ?? const [];
+
+  Future<void> _loadLanguagePref() async {
+    try {
+      final saved = await const FlutterSecureStorage().read(key: _langPrefKey);
+      if (!mounted) return;
+      if (saved != null && _languages.any((l) => l.code == saved)) setState(() => _language = saved);
+    } catch (_) {
+      // default stays
+    }
+  }
+
+  void _pickLanguage(String code) {
+    setState(() => _language = code);
+    const FlutterSecureStorage().write(key: _langPrefKey, value: code).catchError((_) {});
+  }
+
+  String get _chosenLanguage => _language ?? (_languages.isNotEmpty ? _languages.first.code : 'en-IN');
+
   // ---------------------------------------------------------------- start/join
 
   Future<void> _begin() async {
@@ -100,7 +128,7 @@ class _VoiceInterviewScreenState extends State<VoiceInterviewScreen> {
       _micDenied = false;
     });
     try {
-      final session = await _svc.startInterview(widget.driveId, widget.moduleKey);
+      final session = await _svc.startInterview(widget.driveId, widget.moduleKey, language: _chosenLanguage);
       final room = lk.Room();
       final listener = room.createListener();
       room.registerTextStreamHandler('lk.transcription', _onTranscription);
@@ -142,11 +170,25 @@ class _VoiceInterviewScreenState extends State<VoiceInterviewScreen> {
 
   // ---------------------------------------------------------------- transcript
 
+  /// Live captions (SR 26). The agent streams its own words in sync with playback, so the bubble is
+  /// updated chunk by chunk as the interviewer speaks; the student's line arrives once per sentence.
   Future<void> _onTranscription(lk.TextStreamReader reader, String participantIdentity) async {
     final info = reader.info;
     final segmentId = info?.attributes['lk.segment_id'] ?? info?.id ?? 'seg-${_turns.length}';
     final candidate = participantIdentity.startsWith('student-');
-    final text = await reader.readAll();
+    var text = '';
+    try {
+      await for (final chunk in reader) {
+        text += utf8.decode(chunk.content, allowMalformed: true);
+        _upsertTurn(segmentId, candidate, text);
+      }
+    } catch (_) {
+      // stream closed early — keep what we have
+    }
+    _upsertTurn(segmentId, candidate, text);
+  }
+
+  void _upsertTurn(String segmentId, bool candidate, String text) {
     if (!mounted || text.trim().isEmpty) return;
     setState(() {
       final existing = _turns.where((t) => t.segmentId == segmentId).toList();
@@ -340,6 +382,31 @@ class _VoiceInterviewScreenState extends State<VoiceInterviewScreen> {
         const SizedBox(height: 10),
         Text(attemptsLine, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: PRColors.foreground)),
       ],
+      if (_languages.length > 1) ...[
+        const SizedBox(height: 18),
+        const Text('INTERVIEW LANGUAGE', style: PR.labelCaps),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          alignment: WrapAlignment.center,
+          children: [
+            for (final l in _languages)
+              ChoiceChip(
+                label: Text(l.native, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: _chosenLanguage == l.code ? Colors.white : PRColors.foreground)),
+                selected: _chosenLanguage == l.code,
+                onSelected: (_) => _pickLanguage(l.code),
+                selectedColor: PRColors.primary,
+                backgroundColor: PRColors.card,
+                side: BorderSide(color: _chosenLanguage == l.code ? PRColors.primary : PRColors.border),
+                showCheckmark: false,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        const Text('The interviewer speaks and listens in this language. Mixing in English is fine.', textAlign: TextAlign.center, style: TextStyle(fontSize: 11.5, color: PRColors.muted, height: 1.4)),
+      ],
       if (_micDenied) ...[
         const SizedBox(height: 14),
         const Text('Microphone access is required. Enable it in Settings and try again.', textAlign: TextAlign.center, style: TextStyle(fontSize: 12.5, color: PRColors.secondary, height: 1.4)),
@@ -372,6 +439,18 @@ class _VoiceInterviewScreenState extends State<VoiceInterviewScreen> {
 
   Widget _liveView() {
     return Column(children: [
+      Container(
+        width: double.infinity,
+        padding: const EdgeInsets.fromLTRB(20, 10, 20, 8),
+        child: Row(children: [
+          Container(width: 8, height: 8, decoration: const BoxDecoration(shape: BoxShape.circle, color: PRColors.destructive)),
+          const SizedBox(width: 7),
+          const Text('LIVE TRANSCRIPT', style: PR.labelCaps),
+          const Spacer(),
+          if (_languages.isNotEmpty)
+            Text(_languages.firstWhere((l) => l.code == _chosenLanguage, orElse: () => _languages.first).native, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: PRColors.muted)),
+        ]),
+      ),
       Expanded(
         child: _turns.isEmpty
             ? _centered([

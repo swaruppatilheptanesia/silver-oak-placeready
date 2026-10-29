@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isInterviewLanguage } from '../../shared/interview-languages';
 
 export const createTestTypeSchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -16,6 +17,13 @@ export const createTestTypeSchema = z.object({
     .max(10)
     .optional()
     .refine((ids) => !ids || new Set(ids).size === ids.length, { message: 'A bank can be added only once' }),
+  // AI only — interview languages the student may choose from (Batch F). Codes from shared/interview-languages.
+  ai_languages: z
+    .array(z.string().trim().refine(isInterviewLanguage, { message: 'Unknown interview language' }))
+    .min(1)
+    .max(10)
+    .optional()
+    .transform((codes) => (codes ? [...new Set(codes)] : codes)),
 });
 
 export const updateTestTypeSchema = createTestTypeSchema.partial();

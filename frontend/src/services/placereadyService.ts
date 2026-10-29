@@ -25,6 +25,8 @@ export interface TestType {
   ai_source_bank_id: string | null;
   /** AI only — question banks the interviewer draws questions from, in order. */
   ai_source_bank_ids: string[];
+  /** AI only — interview languages the student may choose from (Batch F; BCP-47 codes, e.g. hi-IN). */
+  ai_languages: string[];
   /** AI only — uploaded reference PDFs (text-extracted server-side). */
   docs: TestTypeDoc[];
   banks_count: number;
@@ -701,12 +703,30 @@ export interface InterviewSessionRow {
   enrollment_number: string | null;
   attempt_no: number;
   status: "created" | "active" | "completed" | "scored" | "expired" | "failed";
+  /** Batch F — language the interview ran in (e.g. hi-IN); null for older sessions. */
+  language?: string | null;
   model_used: string | null;
   duration_sec: number | null;
   score: number | null;
   started_at: string | null;
   created_at: string;
 }
+
+/** Interview languages (Batch F) — mirrors backend shared/interview-languages.ts. */
+export const INTERVIEW_LANGUAGES: { code: string; label: string }[] = [
+  { code: "en-IN", label: "English" },
+  { code: "hi-IN", label: "Hindi" },
+  { code: "gu-IN", label: "Gujarati" },
+  { code: "mr-IN", label: "Marathi" },
+  { code: "ta-IN", label: "Tamil" },
+  { code: "te-IN", label: "Telugu" },
+  { code: "kn-IN", label: "Kannada" },
+  { code: "bn-IN", label: "Bengali" },
+  { code: "pa-IN", label: "Punjabi" },
+  { code: "ml-IN", label: "Malayalam" },
+];
+export const DEFAULT_INTERVIEW_LANGUAGES = ["en-IN", "hi-IN", "gu-IN"];
+export const interviewLanguageLabel = (code: string | null | undefined) => INTERVIEW_LANGUAGES.find((l) => l.code === code)?.label ?? code ?? "English";
 
 export interface InterviewTranscriptTurn {
   role: "interviewer" | "candidate";
@@ -734,6 +754,8 @@ export interface InterviewSessionDetail {
   enrollment_number: string | null;
   attempt_no: number;
   status: InterviewSessionRow["status"];
+  /** Batch F — language the interview ran in. */
+  language?: string | null;
   started_at: string | null;
   ends_at: string;
   ended_at: string | null;
@@ -745,6 +767,8 @@ export interface InterviewSessionDetail {
   transcript: InterviewTranscriptTurn[];
   config: {
     model: string | null;
+    /** Batch F — language the interview ran in. */
+    language?: string | null;
     time_min: number | null;
     max_turns: number | null;
     admin_prompt: string | null;

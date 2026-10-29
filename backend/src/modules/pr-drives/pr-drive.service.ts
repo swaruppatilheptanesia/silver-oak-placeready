@@ -11,6 +11,7 @@ import { buildStudentStages, loadLatestResets, loadUnlocks, needsManualUnlock, n
 import { driveReadinessMap } from './my-drive-report';
 import { applyManualGrades, attemptsAllowed, reopenManualGrades, violationLog, type ProctorViolation } from '../pr-assessments/pr-assessment.service';
 import { notifyStudents } from '../pr-notifications/pr-notifications.service';
+import { languageOptions } from '../../shared/interview-languages';
 import type {
   QueryDrivesInput,
   CreateDriveInput,
@@ -1563,6 +1564,12 @@ export async function getMyDriveDetail(id: string, tenantId: string, studentId: 
   if (!registration) throw new NotFoundError('Drive', 'PR_DRIVE_NOT_FOUND');
 
   const drive = await requireDrive(id, tenantId);
+  const aiTypeIds = drive.modules.filter((m) => m.kind === 'ai' && m.test_type_id).map((m) => m.test_type_id as string);
+  const testTypeLanguages = new Map(
+    aiTypeIds.length
+      ? (await prisma.prTestType.findMany({ where: { id: { in: aiTypeIds } }, select: { id: true, ai_languages: true } })).map((t) => [t.id, t.ai_languages])
+      : [],
+  );
   const [results, assessments, videos, interviewSessions, unlocks, latestResets] = await Promise.all([
     prisma.prStageResult.findMany({ where: { tenant_id: tenantId, student_id: studentId, drive_id: id } }),
     prisma.prAssessment.findMany({
@@ -1630,6 +1637,8 @@ export async function getMyDriveDetail(id: string, tenantId: string, studentId: 
       ...s,
       interview: {
         time_min: m?.time_min ?? 15,
+        // Batch F — languages the student may pick for this AI round (from the module's test type).
+        languages: languageOptions(testTypeLanguages.get(m?.test_type_id ?? '')),
         attempts_allowed: allowed, // null = unlimited
         attempts_used: mine.filter((x) => ATTEMPT_CONSUMING.has(x.status) && sinceReset(s.key, x.created_at)).length,
       },
