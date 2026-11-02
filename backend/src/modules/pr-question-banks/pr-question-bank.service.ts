@@ -167,7 +167,7 @@ export async function codeLanguages() {
       error = err instanceof Error ? err.message : 'Code runner is not reachable';
     }
   } else {
-    error = 'Code runner is not configured (PR_CODE_RUNNER_URL)';
+    error = 'Code runner is not configured (PR_CODE_RUNNER_KIND + PR_CODE_RUNNER_URL for piston / PR_CODE_RUNNER_KEY for onlinecompiler)';
   }
   return {
     configured: !!runner,

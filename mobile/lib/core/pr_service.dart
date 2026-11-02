@@ -461,7 +461,8 @@ class PrService {
       orderItems: _strList(cfg['orderItems']),
       lang: (cfg['lang'] as String?) ?? 'Code',
       tests: (cfg['tests'] as num?)?.toInt() ?? 0,
-      starter: (cfg['starter'] as String?) ?? '',
+      // Legacy single starter string; a new-style coding config carries a per-language MAP here (see `starters`).
+      starter: cfg['starter'] is String ? cfg['starter'] as String : '',
       // SR 17 — live coding / SQL config (hidden tests + answer keys already removed by the server).
       languages: _strList(cfg['languages']),
       starters: cfg['starter'] is Map

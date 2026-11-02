@@ -2,11 +2,15 @@
  * Code runner — SR 17 (coding tests on the web).
  *
  * Runner-agnostic interface + the fixed language catalog. The concrete engine is picked by env
- * (`PR_CODE_RUNNER_KIND`, Piston today — `code-runner-piston.ts`); a Judge0 adapter would be a sibling
- * file implementing the same `CodeRunner` interface. When `PR_CODE_RUNNER_URL` is empty the feature
- * degrades (no runs, code answers fall to manual review) — it never crashes the server.
+ * (`PR_CODE_RUNNER_KIND`): `piston` = self-hosted Piston (`code-runner-piston.ts`, needs Docker on the
+ * host), `onlinecompiler` = the hosted onlinecompiler.io API (`code-runner-onlinecompiler.ts`, API key, no
+ * infra — its `run-tests` endpoint judges a whole test set in ONE request, see `runTestCases`). A Judge0
+ * adapter would be another sibling file. When nothing is configured the feature degrades (no runs, code
+ * answers fall to manual review) — it never crashes the server.
  */
 import { env } from '../config/env';
+import { logger } from '../config/logger';
+import { OnlineCompilerRunner } from './code-runner-onlinecompiler';
 import { PistonRunner } from './code-runner-piston';
 
 /** Languages a coding question may allow. `id` is what question configs and answer captures store. */
@@ -57,9 +61,50 @@ export interface RunResult {
   timeMs: number;
 }
 
+/** One test case of a judged run (visible or hidden). */
+export interface TestCaseSpec {
+  input: string;
+  expected_output: string;
+  hidden: boolean;
+  weight: number;
+}
+
+export interface TestRunRequest {
+  language: CodeLanguageId;
+  source: string;
+  tests: TestCaseSpec[];
+  limits?: RunLimits;
+  /** Compare output as an unordered set of lines (SQL `order_insensitive`). */
+  orderInsensitive?: boolean;
+  /** Epoch ms; tests not started by then are returned `skipped` (grading budget). */
+  deadline?: number;
+}
+
+export interface TestCaseOutcome {
+  passed: boolean;
+  /** Not run (budget spent / earlier compile error). */
+  skipped: boolean;
+  timedOut: boolean;
+  exitCode: number | null;
+  timeMs: number;
+  /** Empty for hidden tests on runners that withhold their output. */
+  stdout: string;
+  stderr: string;
+}
+
+export interface TestRunResult {
+  compileError: string | null;
+  tests: TestCaseOutcome[];
+}
+
 export interface CodeRunner {
   readonly kind: string;
   runCode(req: RunRequest): Promise<RunResult>;
+  /**
+   * Judge a whole test set in as few requests as the runner allows (hosted judges bill + rate-limit per
+   * request). Optional — `runTestCases` falls back to one `runCode` per test.
+   */
+  runTests?(req: TestRunRequest): Promise<TestRunResult>;
   /** Catalog ids this runner can actually execute right now. */
   listLanguages(): Promise<CodeLanguageId[]>;
 }
@@ -74,15 +119,35 @@ export class CodeRunnerUnavailableError extends Error {
 
 let runner: CodeRunner | null | undefined; // undefined = not resolved yet
 
-/** The configured runner, or null when `PR_CODE_RUNNER_URL` is empty. */
+/**
+ * The configured runner, or null when nothing is configured: `onlinecompiler` needs `PR_CODE_RUNNER_KEY`
+ * (URL optional), every other kind needs `PR_CODE_RUNNER_URL`.
+ */
 export function getCodeRunner(): CodeRunner | null {
   if (runner !== undefined) return runner;
   const url = env.codeRunnerUrl.trim().replace(/\/+$/, '');
+  const kind = env.codeRunnerKind.trim().toLowerCase();
+  if (kind === 'onlinecompiler') {
+    const key = env.codeRunnerKey.trim();
+    if (!key) {
+      logger.warn('PR_CODE_RUNNER_KIND=onlinecompiler but PR_CODE_RUNNER_KEY is empty — code runner disabled');
+      runner = null;
+      return runner;
+    }
+    runner = new OnlineCompilerRunner({
+      baseUrl: url || OnlineCompilerRunner.DEFAULT_URL,
+      apiKey: key,
+      timeoutMs: env.codeRunnerTimeoutMs,
+      batch: env.codeRunnerBatch,
+      compilerOverrides: env.codeRunnerCompilers,
+    });
+    return runner;
+  }
   if (!url) {
     runner = null;
     return runner;
   }
-  // Only Piston is implemented; an unknown kind falls back to it rather than silently disabling the feature.
+  // Piston (the default); an unknown kind falls back to it rather than silently disabling the feature.
   runner = new PistonRunner(url, env.codeRunnerTimeoutMs);
   return runner;
 }
@@ -140,6 +205,49 @@ export async function mapLimit<T, R>(xs: T[], limit: number, fn: (x: T, i: numbe
   });
   await Promise.all(workers);
   return out;
+}
+
+/** How many single runs may be in flight when a runner has no batch endpoint. */
+export const CODE_RUN_CONCURRENCY = 3;
+
+const skippedOutcome = (): TestCaseOutcome => ({ passed: false, skipped: true, timedOut: false, exitCode: null, timeMs: 0, stdout: '', stderr: '' });
+
+/**
+ * Judge `tests` with the runner. Uses the runner's batch `runTests` when it has one, else one `runCode`
+ * per test: compiled languages run the first test alone so a compile error short-circuits the rest, the
+ * remaining tests run `CODE_RUN_CONCURRENCY` at a time, and tests not started before `deadline` come back
+ * `skipped`. Pass/fail is decided here with `outputsMatch` so both paths grade identically.
+ */
+export async function runTestCases(runner: CodeRunner, req: TestRunRequest): Promise<TestRunResult> {
+  if (!req.tests.length) return { compileError: null, tests: [] };
+  if (runner.runTests) return runner.runTests(req);
+
+  const outcomes: TestCaseOutcome[] = new Array(req.tests.length);
+  let compileError: string | null = null;
+  const pastDeadline = () => req.deadline !== undefined && Date.now() > req.deadline;
+
+  const runOne = async (i: number) => {
+    if (pastDeadline()) {
+      outcomes[i] = skippedOutcome();
+      return;
+    }
+    const r = await runner.runCode({ language: req.language, source: req.source, stdin: req.tests[i].input, limits: req.limits });
+    if (r.compileError) compileError = r.compileError;
+    const passed = !r.compileError && !r.timedOut && r.exitCode === 0 && outputsMatch(r.stdout, req.tests[i].expected_output, { orderInsensitive: req.orderInsensitive });
+    outcomes[i] = { passed, skipped: false, timedOut: r.timedOut, exitCode: r.exitCode, timeMs: r.timeMs, stdout: r.stdout, stderr: r.stderr };
+  };
+
+  let from = 0;
+  if (isCompiledLanguage(req.language)) {
+    await runOne(0);
+    from = 1;
+    if (compileError) {
+      for (let i = 1; i < req.tests.length; i++) outcomes[i] = skippedOutcome();
+      return { compileError, tests: outcomes };
+    }
+  }
+  await mapLimit(req.tests.slice(from).map((_, k) => k + from), CODE_RUN_CONCURRENCY, runOne);
+  return { compileError, tests: outcomes };
 }
 
 /** Head of a possibly huge program output for storage/display. */

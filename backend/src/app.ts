@@ -44,16 +44,27 @@ app.use(
 
 // Security
 app.use(helmet());
-app.use(
+/** Whether `origin` is this very server (same host:port as the request) — e.g. the Flutter web app at /app. */
+function isSameOrigin(origin: string, req: express.Request): boolean {
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
+app.use((req, res, next) =>
   cors({
-    // Allow any configured origin (PlaceReady web console + dev origins).
-    // Requests with no Origin header (native/Flutter clients, curl, same-origin) are allowed.
+    // Allow any configured origin (PlaceReady web console + dev origins) and the server's OWN origin.
+    // Requests with no Origin header (native/Flutter clients, curl) are allowed. ⚠ Browsers DO send an
+    // Origin header on same-origin `import()` module loads and non-GET fetches, so the student web app
+    // served from /app (SR 17) hits this with Origin = this backend — it must not be rejected.
     origin: (origin, callback) => {
-      if (!origin || env.corsOrigins.includes(origin)) return callback(null, true);
+      if (!origin || env.corsOrigins.includes(origin) || isSameOrigin(origin, req)) return callback(null, true);
       return callback(new Error(`Origin not allowed by CORS: ${origin}`));
     },
     credentials: true,
-  })
+  })(req, res, next),
 );
 
 // Rate limiting

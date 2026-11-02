@@ -20,12 +20,9 @@ import {
   getCodeRunner,
   headOf,
   isCodeLanguage,
-  isCompiledLanguage,
-  mapLimit,
-  outputsMatch,
   sqlProgram,
-  type CodeLanguageId,
-  type RunResult,
+  runTestCases,
+  type TestCaseOutcome,
 } from '../../shared/code-runner';
 import { SlidingWindow } from '../../shared/utils/sliding-window';
 import type {
@@ -615,18 +612,17 @@ interface CodeGrade {
 
 type CodeQuestion = { id: string; family: string; config: Prisma.JsonValue };
 
-const CODE_RUN_CONCURRENCY = 3;
-
-function testResultOf(index: number, hidden: boolean, r: RunResult, passed: boolean): CodeTestResult {
+function testResultOf(index: number, hidden: boolean, o: TestCaseOutcome): CodeTestResult {
   return {
     index,
     hidden,
-    passed,
-    timed_out: r.timedOut,
-    exit_code: r.exitCode,
-    time_ms: r.timeMs,
-    stdout_head: headOf(r.stdout),
-    stderr_head: headOf(r.stderr),
+    passed: o.passed,
+    timed_out: o.timedOut,
+    exit_code: o.exitCode,
+    time_ms: o.timeMs,
+    stdout_head: headOf(o.stdout),
+    stderr_head: headOf(o.stderr),
+    ...(o.skipped ? { skipped: true } : {}),
   };
 }
 
@@ -665,18 +661,26 @@ async function gradeCodeAnswer(q: CodeQuestion, resp: AnswerCapture, deadline: n
     if (q.family === 'sql') {
       const cfg = normalizeSqlConfig(q.config);
       if (Date.now() > deadline) return review('budget_exceeded', 'Grading budget exhausted before this answer ran', language, [skippedTest(0, false)]);
-      const r = await runner.runCode({ language: 'sql', source: sqlProgram(cfg.schema_sql, source), limits: { timeMs: 5_000 } });
-      const passed = !r.timedOut && r.exitCode === 0 && outputsMatch(r.stdout, cfg.expected_output ?? '', { orderInsensitive: cfg.order_insensitive });
+      const r = await runTestCases(runner, {
+        language: 'sql',
+        source: sqlProgram(cfg.schema_sql, source),
+        tests: [{ input: '', expected_output: cfg.expected_output ?? '', hidden: false, weight: 1 }],
+        limits: { timeMs: 5_000 },
+        orderInsensitive: cfg.order_insensitive,
+        deadline,
+      });
+      const o = r.tests[0];
+      if (o.skipped) return review('budget_exceeded', 'Grading budget exhausted before this answer ran', language, [skippedTest(0, false)]);
       return {
-        grade: { kind: 'auto', frac: passed ? 1 : 0 },
+        grade: { kind: 'auto', frac: o.passed ? 1 : 0 },
         run_results: {
           language,
           status: 'graded',
-          passed: passed ? 1 : 0,
+          passed: o.passed ? 1 : 0,
           total: 1,
-          weight_passed: passed ? 1 : 0,
+          weight_passed: o.passed ? 1 : 0,
           weight_total: 1,
-          tests: [testResultOf(0, false, r, passed)],
+          tests: [testResultOf(0, false, o)],
           compile_error: null,
           error: null,
           graded_at: now(),
@@ -687,36 +691,16 @@ async function gradeCodeAnswer(q: CodeQuestion, resp: AnswerCapture, deadline: n
     const cfg = normalizeCodingConfig(q.config);
     const tests = cfg.test_cases;
     const limits = { timeMs: cfg.time_limit_sec * 1000, memoryMb: cfg.memory_mb };
-    const results: CodeTestResult[] = new Array(tests.length);
-    let compileError: string | null = null;
-
-    const runTest = async (i: number) => {
-      if (Date.now() > deadline) {
-        results[i] = skippedTest(i, tests[i].hidden);
-        return;
-      }
-      const r = await runner.runCode({ language, source, stdin: tests[i].input, limits });
-      if (r.compileError) {
-        compileError = r.compileError;
-        results[i] = testResultOf(i, tests[i].hidden, r, false);
-        return;
-      }
-      const passed = !r.timedOut && r.exitCode === 0 && outputsMatch(r.stdout, tests[i].expected_output);
-      results[i] = testResultOf(i, tests[i].hidden, r, passed);
-    };
-
-    // Compiled languages: run the first test alone so a compile error short-circuits the rest.
-    let from = 0;
-    if (isCompiledLanguage(language) && tests.length) {
-      await runTest(0);
-      from = 1;
-      if (compileError) {
-        for (let i = 1; i < tests.length; i++) results[i] = skippedTest(i, tests[i].hidden);
-      }
-    }
-    if (!compileError) {
-      await mapLimit(tests.slice(from).map((_, k) => k + from), CODE_RUN_CONCURRENCY, runTest);
-    }
+    // One judged request per test set on hosted runners; per-test runs with compile short-circuit on Piston.
+    const judged = await runTestCases(runner, {
+      language,
+      source,
+      tests: tests.map((t) => ({ input: t.input, expected_output: t.expected_output, hidden: t.hidden, weight: t.marks_weight })),
+      limits,
+      deadline,
+    });
+    const compileError = judged.compileError;
+    const results: CodeTestResult[] = judged.tests.map((o, i) => testResultOf(i, tests[i].hidden, o));
 
     const skipped = results.some((r) => r.skipped);
     if (skipped && !compileError) {
@@ -800,9 +784,15 @@ export async function runCodeForAttempt(
   try {
     if (q.family === 'sql') {
       const cfg = normalizeSqlConfig(q.config);
-      const r = await runner.runCode({ language: 'sql', source: sqlProgram(cfg.schema_sql, input.source), limits: { timeMs: 5_000 } });
-      const ok = !r.timedOut && r.exitCode === 0;
-      const passed = ok && typeof cfg.expected_output === 'string' && outputsMatch(r.stdout, cfg.expected_output, { orderInsensitive: cfg.order_insensitive });
+      const judged = await runTestCases(runner, {
+        language: 'sql',
+        source: sqlProgram(cfg.schema_sql, input.source),
+        tests: [{ input: '', expected_output: cfg.expected_output ?? '', hidden: false, weight: 1 }],
+        limits: { timeMs: 5_000 },
+        orderInsensitive: cfg.order_insensitive,
+      });
+      const r = judged.tests[0];
+      const passed = typeof cfg.expected_output === 'string' && r.passed;
       return {
         language,
         compile_error: null,
@@ -826,32 +816,38 @@ export async function runCodeForAttempt(
     const visible = cfg.test_cases.map((t, index) => ({ ...t, index })).filter((t) => !t.hidden);
     const limits = { timeMs: cfg.time_limit_sec * 1000, memoryMb: cfg.memory_mb };
     const stdinGiven = typeof input.stdin === 'string';
-    const jobs: { kind: 'test' | 'custom'; stdin: string; index: number; expected: string }[] = [
-      ...visible.map((t) => ({ kind: 'test' as const, stdin: t.input, index: t.index, expected: t.expected_output })),
-      ...(stdinGiven || !visible.length ? [{ kind: 'custom' as const, stdin: input.stdin ?? '', index: -1, expected: '' }] : []),
-    ];
-    const results = await mapLimit(jobs, CODE_RUN_CONCURRENCY, (j) => runner.runCode({ language, source: input.source, stdin: j.stdin, limits }));
-    const compileError = results.find((r) => r.compileError)?.compileError ?? null;
-    const tests = jobs
-      .map((j, i) => ({ j, r: results[i] }))
-      .filter(({ j }) => j.kind === 'test')
-      .map(({ j, r }) => ({
-        index: j.index,
-        input: j.stdin,
-        expected: j.expected,
+    // Visible tests as one judged set (one request on hosted runners); the custom input is a single run.
+    const judged = await runTestCases(runner, {
+      language,
+      source: input.source,
+      tests: visible.map((t) => ({ input: t.input, expected_output: t.expected_output, hidden: false, weight: 1 })),
+      limits,
+    });
+    let compileError = judged.compileError;
+    const tests = visible.map((t, i) => {
+      const r = judged.tests[i];
+      return {
+        index: t.index,
+        input: t.input,
+        expected: t.expected_output,
         stdout: headOf(r.stdout, 16_000),
         stderr: headOf(r.stderr, 4_000),
-        passed: !r.compileError && !r.timedOut && r.exitCode === 0 && outputsMatch(r.stdout, j.expected),
+        passed: r.passed,
         timed_out: r.timedOut,
         time_ms: r.timeMs,
-      }));
-    const customIdx = jobs.findIndex((j) => j.kind === 'custom');
-    const c = customIdx >= 0 ? results[customIdx] : null;
+      };
+    });
+    let custom: { stdout: string; stderr: string; exit_code: number | null; timed_out: boolean; time_ms: number } | null = null;
+    if ((stdinGiven || !visible.length) && !compileError) {
+      const c = await runner.runCode({ language, source: input.source, stdin: input.stdin ?? '', limits });
+      compileError = compileError ?? c.compileError;
+      custom = { stdout: headOf(c.stdout, 16_000), stderr: headOf(c.stderr, 4_000), exit_code: c.exitCode, timed_out: c.timedOut, time_ms: c.timeMs };
+    }
     return {
       language,
       compile_error: compileError,
       tests,
-      custom: c ? { stdout: headOf(c.stdout, 16_000), stderr: headOf(c.stderr, 4_000), exit_code: c.exitCode, timed_out: c.timedOut, time_ms: c.timeMs } : null,
+      custom,
       runs_left: left,
     };
   } catch (err) {
