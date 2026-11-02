@@ -69,7 +69,7 @@ export async function startAttempt(req: Request, res: Response, next: NextFuncti
     // Attempts are keyed on the SOU Student.id (same id space as drive registrations/stage results),
     // resolved from the caller's token — NOT req.user.id (the SOU user_id).
     const studentId = requireStudentId(req);
-    res.status(201).json(await service.startAttempt(param(req, 'id')!, req.user!.tenant_id, studentId));
+    res.status(201).json(await service.startAttempt(param(req, 'id')!, req.user!.tenant_id, studentId, req.validated!.body as any));
   } catch (err) {
     next(err);
   }
@@ -106,6 +106,33 @@ export async function reportViolation(req: Request, res: Response, next: NextFun
         req.validated!.body as any,
       ),
     );
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** POST /pr/assessments/:id/attempts/:attemptId/run — run a code answer against sample tests (SR 17). */
+export async function runCode(req: Request, res: Response, next: NextFunction) {
+  try {
+    const studentId = requireStudentId(req);
+    res.json(
+      await service.runCodeForAttempt(
+        param(req, 'id')!,
+        param(req, 'attemptId')!,
+        req.user!.tenant_id,
+        studentId,
+        req.validated!.body as any,
+      ),
+    );
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** POST /pr/assessments/attempts/:attemptId/regrade-code — staff re-run of code grading (SR 17). */
+export async function regradeCode(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json(await service.regradeCodeAnswers(param(req, 'attemptId')!, req.user!.tenant_id));
   } catch (err) {
     next(err);
   }

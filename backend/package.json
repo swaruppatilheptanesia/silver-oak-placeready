@@ -11,7 +11,12 @@
     "db:generate": "prisma generate",
     "db:seed": "tsx prisma/seed.ts",
     "migrate": "prisma migrate dev",
-    "migrate:deploy": "prisma migrate deploy"
+    "migrate:deploy": "prisma migrate deploy",
+    "piston:up": "docker compose -f ../infra/piston/docker-compose.yml up -d",
+    "piston:down": "docker compose -f ../infra/piston/docker-compose.yml down",
+    "piston:logs": "docker compose -f ../infra/piston/docker-compose.yml logs -f --tail=100",
+    "piston:install": "bash ../infra/piston/install-runtimes.sh",
+    "web:sync": "rm -rf public/app && mkdir -p public && cp -R ../mobile/build/web public/app && echo 'student web app synced to public/app'"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

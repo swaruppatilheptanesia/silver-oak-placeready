@@ -1,0 +1,31 @@
+# PlaceReady code runner (SR 17) — self-hosted Piston. One command on any Docker host:
+#   docker compose -f infra/piston/docker-compose.yml up -d && ./infra/piston/install-runtimes.sh
+# The image is amd64-only; `platform` makes it run under emulation on Apple Silicon (Colima / Docker Desktop)
+# and is a no-op on the Ubuntu server. The API has NO auth → bound to 127.0.0.1 only; the backend reaches it
+# through PR_CODE_RUNNER_URL=http://127.0.0.1:2000.
+services:
+  piston:
+    image: ghcr.io/engineer-man/piston
+    container_name: placeready-piston
+    platform: linux/amd64
+    restart: unless-stopped
+    privileged: true            # Piston needs it for its per-job isolation (cgroups, user namespaces)
+    ports:
+      - "${PISTON_BIND:-127.0.0.1}:${PISTON_PORT:-2000}:2000"
+    volumes:
+      - piston_packages:/piston/packages   # installed runtimes survive container recreation
+    tmpfs:
+      - /tmp:exec
+    environment:
+      # Ceilings — the backend sends per-request run_timeout / compile_timeout / run_memory_limit below these.
+      PISTON_RUN_TIMEOUT: "10000"
+      PISTON_COMPILE_TIMEOUT: "20000"
+      PISTON_RUN_CPU_TIME: "10000"
+      PISTON_COMPILE_CPU_TIME: "20000"
+      PISTON_OUTPUT_MAX_SIZE: "65536"      # default is 1024 chars — far too small for test output
+      PISTON_MAX_CONCURRENT_JOBS: "8"      # backend grades 3 tests at a time per submit; headroom for several students
+      PISTON_DISABLE_NETWORKING: "true"
+      PISTON_LOG_LEVEL: "INFO"
+
+volumes:
+  piston_packages:

@@ -88,6 +88,8 @@ export interface QuestionBankListItem {
   tags: string[];
   test_type: { id: string; name: string; label: string };
   questions_count: number;
+  /** SR 17 — coding / SQL questions in the bank (a stage drawing from it is web-only). */
+  code_count?: number;
   created_at: string;
   updated_at: string;
 }
@@ -140,6 +142,48 @@ export interface QuestionInput {
   mandatory?: boolean;
   /** Bulk import only — relative order of the imported mandatory rows. */
   mandatory_order?: number | null;
+}
+
+/** SR 17 — a language the code runner can execute (console authoring). */
+export interface CodeLanguage {
+  id: string;
+  label: string;
+  available: boolean;
+}
+export interface CodeLanguagesResponse {
+  configured: boolean;
+  error: string | null;
+  data: CodeLanguage[];
+}
+/** SR 17 — staff run of a reference solution (one result per test input; SQL = one result). */
+export interface CodeRunResponse {
+  compile_error: string | null;
+  results: { input: string; stdout: string; stderr: string; exit_code: number | null; timed_out: boolean; time_ms: number }[];
+}
+/** SR 17 — per-test results stored on a coding / SQL answer. */
+export interface CodeRunResults {
+  language: string | null;
+  status: "graded" | "compile_error" | "runner_error" | "budget_exceeded" | "not_configured" | "invalid_language" | "empty";
+  passed: number;
+  total: number;
+  weight_passed: number;
+  weight_total: number;
+  tests: { index: number; hidden: boolean; passed: boolean; timed_out: boolean; exit_code: number | null; time_ms: number; stdout_head: string; stderr_head: string; skipped?: boolean }[];
+  compile_error: string | null;
+  error: string | null;
+  graded_at: string;
+}
+/** SR 17 — a coding / SQL answer on a student's attempt (staff view). */
+export interface CodeAnswer {
+  question_id: string;
+  prompt: string;
+  family: string;
+  marks: number;
+  awarded: number | null;
+  graded: boolean;
+  language: string | null;
+  source: string;
+  run_results: CodeRunResults;
 }
 
 /** Skill master row (SR 38). */
@@ -211,6 +255,12 @@ export const questionBankService = {
   /** Set the order of the bank's mandatory questions (listed ids first, in order). */
   reorderMandatory: (bankId: string, questionIds: string[]) =>
     apiClient.put<{ data: { id: string; mandatory_order: number }[] }>(`/pr/question-banks/${bankId}/mandatory-order`, { question_ids: questionIds }).then((r) => unwrap(r, "Failed to reorder mandatory questions").data),
+  /** SR 17 — languages the code runner can execute right now. */
+  codeLanguages: () =>
+    apiClient.get<CodeLanguagesResponse>("/pr/code-languages").then((r) => unwrap(r, "Failed to load code languages")),
+  /** SR 17 — run a reference solution (fill expected outputs) / compute a SQL expected result. */
+  codeRun: (body: { language: string; source: string; stdin?: string; tests?: { input: string }[]; schema_sql?: string }) =>
+    apiClient.post<CodeRunResponse>("/pr/code-run", body).then((r) => unwrap(r, "Code run failed")),
 };
 
 // ============================ Skills (skill master) ============================
@@ -304,6 +354,8 @@ export interface StudentAttemptRow {
   violation_count?: number;
   violations?: ProctorViolation[];
   submit_reason?: SubmitReason | null;
+  /** SR 17 — coding / SQL answers with their per-test results (test stages only). */
+  code_answers?: CodeAnswer[];
 }
 /** One logged proctoring event (SR 39). Only `app_switch` counts toward the stage limit. */
 export interface ProctorViolation {
@@ -364,6 +416,8 @@ export interface DriveModule {
   sort_order: number;
   /** Source test type (AI modules resolve their model/prompt/PDF config through it). */
   test_type_id: string | null;
+  /** SR 17 — the stage has coding / SQL questions: students take it in the web app only. */
+  web_only?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -906,6 +960,9 @@ export const assessmentService = {
     apiClient.post<AttemptResult>(`/pr/assessments/${id}/attempts/${attemptId}/submit`, body).then((r) => unwrap(r, "Failed to submit attempt")),
   getAttemptResult: (attemptId: string) =>
     apiClient.get<AttemptResult>(`/pr/assessments/attempts/${attemptId}`).then((r) => unwrap(r, "Failed to load result")),
+  /** SR 17 — re-run the code grading of an attempt whose coding answers could not be graded. */
+  regradeCode: (attemptId: string) =>
+    apiClient.post<{ regraded: number; graded: number; pct: number; status: string }>(`/pr/assessments/attempts/${attemptId}/regrade-code`, {}).then((r) => unwrap(r, "Re-grading failed")),
 };
 
 // ============================ SOU shared reads ============================

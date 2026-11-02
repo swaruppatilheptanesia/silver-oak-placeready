@@ -14,6 +14,22 @@ export async function questionTypes(_req: Request, res: Response, next: NextFunc
   }
 }
 
+export async function codeLanguages(_req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json(await service.codeLanguages());
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function codeRun(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json(await service.runCodeForStaff(req.user!.id, req.validated!.body as any));
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function listBanks(req: Request, res: Response, next: NextFunction) {
   try {
     res.json(await service.listBanks(req.user!.tenant_id, req.validated!.query as any));

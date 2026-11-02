@@ -29,3 +29,6 @@ docs/AI-Interview-QnA.pdf
 # Firebase service-account keys (push, Batch J) — SECRET, never commit
 *firebase-adminsdk*.json
 firebase-service-account*.json
+
+# SR 17 — built student web app (copied from mobile/build/web by `npm run web:sync`)
+backend/public/app/

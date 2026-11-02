@@ -35,6 +35,13 @@ class HotRegion {
   const HotRegion(this.x, this.y, this.w, this.h, this.label);
 }
 
+/// A visible sample test of a coding question (SR 17): input fed on stdin + the expected output.
+class SampleTest {
+  final String input;
+  final String expected;
+  const SampleTest(this.input, this.expected);
+}
+
 /// One assessment question of any family. All family-specific config lives here
 /// with sensible defaults, mirroring the prototype's `cfg` object per type.
 class AItem {
@@ -73,6 +80,17 @@ class AItem {
   final String lang;
   final int tests;
   final String starter;
+  // SR 17 — live coding / SQL config (server-driven). `languages` = catalog ids the student may pick;
+  // `starters` = per-language starter code ('_' = any); `sampleTests` = the visible tests; hidden ones
+  // only arrive as a count. SQL: `schemaSql` (+ `expectedOutput` only when the author shows it).
+  final List<String> languages;
+  final Map<String, String> starters;
+  final List<SampleTest> sampleTests;
+  final int hiddenTests;
+  final int timeLimitSec;
+  final String? schemaSql;
+  final bool showExpected;
+  final String? expectedOutput;
 
   // upload / record
   final String uploadKind; // file / image / video / audio
@@ -126,6 +144,14 @@ class AItem {
     this.lang = 'Code',
     this.tests = 0,
     this.starter = '',
+    this.languages = const [],
+    this.starters = const {},
+    this.sampleTests = const [],
+    this.hiddenTests = 0,
+    this.timeLimitSec = 2,
+    this.schemaSql,
+    this.showExpected = false,
+    this.expectedOutput,
     this.uploadKind = 'file',
     this.uploadHint = '',
     this.uploadSample,
@@ -239,12 +265,20 @@ class AsmMetaX {
   final List<AsmSection> sections;
   /// SR 39 proctoring: auto-submit after this many app switches (0 = warn + log only).
   final int maxViolations;
+  /// SR 17 — holds coding / SQL questions → can only be taken in the web app (`webUrl` = where).
+  final bool webOnly;
+  final String? webUrl;
+  /// Whether the backend has a code runner (the Run button works).
+  final bool codeRunner;
   const AsmMetaX({
     required this.name,
     required this.durationMin,
     required this.cutoff,
     required this.sections,
     this.maxViolations = 3,
+    this.webOnly = false,
+    this.webUrl,
+    this.codeRunner = false,
   });
 
   List<AItem> get flat => [for (final s in sections) ...s.questions];

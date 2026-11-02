@@ -17,6 +17,7 @@ import {
   type JdFields, type MatrixRow, type MatrixBucket, type EligAction, type EligBucket,
   type GradingRow, type GradingModule, type BuilderModulePayload, type SouStudent,
   type InterviewSessionRow, type InterviewSessionDetail, interviewLanguageLabel, type UnlockMode, type ScoreRule, type StudentAttempts, type SupplyIssue,
+  assessmentService, type CodeAnswer,
 } from "@/services/placereadyService";
 import { useAuth } from "@/contexts/AuthContext";
 import { isHead } from "@/lib/consoleNav";
@@ -257,7 +258,7 @@ function ModuleBankSources({
   onChange,
 }: {
   module: BuilderModule;
-  banks: { id: string; name: string; questions_count: number; test_type: { id: string; label: string } }[];
+  banks: { id: string; name: string; questions_count: number; code_count?: number; test_type: { id: string; label: string } }[];
   issues: SupplyIssue[];
   onChange: (sources: BuilderModule["sources"]) => void;
 }) {
@@ -273,7 +274,7 @@ function ModuleBankSources({
   const other = m.testTypeId ? banks.filter((b) => b.test_type.id !== m.testTypeId) : [];
   const options = (current: string) => {
     const taken = new Set(rows.map((r) => r.bankId).filter((id) => id && id !== current));
-    const opt = (b: (typeof banks)[number]) => !taken.has(b.id) && <option key={b.id} value={b.id}>{b.name} ({b.questions_count})</option>;
+    const opt = (b: (typeof banks)[number]) => !taken.has(b.id) && <option key={b.id} value={b.id}>{b.name} ({b.questions_count}{b.code_count ? `, ${b.code_count} coding · web only` : ""})</option>;
     return (
       <>
         <option value="">Select a bank</option>
@@ -1018,6 +1019,9 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
                     <span className="flex h-6 w-6 items-center justify-center rounded-md bg-accent font-mono text-[11px] font-bold text-accent-foreground">{idx + 1}</span>
                     <span className="flex-1 text-[13.5px] font-semibold text-foreground">{m.key}
                       <span className="ml-2 rounded-full border border-border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{m.kind === "ai" ? "AI" : m.kind === "manual" ? "Manual" : "Auto"}</span>
+                      {m.kind === "auto" && m.sources.some((src) => (banksQuery.data ?? []).find((b) => b.id === src.bankId)?.code_count) && (
+                        <span className="ml-2 rounded-full border border-primary/35 bg-primary/[0.08] px-2 py-0.5 text-[10px] font-semibold text-primary" title="A selected bank has coding / SQL questions — students take this stage in the web app (SR 17)">Web only · coding</span>
+                      )}
                     </span>
                     <button onClick={() => removeModule(idx)} title="Remove module" className="flex h-8 w-8 items-center justify-center rounded-[9px] border border-border bg-card text-muted-foreground hover:text-destructive"><Trash2 size={14} /></button>
                   </div>
@@ -1428,6 +1432,7 @@ function DriveDetail({ id, initialTab, onBack, onEdit, onGd, onDone }: {
             <div key={m.id} className="flex items-center justify-between gap-3 rounded-[11px] border border-border bg-card px-4 py-3.5">
               <span className="text-[13.5px] font-semibold text-foreground">{m.key}</span>
               <span className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                {m.web_only && <span className="font-semibold text-primary" title="Contains coding / SQL questions — taken in the student web app">Web only · coding</span>}
                 {m.kind !== "manual" && <span>{SCORE_RULE_LABEL[m.score_rule ?? "highest"]} score counts</span>}
                 <span>{m.kind === "ai" || m.unlock_mode === "manual" ? "Manual unlock" : "Opens automatically"}</span>
                 <span className={cn("font-medium", m.is_gate ? "text-secondary" : "text-muted-foreground")}>{m.is_gate ? `Gated · pass ≥ ${m.gate_threshold}%` : "Not gated"}</span>
@@ -1706,6 +1711,13 @@ function StudentAttemptsDialog({ driveId, student, onClose }: { driveId: string;
                               </td>
                             )}
                             <td className="text-right font-mono">{a.score != null ? `${a.score}%` : "—"}</td>
+                          </tr>
+                        ))}
+                        {st.attempts.filter((a) => a.code_answers?.length).map((a) => (
+                          <tr key={`${a.id}-code`} className="border-t border-dashed border-border">
+                            <td colSpan={6} className="py-2">
+                              <CodeAnswersPanel attemptId={a.id} answers={a.code_answers!} onChanged={() => q.refetch()} />
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -2415,3 +2427,74 @@ function GdRubric({ id, onBack }: { id: string; onBack: () => void }) {
     </PageContainer>
   );
 }
+
+/** SR 17 — a student's coding / SQL answers on one attempt: per-test results + "Re-run grading" when the runner failed. */
+function CodeAnswersPanel({ attemptId, answers, onChanged }: { attemptId: string; answers: CodeAnswer[]; onChanged: () => void }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const regrade = useMutation({
+    mutationFn: () => assessmentService.regradeCode(attemptId),
+    onSuccess: (r) => {
+      toast.success(r.graded ? `Re-graded ${r.graded} coding answer${r.graded === 1 ? "" : "s"} · ${r.pct}%` : "Nothing could be graded — is the code runner running?");
+      onChanged();
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  const needsRerun = answers.some((a) => a.run_results.status !== "graded" && a.run_results.status !== "compile_error" && a.run_results.status !== "empty");
+  const statusLabel: Record<string, string> = {
+    graded: "Graded", compile_error: "Compile error", runner_error: "Runner error", budget_exceeded: "Timed out (grading budget)",
+    not_configured: "Runner not configured", invalid_language: "Language not allowed", empty: "No code submitted",
+  };
+  return (
+    <div className="rounded-[10px] border border-border bg-background p-2.5 text-[12px]">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-semibold text-foreground">Coding answers</span>
+        <span className="text-muted-foreground">· {answers.length} question{answers.length === 1 ? "" : "s"}</span>
+        {needsRerun && (
+          <button onClick={() => regrade.mutate()} disabled={regrade.isPending} className="ml-auto rounded-md bg-primary px-2.5 py-1 text-[11.5px] font-bold text-primary-foreground disabled:opacity-50">
+            {regrade.isPending ? "Re-grading…" : "Re-run grading"}
+          </button>
+        )}
+      </div>
+      <div className="mt-2 flex flex-col gap-1.5">
+        {answers.map((a) => {
+          const rr = a.run_results;
+          const ok = rr.status === "graded";
+          const isOpen = open === a.question_id;
+          return (
+            <div key={a.question_id} className="rounded-[9px] border border-border bg-card px-3 py-2">
+              <button type="button" onClick={() => setOpen(isOpen ? null : a.question_id)} className="flex w-full flex-wrap items-center gap-2 text-left">
+                <span className="line-clamp-1 flex-1 text-foreground">{a.prompt}</span>
+                <span className="font-mono text-[11px] text-muted-foreground">{a.language ?? "—"}</span>
+                <span className={cn("rounded-full px-2 py-0.5 text-[10.5px] font-bold", ok ? "bg-primary/[0.1] text-primary" : "bg-[hsl(var(--chart-3))]/[0.12] text-[hsl(var(--chart-3))]")}>
+                  {ok ? `${rr.passed}/${rr.total} tests` : statusLabel[rr.status] ?? rr.status}
+                </span>
+                <span className="font-mono text-foreground">{a.awarded != null ? `${a.awarded}/${a.marks}` : `—/${a.marks}`}</span>
+              </button>
+              {isOpen && (
+                <div className="mt-2 flex flex-col gap-1.5">
+                  {rr.compile_error && <pre className="max-h-32 overflow-auto rounded-md bg-[hsl(150_22%_13%)] p-2 font-mono text-[11px] text-white/85">{rr.compile_error}</pre>}
+                  {rr.error && <div className="text-[11.5px] text-[hsl(var(--chart-3))]">{rr.error}</div>}
+                  {rr.tests.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {rr.tests.map((t) => (
+                        <span key={t.index} title={t.skipped ? "Did not run" : `exit ${t.exit_code ?? "—"} · ${t.time_ms} ms${t.stdout_head ? ` · out: ${t.stdout_head.slice(0, 80)}` : ""}${t.stderr_head ? ` · err: ${t.stderr_head.slice(0, 80)}` : ""}`}
+                          className={cn("rounded-md border px-1.5 py-0.5 font-mono text-[10.5px]", t.skipped ? "border-border text-muted-foreground" : t.passed ? "border-primary/40 bg-primary/[0.08] text-primary" : "border-destructive/40 bg-destructive/[0.08] text-destructive")}>
+                          #{t.index + 1}{t.hidden ? "h" : ""} {t.skipped ? "·" : t.passed ? "✓" : t.timed_out ? "⏱" : "✗"}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <details>
+                    <summary className="cursor-pointer text-[11.5px] text-muted-foreground">Submitted code</summary>
+                    <pre className="mt-1 max-h-64 overflow-auto rounded-md bg-[hsl(150_22%_13%)] p-2 font-mono text-[11px] text-white/85">{a.source || "(empty)"}</pre>
+                  </details>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+

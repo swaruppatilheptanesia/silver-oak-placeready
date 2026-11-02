@@ -116,9 +116,11 @@ class _VoiceInterviewScreenState extends State<VoiceInterviewScreen> {
   // ---------------------------------------------------------------- start/join
 
   Future<void> _begin() async {
-    final mic = await Permission.microphone.request();
+    // On the web the browser asks for the microphone itself when LiveKit opens it (permission_handler
+    // has no web implementation for it).
+    final mic = kIsWeb ? null : await Permission.microphone.request();
     if (!mounted) return;
-    if (!mic.isGranted) {
+    if (mic != null && !mic.isGranted) {
       setState(() => _micDenied = true);
       return;
     }

@@ -2,6 +2,7 @@ import 'package:camera/camera.dart' show XFile;
 import 'package:dio/dio.dart';
 
 import '../mock/assessment_fixtures.dart';
+import 'platform_info.dart';
 
 /// Typed client for the PlaceReady service (/pr/*), layered over the shared PR [Dio] from
 /// `AuthController.prApi.dio`. Maps JSON into the app's existing assessment models so the player
@@ -83,11 +84,30 @@ class PrService {
     return _asmFromJson(Map<String, dynamic>.from(res.data as Map));
   }
 
-  /// Start an attempt; returns the attempt id. `POST /pr/assessments/:id/attempts`.
+  /// Start an attempt; returns the attempt id. `POST /pr/assessments/:id/attempts`. Sends where the
+  /// player runs — a paper with coding questions is refused outside the web app (SR 17).
   Future<String> startAttempt(String assessmentId) async {
-    final res = await _dio.post('/pr/assessments/$assessmentId/attempts');
+    final res = await _dio.post('/pr/assessments/$assessmentId/attempts', data: {'platform': clientPlatform});
     _ensureOk(res);
     return res.data['attempt_id'] as String;
+  }
+
+  /// SR 17 — run a coding / SQL answer against the question's sample tests (+ optional custom stdin)
+  /// while the attempt is open. `POST /pr/assessments/:id/attempts/:aid/run`.
+  Future<CodeRunResultDto> runCode(
+    String assessmentId,
+    String attemptId, {
+    required String questionId,
+    required String language,
+    required String source,
+    String? stdin,
+  }) async {
+    final res = await _dio.post(
+      '/pr/assessments/$assessmentId/attempts/$attemptId/run',
+      data: {'question_id': questionId, 'language': language, 'source': source, 'stdin': ?stdin},
+    );
+    _ensureOk(res);
+    return CodeRunResultDto.fromJson(Map<String, dynamic>.from(res.data as Map));
   }
 
   /// Submit captured answers and get the server-scored result.
@@ -394,6 +414,9 @@ class PrService {
       durationMin: (json['duration_min'] as num?)?.toInt() ?? 20,
       cutoff: (json['cutoff'] as num?)?.toInt() ?? 60,
       maxViolations: ((json['proctoring'] as Map?)?['max_violations'] as num?)?.toInt() ?? 3,
+      webOnly: json['web_only'] == true,
+      webUrl: json['web_url'] as String?,
+      codeRunner: json['code_runner'] == true,
       sections: sections.map((s) {
         final sm = Map<String, dynamic>.from(s as Map);
         final name = (sm['name'] as String?) ?? 'Section';
@@ -438,7 +461,25 @@ class PrService {
       orderItems: _strList(cfg['orderItems']),
       lang: (cfg['lang'] as String?) ?? 'Code',
       tests: (cfg['tests'] as num?)?.toInt() ?? 0,
-      starter: (cfg['starter'] as String?) ?? '',
+      // Legacy single starter string; a new-style coding config carries a per-language MAP here (see `starters`).
+      starter: cfg['starter'] is String ? cfg['starter'] as String : '',
+      // SR 17 — live coding / SQL config (hidden tests + answer keys already removed by the server).
+      languages: _strList(cfg['languages']),
+      starters: cfg['starter'] is Map
+          ? (cfg['starter'] as Map).map((k, v) => MapEntry(k.toString(), v.toString()))
+          : (cfg['starter'] is String && (cfg['starter'] as String).isNotEmpty ? {'_': cfg['starter'] as String} : const <String, String>{}),
+      sampleTests: (cfg['test_cases'] as List?)
+              ?.map((t) {
+                final m = Map<String, dynamic>.from(t as Map);
+                return SampleTest((m['input'] ?? '').toString(), (m['expected_output'] ?? '').toString());
+              })
+              .toList() ??
+          const [],
+      hiddenTests: (cfg['hidden_tests'] as num?)?.toInt() ?? 0,
+      timeLimitSec: (cfg['time_limit_sec'] as num?)?.toInt() ?? 2,
+      schemaSql: cfg['schema_sql'] as String?,
+      showExpected: cfg['show_expected'] == true,
+      expectedOutput: cfg['expected_output'] as String?,
       uploadKind: (cfg['uploadKind'] as String?) ?? 'file',
       uploadHint: (cfg['uploadHint'] as String?) ?? '',
       uploadSample: cfg['uploadSample'] as String?,
@@ -492,6 +533,9 @@ class PrStageDto {
   final String? assessmentId;
   final PrStageInterviewDto? interview; // present on kind=='ai' stages (detail read)
   final PrStageInterviewDto? attempts; // attempt budget on test (assessment-linked) stages (detail read)
+  /// SR 17 — the stage has coding / SQL questions: taken in the web app only (`webUrl`).
+  final bool webOnly;
+  final String? webUrl;
 
   PrStageDto({
     required this.key,
@@ -506,6 +550,8 @@ class PrStageDto {
     this.assessmentId,
     this.interview,
     this.attempts,
+    this.webOnly = false,
+    this.webUrl,
   });
 
   bool get cleared => status == 'passed' || status == 'completed';
@@ -528,6 +574,8 @@ class PrStageDto {
         attempts: j['attempts'] is Map
             ? PrStageInterviewDto.fromJson(Map<String, dynamic>.from(j['attempts'] as Map))
             : null,
+        webOnly: j['web_only'] == true,
+        webUrl: j['web_url'] as String?,
       );
 }
 
@@ -825,6 +873,63 @@ class NotificationPageDto {
   const NotificationPageDto({required this.items, required this.unread});
 }
 
+/// SR 17 — one sample test's outcome from a "Run".
+class CodeTestRunDto {
+  final int index;
+  final String input;
+  final String? expected;
+  final String stdout;
+  final String stderr;
+  final bool passed;
+  final bool timedOut;
+  final int timeMs;
+  const CodeTestRunDto({required this.index, required this.input, this.expected, required this.stdout, required this.stderr, required this.passed, required this.timedOut, required this.timeMs});
+  factory CodeTestRunDto.fromJson(Map<String, dynamic> j) => CodeTestRunDto(
+        index: (j['index'] as num?)?.toInt() ?? 0,
+        input: (j['input'] ?? '').toString(),
+        expected: j['expected'] as String?,
+        stdout: (j['stdout'] ?? '').toString(),
+        stderr: (j['stderr'] ?? '').toString(),
+        passed: j['passed'] == true,
+        timedOut: j['timed_out'] == true,
+        timeMs: (j['time_ms'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// SR 17 — the custom-input run's outcome.
+class CodeCustomRunDto {
+  final String stdout;
+  final String stderr;
+  final int? exitCode;
+  final bool timedOut;
+  final int timeMs;
+  const CodeCustomRunDto({required this.stdout, required this.stderr, this.exitCode, required this.timedOut, required this.timeMs});
+  factory CodeCustomRunDto.fromJson(Map<String, dynamic> j) => CodeCustomRunDto(
+        stdout: (j['stdout'] ?? '').toString(),
+        stderr: (j['stderr'] ?? '').toString(),
+        exitCode: (j['exit_code'] as num?)?.toInt(),
+        timedOut: j['timed_out'] == true,
+        timeMs: (j['time_ms'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// SR 17 — reply to `POST …/run`: sample tests (visible only) + optional custom run + runs left this minute.
+class CodeRunResultDto {
+  final String language;
+  final String? compileError;
+  final List<CodeTestRunDto> tests;
+  final CodeCustomRunDto? custom;
+  final int runsLeft;
+  const CodeRunResultDto({required this.language, this.compileError, required this.tests, this.custom, required this.runsLeft});
+  factory CodeRunResultDto.fromJson(Map<String, dynamic> j) => CodeRunResultDto(
+        language: (j['language'] as String?) ?? '',
+        compileError: j['compile_error'] as String?,
+        tests: ((j['tests'] as List?) ?? const []).map((t) => CodeTestRunDto.fromJson(Map<String, dynamic>.from(t as Map))).toList(),
+        custom: j['custom'] is Map ? CodeCustomRunDto.fromJson(Map<String, dynamic>.from(j['custom'] as Map)) : null,
+        runsLeft: (j['runs_left'] as num?)?.toInt() ?? 0,
+      );
+}
+
 /// Server reply to a proctoring event (SR 39).
 class ViolationAck {
   final int count;
@@ -1046,6 +1151,9 @@ class PracticeTestDto {
   final int durationMin;
   final int cutoff;
   final int questionCount;
+  /// SR 17 — coding / SQL practice tests are taken in the web app only.
+  final bool webOnly;
+  final String? webUrl;
 
   PracticeTestDto({
     required this.id,
@@ -1054,6 +1162,8 @@ class PracticeTestDto {
     required this.durationMin,
     required this.cutoff,
     required this.questionCount,
+    this.webOnly = false,
+    this.webUrl,
   });
 
   factory PracticeTestDto.fromJson(Map<String, dynamic> j) => PracticeTestDto(
@@ -1063,6 +1173,8 @@ class PracticeTestDto {
         durationMin: (j['duration_min'] as num?)?.toInt() ?? 0,
         cutoff: (j['cutoff'] as num?)?.toInt() ?? 0,
         questionCount: (j['question_count'] as num?)?.toInt() ?? 0,
+        webOnly: j['web_only'] == true,
+        webUrl: j['web_url'] as String?,
       );
 }
 

@@ -12,7 +12,8 @@
  *    remaining slots are filled at random by the module's difficulty mix (applied within each bank).
  *
  * Auto-gradable question types that carry a usable answer key are drawn (single / multi / short
- * families). When the module's "Auto-graded questions only" toggle is OFF (`auto_only: false`), written
+ * families, plus coding / SQL questions with test cases — SR 17, graded by the code runner on submit).
+ * When the module's "Auto-graded questions only" toggle is OFF (`auto_only: false`), written
  * questions (long-answer family, catalog evaluation `manual`) join the pool too: they are stored with
  * `eval: 'manual'`, deferred to review on submit, and scored in the drive's Grading tab.
  *
@@ -22,7 +23,8 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { logger } from '../../config/logger';
-import { getQuestionType } from '../pr-question-banks/question-type-catalog';
+import { CODE_TYPE_KEYS, getQuestionType } from '../pr-question-banks/question-type-catalog';
+import { codingConfigGradable, normalizeCodingConfig, normalizeSqlConfig, sqlConfigGradable } from '../../shared/code-config';
 import { skillNameMap } from '../pr-skills/pr-skill.service';
 
 export type BankSource = { bank_id: string; num_questions: number };
@@ -135,7 +137,62 @@ function toPaperQuestion(q: BankQuestion, allowManual: boolean): PaperQuestion |
     if (!answer || answer === '?') return null;
     return { ...base, family: 'short', config: { difficulty, answerKey: answer } };
   }
-  return null; // match / order / code / sql / passage / rating — not reliably auto-scored yet
+  // SR 17 — coding / SQL questions need test cases (resp. schema + expected output) to be auto-graded;
+  // legacy rows without them are left out (the supply check reports it).
+  if (type.family === 'code') {
+    const cfg = normalizeCodingConfig(q.correct);
+    if (!codingConfigGradable(cfg)) return null;
+    return { ...base, family: 'code', config: { difficulty, ...cfg } };
+  }
+  if (type.family === 'sql') {
+    const cfg = normalizeSqlConfig(q.correct);
+    if (!sqlConfigGradable(cfg)) return null;
+    return { ...base, family: 'sql', config: { difficulty, ...cfg } };
+  }
+  return null; // match / order / passage / rating — not reliably auto-scored yet
+}
+
+// ---------------------------------------------------------------------------
+// SR 17 — "web only": a stage whose questions include coding / SQL can only be taken in the web app.
+// ---------------------------------------------------------------------------
+
+/** Bank ids (of the given ones) holding at least one runnable coding / SQL question. */
+export async function bankIdsWithCode(tenantId: string, bankIds: string[]): Promise<Set<string>> {
+  const ids = Array.from(new Set(bankIds));
+  if (!ids.length) return new Set();
+  const rows = await prisma.prQuestion.findMany({
+    where: { tenant_id: tenantId, bank_id: { in: ids }, question_type_key: { in: [...CODE_TYPE_KEYS] } },
+    distinct: ['bank_id'],
+    select: { bank_id: true },
+  });
+  return new Set(rows.map((r) => r.bank_id));
+}
+
+/** Paper (assessment) ids (of the given ones) holding at least one coding / SQL question. */
+export async function paperIdsWithCode(assessmentIds: string[]): Promise<Set<string>> {
+  const ids = Array.from(new Set(assessmentIds));
+  if (!ids.length) return new Set();
+  const rows = await prisma.prAssessmentQuestion.findMany({
+    where: { assessment_id: { in: ids }, family: { in: ['code', 'sql'] } },
+    distinct: ['assessment_id'],
+    select: { assessment_id: true },
+  });
+  return new Set(rows.map((r) => r.assessment_id));
+}
+
+/**
+ * Whether a stage is web-only. The built paper is authoritative; before a paper exists the module's
+ * banks decide (a bank with any coding / SQL question makes the stage web-only).
+ */
+export function moduleWebOnly(
+  m: { kind: string; bank_sources: Prisma.JsonValue; bank_id: string | null; num_questions: number | null },
+  paperId: string | null | undefined,
+  codePapers: Set<string>,
+  codeBanks: Set<string>,
+): boolean {
+  if (m.kind !== 'auto') return false;
+  if (paperId) return codePapers.has(paperId);
+  return moduleBankSources(m).some((s) => codeBanks.has(s.bank_id));
 }
 
 function shuffle<T>(xs: T[]): T[] {
@@ -176,7 +233,7 @@ function planSection(questions: BankQuestion[], count: number, mix: Mix, autoOnl
   }
   if (unusableMandatory) {
     issues.push(
-      `${plural(unusableMandatory, 'mandatory question')} can't be used${autoOnly ? ' (written answers while "Auto-graded only" is ON, or missing an answer key)' : ' (missing an answer key or unsupported type)'}`,
+      `${plural(unusableMandatory, 'mandatory question')} can't be used${autoOnly ? ' (written answers while "Auto-graded only" is ON, or missing an answer key / test cases)' : ' (missing an answer key / test cases, or unsupported type)'}`,
     );
   }
   if (mandatory.length > count) {

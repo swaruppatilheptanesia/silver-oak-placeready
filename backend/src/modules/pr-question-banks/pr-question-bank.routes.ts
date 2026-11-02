@@ -13,6 +13,7 @@ import {
   mandatoryOrderSchema,
   bankIdParamSchema,
   questionIdParamSchema,
+  codeRunSchema,
 } from './pr-question-bank.schema';
 
 // Mounted at /api/pr — owns /question-types, /question-banks(/:id[/questions|/bulk-import]) and /questions/:questionId.
@@ -20,6 +21,10 @@ const router = Router();
 
 // Read-only question-type catalog (reference data).
 router.get('/question-types', requirePermission('pr_question_banks', 'view'), ctrl.questionTypes);
+
+// SR 17 — code runner: languages the runner can execute, and a staff run (fill expected outputs).
+router.get('/code-languages', requirePermission('pr_question_banks', 'view'), ctrl.codeLanguages);
+router.post('/code-run', requirePermission('pr_question_banks', 'create'), validate(codeRunSchema), ctrl.codeRun);
 
 // Banks
 router.get('/question-banks', requirePermission('pr_question_banks', 'view'), validate(queryBanksSchema, 'query'), ctrl.listBanks);

@@ -73,6 +73,21 @@ export const env = {
   firebaseServiceAccountPath: process.env.FIREBASE_SERVICE_ACCOUNT_PATH || '',
   firebaseServiceAccountJson: process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '',
   aiDocsDir: process.env.PR_AI_DOCS_DIR || path.resolve(projectRoot, 'uploads', 'pr-ai-docs'),
+  // SR 17 — coding tests. Self-hosted code runner (Piston: http://127.0.0.1:2000). Empty = coding questions
+  // can't run or be auto-graded (they fall to manual review) and the student "Run" button is disabled.
+  codeRunnerUrl: process.env.PR_CODE_RUNNER_URL || '',
+  codeRunnerKind: process.env.PR_CODE_RUNNER_KIND || 'piston',
+  // SR 17 — hosted runner (kind=onlinecompiler): API key + max tests per judged request (Free plan = 8).
+  codeRunnerKey: process.env.PR_CODE_RUNNER_KEY || '',
+  codeRunnerBatch: parseInt(process.env.PR_CODE_RUNNER_BATCH || '8', 10),
+  // Optional overrides of the hosted runner's compiler ids, e.g. {"python":"python-3.15"} when a version rolls.
+  codeRunnerCompilers: process.env.PR_CODE_RUNNER_COMPILERS || '',
+  codeRunnerTimeoutMs: parseInt(process.env.PR_CODE_RUNNER_TIMEOUT_MS || '30000', 10),
+  codeRunPerMin: parseInt(process.env.PR_CODE_RUN_PER_MIN || '20', 10),
+  codeGradeBudgetMs: parseInt(process.env.PR_CODE_GRADE_BUDGET_MS || '60000', 10),
+  // Where students take coding tests (the Flutter web build, served from this backend at /app by default).
+  // Returned to the mobile app as the "Open on web" link for web-only stages.
+  studentWebUrl: process.env.PR_STUDENT_WEB_URL || '',
   rateLimitWindowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS || '900000', 10),
   rateLimitMaxRequests: parseInt(
     process.env.RATE_LIMIT_MAX_REQUESTS || (process.env.NODE_ENV === 'development' ? '10000' : '100'),

@@ -1,0 +1,10 @@
+# language=version — installed by install-runtimes.sh via Piston's package API (POST /api/v2/packages).
+# Versions come from the Piston package index (https://github.com/engineer-man/piston/releases/download/pkgs/index).
+# Backend language ids → Piston runtimes: python→python, c/cpp→gcc, java→java, javascript→node, csharp→dotnet, go→go, sql→sqlite3.
+python=3.12.0
+gcc=10.2.0
+java=15.0.2
+node=20.11.1
+dotnet=5.0.201
+go=1.16.2
+sqlite3=3.36.0

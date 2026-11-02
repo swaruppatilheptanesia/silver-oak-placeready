@@ -1,8 +1,10 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../core/auth.dart';
 import '../core/pr_service.dart';
 import '../core/video_launcher.dart';
+import '../core/web_link.dart';
 import '../mock/assessment_fixtures.dart' show StageStatus, FbReport;
 import '../theme.dart';
 import '../widgets/pr_widgets.dart';
@@ -290,16 +292,20 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
     // player; others fall back to the practice screens. Passed/completed graded stages are terminal.
     String? ctaText;
     VoidCallback? cta;
+    // SR 17 — a stage with coding / SQL questions is taken in the web app; the phone only links there.
+    final webOnlyHere = s.webOnly && !kIsWeb && s.kind != 'ai';
     if (!locked) {
       if (status == StageStatus.readonly) {
         ctaText = 'View feedback';
         cta = _openGdFeedback;
-      } else if (status == StageStatus.notStarted) {
-        ctaText = 'Start';
-        cta = () => _launch(context, s);
-      } else if (retake) {
-        ctaText = 'Retake';
-        cta = () => _launch(context, s);
+      } else if (status == StageStatus.notStarted || retake) {
+        if (webOnlyHere) {
+          ctaText = 'Open on web';
+          cta = () => openStudentWeb(context, s.webUrl);
+        } else {
+          ctaText = status == StageStatus.notStarted ? 'Start' : 'Retake';
+          cta = () => _launch(context, s);
+        }
       }
     }
 
@@ -326,6 +332,10 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
             if (reason != null) ...[
               const SizedBox(height: 7),
               Row(children: [const Icon(Icons.lock_outline, size: 12, color: PRColors.muted), const SizedBox(width: 5), Flexible(child: Text(reason, style: const TextStyle(fontSize: 11.5, color: PRColors.muted)))]),
+            ],
+            if (webOnlyHere) ...[
+              const SizedBox(height: 7),
+              const Row(children: [Icon(Icons.laptop_mac, size: 12, color: PRColors.accentFg), SizedBox(width: 5), Flexible(child: Text('Available on web only', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: PRColors.accentFg)))]),
             ],
           ])),
           if (cta != null) ...[
@@ -356,6 +366,10 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
   /// a not-yet-configured stage) can't be self-taken in the app — show an honest message rather than a
   /// fake test.
   Future<void> _launch(BuildContext context, PrStageDto s) async {
+    if (s.webOnly && !kIsWeb && s.kind != 'ai') {
+      await openStudentWeb(context, s.webUrl); // SR 17 — never open a coding paper on the phone
+      return;
+    }
     if (s.assessmentId != null) {
       await Navigator.push(
         context,
