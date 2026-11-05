@@ -10,6 +10,10 @@ services:
     platform: linux/amd64
     restart: unless-stopped
     privileged: true            # Piston needs it for its per-job isolation (cgroups, user namespaces)
+    # Hard cap for the whole container, so student code can't starve other apps or push the host into swap.
+    # Override with PISTON_MEM_LIMIT in the shell (or infra/piston/.env).
+    mem_limit: ${PISTON_MEM_LIMIT:-3g}
+    memswap_limit: ${PISTON_MEM_LIMIT:-3g}
     ports:
       - "${PISTON_BIND:-127.0.0.1}:${PISTON_PORT:-2000}:2000"
     volumes:

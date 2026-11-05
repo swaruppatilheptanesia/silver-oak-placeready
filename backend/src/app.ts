@@ -31,6 +31,10 @@ import path from 'path';
 
 const app = express();
 
+// One proxy (nginx) sits in front in production. Without this, every client looks like 127.0.0.1 and
+// express-rate-limit puts all users in one bucket.
+app.set('trust proxy', 1);
+
 // Request logging
 app.use(
   pinoHttp({
