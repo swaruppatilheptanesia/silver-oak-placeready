@@ -6,10 +6,11 @@ import '../core/test_proctor.dart';
 import '../mock/assessment_fixtures.dart';
 import '../theme.dart';
 import '../widgets/code_question_editor.dart';
+import '../widgets/ui.dart' show Pressable;
 
 /// Shared building blocks for the graded-assessment journey screens:
 /// the multi-format question renderer, the score ring, the per-question
-/// evaluation pill and the 5-tier band helpers. Kept out of pr_widgets.dart
+/// evaluation pill and the 5-tier band helpers. Kept out of ui.dart
 /// (owned elsewhere) but built purely on PRColors / PR tokens.
 
 // ---- editor / code surface tones (prototype's near-black green editor) ----
@@ -38,10 +39,10 @@ Color bandColorFor(int pct) => pct >= 76
             ? _developingAmber
             : PRColors.secondary;
 
-Color evalColor(QEval ev) => switch (ev) {
-      QEval.auto => PRColors.primary,
-      QEval.ai => PRColors.secondary,
-      QEval.manual => PRColors.chart3,
+Color evalColor(QEval ev, [PrTokens? pr]) => switch (ev) {
+      QEval.auto => pr?.priText ?? PRColors.primary,
+      QEval.ai => pr?.violet ?? PRColors.secondary,
+      QEval.manual => pr?.amberText ?? PRColors.chart3,
     };
 
 /// Per-question evaluation pill (Auto-scored / AI-evaluated / Manual review).
@@ -51,12 +52,11 @@ class EvalPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final label = evalMeta(ev).$1;
-    final c = evalColor(ev);
+    final c = evalColor(ev, context.pr);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(color: c.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(999)),
-      child: Text(label.toUpperCase(),
-          style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, letterSpacing: 0.3, color: c)),
+      child: Text(label, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: c)),
     );
   }
 }
@@ -76,12 +76,12 @@ class ScoreRing extends StatelessWidget {
       width: size,
       height: size,
       child: CustomPaint(
-        painter: _RingPaint(pct / 100, color, size * 0.083),
+        painter: _RingPaint(pct / 100, color, size * 0.083, context.pr.surface2),
         child: Center(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text(centerText ?? '$pct%', style: PR.mono(size * 0.26)),
+            Text(centerText ?? '$pct%', style: PR.mono(size * 0.26, color: context.pr.ink)),
             const SizedBox(height: 2),
-            Text(sub, style: TextStyle(fontSize: size * 0.08, color: PRColors.muted)),
+            Text(sub, style: TextStyle(fontSize: size * 0.08, color: context.pr.ink3)),
           ]),
         ),
       ),
@@ -93,7 +93,8 @@ class _RingPaint extends CustomPainter {
   final double pct;
   final Color color;
   final double stroke;
-  _RingPaint(this.pct, this.color, this.stroke);
+  final Color track;
+  _RingPaint(this.pct, this.color, this.stroke, this.track);
   @override
   void paint(Canvas canvas, Size size) {
     final center = (Offset.zero & size).center;
@@ -101,7 +102,7 @@ class _RingPaint extends CustomPainter {
     canvas.drawCircle(center, radius, Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = stroke
-      ..color = PRColors.muted.withValues(alpha: 0.28));
+      ..color = track);
     canvas.drawArc(Rect.fromCircle(center: center, radius: radius), -math.pi / 2, 2 * math.pi * pct.clamp(0, 1), false,
         Paint()
           ..style = PaintingStyle.stroke
@@ -111,7 +112,7 @@ class _RingPaint extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_RingPaint old) => old.pct != pct || old.color != color;
+  bool shouldRepaint(_RingPaint old) => old.pct != pct || old.color != color || old.track != track;
 }
 
 /// Renders any question family. `resp` is the current per-question answer map;
@@ -126,11 +127,23 @@ class QuestionRenderer extends StatelessWidget {
   final Future<CodeRunResultDto> Function(AItem q, String language, String source, String? stdin)? onRunCode;
   const QuestionRenderer({super.key, required this.q, required this.resp, required this.onSet, this.onPasteBlocked, this.onRunCode});
 
-  /// Paste is disabled in every typed answer: no clipboard toolbar + large-insert guard (SR 39).
+  @override
+  Widget build(BuildContext context) => _QR(q, resp, onSet, onPasteBlocked, onRunCode, context.pr).build();
+}
+
+/// Builds one question family against the theme tokens (dark mode aware).
+class _QR {
+  final AItem q;
+  final Map<String, dynamic> resp;
+  final void Function(Map<String, dynamic> patch) onSet;
+  final VoidCallback? onPasteBlocked;
+  final Future<CodeRunResultDto> Function(AItem q, String language, String source, String? stdin)? onRunCode;
+  final PrTokens pr;
+  _QR(this.q, this.resp, this.onSet, this.onPasteBlocked, this.onRunCode, this.pr);
+
   List<TextInputFormatter> get _noPaste => [PasteGuardFormatter(onBlocked: onPasteBlocked)];
 
-  @override
-  Widget build(BuildContext context) {
+  Widget build() {
     return switch (q.fam) {
       QFamily.single => _single(),
       QFamily.multi => _multi(),
@@ -150,47 +163,15 @@ class QuestionRenderer extends StatelessWidget {
   }
 
   // ---- shared bits ----
-  Widget _optionRow(String label, bool sel, VoidCallback onTap, {bool check = false}) => InkWell(
-        borderRadius: BorderRadius.circular(11),
+  Widget _optionRow(String label, bool sel, VoidCallback onTap, {bool check = false, int index = 0}) => _OptionRow(
+        label: label,
+        letter: String.fromCharCode(65 + (index % 26)),
+        selected: sel,
+        multi: check,
         onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color: sel ? PRColors.primary.withValues(alpha: 0.07) : PRColors.card,
-            border: Border.all(color: sel ? PRColors.primary : PRColors.border, width: 1.5),
-            borderRadius: BorderRadius.circular(11),
-          ),
-          child: Row(children: [
-            Container(
-              width: 22,
-              height: 22,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                shape: check ? BoxShape.rectangle : BoxShape.circle,
-                borderRadius: check ? BorderRadius.circular(6) : null,
-                border: Border.all(color: sel ? PRColors.primary : PRColors.border, width: 1.5),
-                color: sel ? PRColors.primary : Colors.transparent,
-              ),
-              child: sel
-                  ? Container(width: 8, height: 8, decoration: BoxDecoration(color: Colors.white, shape: check ? BoxShape.rectangle : BoxShape.circle, borderRadius: check ? BorderRadius.circular(2) : null))
-                  : null,
-            ),
-            const SizedBox(width: 11),
-            Expanded(child: Text(label, style: const TextStyle(fontSize: 13.5, color: PRColors.foreground))),
-          ]),
-        ),
       );
 
-  InputDecoration _dec(String? hint) => InputDecoration(
-        hintText: hint,
-        isDense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        filled: true,
-        fillColor: PRColors.card,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(11), borderSide: const BorderSide(color: PRColors.border)),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(11), borderSide: const BorderSide(color: PRColors.border)),
-        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(11), borderSide: const BorderSide(color: PRColors.primary, width: 1.5)),
-      );
+  InputDecoration _dec(String? hint) => InputDecoration(hintText: hint); // themed by buildTheme()
 
   // ---- families ----
   Widget _single() {
@@ -204,8 +185,8 @@ class QuestionRenderer extends StatelessWidget {
     }
     return Column(children: [
       for (int i = 0; i < q.options.length; i++) ...[
-        _optionRow(q.options[i], resp['v'] == i, () => onSet({'v': i})),
-        if (i < q.options.length - 1) const SizedBox(height: 9),
+        _optionRow(q.options[i], resp['v'] == i, () => onSet({'v': i}), index: i),
+        if (i < q.options.length - 1) const SizedBox(height: 10),
       ],
     ]);
   }
@@ -218,8 +199,8 @@ class QuestionRenderer extends StatelessWidget {
           final a = List<int>.from(arr);
           a.contains(i) ? a.remove(i) : a.add(i);
           onSet({'multi': a});
-        }, check: true),
-        if (i < q.options.length - 1) const SizedBox(height: 9),
+        }, check: true, index: i),
+        if (i < q.options.length - 1) const SizedBox(height: 10),
       ],
     ]);
   }
@@ -236,11 +217,11 @@ class QuestionRenderer extends StatelessWidget {
         const SizedBox(height: 12),
       ],
       if (q.blank != null) ...[
-        Text(q.blank!, style: const TextStyle(fontSize: 15, color: PRColors.foreground, height: 1.7)),
+        Text(q.blank!, style: TextStyle(fontSize: 15, color: pr.ink, height: 1.7)),
         const SizedBox(height: 13),
       ],
       Row(children: [
-        if (q.suffix != null) ...[Text(q.suffix!, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: PRColors.muted)), const SizedBox(width: 10)],
+        if (q.suffix != null) ...[Text(q.suffix!, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: pr.ink3)), const SizedBox(width: 10)],
         Expanded(
           child: TextFormField(
             initialValue: resp['v'] as String?,
@@ -261,8 +242,8 @@ class QuestionRenderer extends StatelessWidget {
       if (q.scenario != null) ...[
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
-          decoration: BoxDecoration(color: PRColors.accent, border: Border.all(color: PRColors.border), borderRadius: BorderRadius.circular(11)),
-          child: Text(q.scenario!, style: const TextStyle(fontSize: 13, color: PRColors.accentFg, height: 1.55)),
+          decoration: BoxDecoration(color: pr.priSoft, border: Border.all(color: pr.line2), borderRadius: BorderRadius.circular(11)),
+          child: Text(q.scenario!, style: TextStyle(fontSize: 13, color: pr.priText, height: 1.55)),
         ),
         const SizedBox(height: 12),
       ],
@@ -277,17 +258,17 @@ class QuestionRenderer extends StatelessWidget {
         onChanged: (v) => onSet({'v': v}),
       ),
       const SizedBox(height: 6),
-      Align(alignment: Alignment.centerRight, child: Text('$words words', style: const TextStyle(fontSize: 11, color: PRColors.muted))),
+      Align(alignment: Alignment.centerRight, child: Text('$words words', style: TextStyle(fontSize: 11, color: pr.ink3))),
     ]);
   }
 
   Widget _figure(String kind) => Container(
         width: 260,
         height: 120,
-        decoration: BoxDecoration(color: PRColors.card, border: Border.all(color: PRColors.border), borderRadius: BorderRadius.circular(10)),
+        decoration: BoxDecoration(color: pr.surface, border: Border.all(color: pr.line2), borderRadius: BorderRadius.circular(10)),
         child: kind == 'bars'
             ? CustomPaint(painter: _BarsPaint())
-            : Center(child: Text(kind == 'flow' ? 'Start → x = 5 → Print x → End' : 'Labelled diagram', style: PR.mono(11, weight: FontWeight.w400, color: PRColors.accentFg))),
+            : Center(child: Text(kind == 'flow' ? 'Start → x = 5 → Print x → End' : 'Labelled diagram', style: PR.mono(11, weight: FontWeight.w400, color: pr.priText))),
       );
 
   Widget _match() {
@@ -298,11 +279,11 @@ class QuestionRenderer extends StatelessWidget {
           Expanded(
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
-              decoration: BoxDecoration(color: PRColors.card, border: Border.all(color: PRColors.border, width: 1.5), borderRadius: BorderRadius.circular(10)),
-              child: Text(q.left[i], style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: PRColors.foreground)),
+              decoration: BoxDecoration(color: pr.surface, border: Border.all(color: pr.line2, width: 1.5), borderRadius: BorderRadius.circular(10)),
+              child: Text(q.left[i], style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: pr.ink)),
             ),
           ),
-          const Padding(padding: EdgeInsets.symmetric(horizontal: 8), child: Text('→', style: TextStyle(color: PRColors.muted))),
+          Padding(padding: EdgeInsets.symmetric(horizontal: 8), child: Text('→', style: TextStyle(color: pr.ink3))),
           Expanded(
             flex: 2,
             child: DropdownButtonFormField<String>(
@@ -339,11 +320,11 @@ class QuestionRenderer extends StatelessWidget {
       for (int i = 0; i < items.length; i++) ...[
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(color: PRColors.card, border: Border.all(color: PRColors.border, width: 1.5), borderRadius: BorderRadius.circular(11)),
+          decoration: BoxDecoration(color: pr.surface, border: Border.all(color: pr.line2, width: 1.5), borderRadius: BorderRadius.circular(11)),
           child: Row(children: [
-            Container(width: 26, height: 26, alignment: Alignment.center, decoration: BoxDecoration(color: PRColors.accent, borderRadius: BorderRadius.circular(8)), child: Text('${i + 1}', style: PR.mono(12, color: PRColors.accentFg))),
+            Container(width: 26, height: 26, alignment: Alignment.center, decoration: BoxDecoration(color: pr.priSoft, borderRadius: BorderRadius.circular(8)), child: Text('${i + 1}', style: PR.mono(12, color: pr.priText))),
             const SizedBox(width: 11),
-            Expanded(child: Text(items[i], style: const TextStyle(fontSize: 13.5, color: PRColors.foreground))),
+            Expanded(child: Text(items[i], style: TextStyle(fontSize: 13.5, color: pr.ink))),
             _iconBtn(Icons.keyboard_arrow_up, () => move(i, -1)),
             const SizedBox(width: 6),
             _iconBtn(Icons.keyboard_arrow_down, () => move(i, 1)),
@@ -357,7 +338,7 @@ class QuestionRenderer extends StatelessWidget {
   Widget _iconBtn(IconData icon, VoidCallback onTap) => InkWell(
         borderRadius: BorderRadius.circular(8),
         onTap: onTap,
-        child: Container(width: 32, height: 32, alignment: Alignment.center, decoration: BoxDecoration(color: PRColors.card, border: Border.all(color: PRColors.border), borderRadius: BorderRadius.circular(8)), child: Icon(icon, size: 18, color: PRColors.foreground)),
+        child: Container(width: 32, height: 32, alignment: Alignment.center, decoration: BoxDecoration(color: pr.surface, border: Border.all(color: pr.line2), borderRadius: BorderRadius.circular(8)), child: Icon(icon, size: 18, color: pr.ink)),
       );
 
   /// Coding / SQL (SR 17): syntax-highlighted editor, language picker, Run against sample tests.
@@ -379,15 +360,15 @@ class QuestionRenderer extends StatelessWidget {
         constraints: const BoxConstraints(minHeight: 150),
         padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(
-          color: file != null ? PRColors.primary.withValues(alpha: 0.06) : PRColors.card,
+          color: file != null ? pr.priSoft : pr.surface,
           borderRadius: BorderRadius.circular(13),
         ),
-        foregroundDecoration: _DashBorder(color: file != null ? PRColors.primary : PRColors.border, radius: 13),
+        foregroundDecoration: _DashBorder(color: file != null ? pr.pri : pr.line2, radius: 13),
         child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-          Icon(file != null ? Icons.check_circle : Icons.upload_file, size: 26, color: file != null ? PRColors.primary : PRColors.muted),
+          Icon(file != null ? Icons.check_circle : Icons.upload_file, size: 26, color: file != null ? pr.pri : pr.ink3),
           const SizedBox(height: 10),
-          Text(file ?? 'Drop your ${q.uploadKind} here or tap to browse', style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: PRColors.foreground), textAlign: TextAlign.center),
-          if (q.uploadHint.isNotEmpty) ...[const SizedBox(height: 5), Text(q.uploadHint, style: const TextStyle(fontSize: 11.5, color: PRColors.muted))],
+          Text(file ?? 'Drop your ${q.uploadKind} here or tap to browse', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: pr.ink), textAlign: TextAlign.center),
+          if (q.uploadHint.isNotEmpty) ...[const SizedBox(height: 5), Text(q.uploadHint, style: TextStyle(fontSize: 11.5, color: pr.ink3))],
         ]),
       ),
     );
@@ -396,23 +377,23 @@ class QuestionRenderer extends StatelessWidget {
   Widget _record() {
     final on = resp['rec'] == true;
     return Column(children: [
-      Text('${q.uploadKind == 'video' ? 'Camera + mic' : 'Microphone'} · up to ${q.recordLimit}', style: const TextStyle(fontSize: 12, color: PRColors.muted)),
+      Text('${q.uploadKind == 'video' ? 'Camera + mic' : 'Microphone'} · up to ${q.recordLimit}', style: TextStyle(fontSize: 12, color: pr.ink3)),
       const SizedBox(height: 13),
       InkWell(
         borderRadius: BorderRadius.circular(999),
         onTap: () => onSet({'rec': !on}),
-        child: Container(width: 80, height: 80, alignment: Alignment.center, decoration: BoxDecoration(shape: BoxShape.circle, color: on ? PRColors.destructive : PRColors.primary, boxShadow: PR.shadowMd), child: Icon(q.uploadKind == 'video' ? Icons.videocam : Icons.mic, size: 30, color: Colors.white)),
+        child: Container(width: 80, height: 80, alignment: Alignment.center, decoration: BoxDecoration(shape: BoxShape.circle, color: on ? pr.red : pr.pri, boxShadow: PR.shadowMd), child: Icon(q.uploadKind == 'video' ? Icons.videocam : Icons.mic, size: 30, color: Colors.white)),
       ),
       const SizedBox(height: 13),
-      Text(on ? '● 00:07 recording…' : '00:00', style: PR.mono(15, color: on ? PRColors.destructive : PRColors.muted)),
+      Text(on ? '● 00:07 recording…' : '00:00', style: PR.mono(15, color: on ? pr.red : pr.ink3)),
       const SizedBox(height: 10),
-      if (on) _waveBars() else Text(q.ev == QEval.ai ? 'AI transcribes & scores fluency, confidence and content' : 'Recording stored for review', style: const TextStyle(fontSize: 11.5, color: PRColors.muted)),
+      if (on) _waveBars() else Text(q.ev == QEval.ai ? 'AI transcribes & scores fluency, confidence and content' : 'Recording stored for review', style: TextStyle(fontSize: 11.5, color: pr.ink3)),
     ]);
   }
 
   Widget _waveBars() => Row(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.end, children: [
         for (final h in const <double>[6, 14, 22, 12, 18, 9, 20, 13, 7, 16, 10, 19])
-          Padding(padding: const EdgeInsets.symmetric(horizontal: 1.5), child: Container(width: 4, height: h, decoration: BoxDecoration(color: PRColors.primary, borderRadius: BorderRadius.circular(2)))),
+          Padding(padding: const EdgeInsets.symmetric(horizontal: 1.5), child: Container(width: 4, height: h, decoration: BoxDecoration(color: pr.pri, borderRadius: BorderRadius.circular(2)))),
       ]);
 
   Widget _dragdrop() {
@@ -423,14 +404,14 @@ class QuestionRenderer extends StatelessWidget {
         for (final l in q.ddLabels)
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
-            decoration: BoxDecoration(color: used.contains(l) ? PRColors.muted.withValues(alpha: 0.2) : PRColors.accent, border: Border.all(color: PRColors.border, width: 1.5), borderRadius: BorderRadius.circular(999)),
-            child: Text(l, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: used.contains(l) ? PRColors.muted : PRColors.accentFg)),
+            decoration: BoxDecoration(color: used.contains(l) ? pr.surface2 : pr.priSoft, border: Border.all(color: pr.line2, width: 1.5), borderRadius: BorderRadius.circular(999)),
+            child: Text(l, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: used.contains(l) ? pr.ink3 : pr.priText)),
           ),
       ]),
       const SizedBox(height: 14),
       for (int i = 0; i < q.ddTargets.length; i++) ...[
         Row(children: [
-          Expanded(child: Text(q.ddTargets[i], style: const TextStyle(fontSize: 13, color: PRColors.foreground))),
+          Expanded(child: Text(q.ddTargets[i], style: TextStyle(fontSize: 13, color: pr.ink))),
           const SizedBox(width: 12),
           Expanded(
             child: DropdownButtonFormField<String>(
@@ -454,7 +435,7 @@ class QuestionRenderer extends StatelessWidget {
   Widget _hotspot() {
     final picked = resp['spot'] as int?;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text('Click the correct area', style: const TextStyle(fontSize: 12.5, color: PRColors.muted)),
+      Text('Click the correct area', style: TextStyle(fontSize: 12.5, color: pr.ink3)),
       const SizedBox(height: 10),
       LayoutBuilder(builder: (context, c) {
         final w = c.maxWidth;
@@ -463,7 +444,7 @@ class QuestionRenderer extends StatelessWidget {
           width: w,
           height: h,
           child: Stack(children: [
-            Container(decoration: BoxDecoration(color: PRColors.accent.withValues(alpha: 0.4), border: Border.all(color: PRColors.border), borderRadius: BorderRadius.circular(12))),
+            Container(decoration: BoxDecoration(color: pr.surface2, border: Border.all(color: pr.line2), borderRadius: BorderRadius.circular(12))),
             for (int i = 0; i < q.regions.length; i++)
               Positioned(
                 left: q.regions[i].x / 360 * w,
@@ -474,8 +455,8 @@ class QuestionRenderer extends StatelessWidget {
                   onTap: () => onSet({'spot': i}),
                   child: Container(
                     alignment: Alignment.center,
-                    decoration: BoxDecoration(color: picked == i ? PRColors.primary.withValues(alpha: 0.22) : PRColors.card, border: Border.all(color: picked == i ? PRColors.primary : PRColors.border, width: picked == i ? 2 : 1.2), borderRadius: BorderRadius.circular(8)),
-                    child: Text(q.regions[i].label, style: TextStyle(fontSize: 11, color: picked == i ? PRColors.primary : PRColors.muted)),
+                    decoration: BoxDecoration(color: picked == i ? pr.priSoft : pr.surface, border: Border.all(color: picked == i ? pr.pri : pr.line2, width: picked == i ? 2 : 1.2), borderRadius: BorderRadius.circular(8)),
+                    child: Text(q.regions[i].label, style: TextStyle(fontSize: 11, color: picked == i ? pr.pri : pr.ink3)),
                   ),
                 ),
               ),
@@ -490,7 +471,7 @@ class QuestionRenderer extends StatelessWidget {
     return Column(children: [
       for (int i = 0; i < q.matrixRows.length; i++) ...[
         Row(children: [
-          Expanded(child: Text(q.matrixRows[i], style: const TextStyle(fontSize: 13, color: PRColors.foreground))),
+          Expanded(child: Text(q.matrixRows[i], style: TextStyle(fontSize: 13, color: pr.ink))),
           Row(children: [
             for (int n = 1; n <= q.matrixScale; n++) ...[
               _scaleBtn('$n', vals[i] == n, () {
@@ -521,8 +502,8 @@ class QuestionRenderer extends StatelessWidget {
           width: size,
           height: size,
           alignment: Alignment.center,
-          decoration: BoxDecoration(color: sel ? PRColors.primary : PRColors.card, border: Border.all(color: sel ? PRColors.primary : PRColors.border, width: 1.5), borderRadius: BorderRadius.circular(size >= 40 ? 10 : 8)),
-          child: Text(label, style: PR.mono(size >= 40 ? 14 : 12.5, color: sel ? Colors.white : PRColors.foreground)),
+          decoration: BoxDecoration(color: sel ? pr.pri : pr.surface, border: Border.all(color: sel ? pr.pri : pr.line2, width: 1.5), borderRadius: BorderRadius.circular(size >= 40 ? 10 : 8)),
+          child: Text(label, style: PR.mono(size >= 40 ? 14 : 12.5, color: sel ? pr.priInk : pr.ink)),
         ),
       );
 
@@ -531,14 +512,14 @@ class QuestionRenderer extends StatelessWidget {
       if (q.passageAudio) ...[
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
-          decoration: BoxDecoration(color: PRColors.accent.withValues(alpha: 0.5), border: Border.all(color: PRColors.border), borderRadius: BorderRadius.circular(12)),
+          decoration: BoxDecoration(color: pr.surface2, border: Border.all(color: pr.line2), borderRadius: BorderRadius.circular(12)),
           child: Row(children: [
-            InkWell(onTap: () => onSet({'played': true}), borderRadius: BorderRadius.circular(999), child: Container(width: 42, height: 42, alignment: Alignment.center, decoration: const BoxDecoration(shape: BoxShape.circle, color: PRColors.primary), child: const Icon(Icons.play_arrow, size: 20, color: Colors.white))),
+            InkWell(onTap: () => onSet({'played': true}), borderRadius: BorderRadius.circular(999), child: Container(width: 42, height: 42, alignment: Alignment.center, decoration: BoxDecoration(shape: BoxShape.circle, color: pr.pri), child: Icon(Icons.play_arrow, size: 20, color: Colors.white))),
             const SizedBox(width: 12),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              ClipRRect(borderRadius: BorderRadius.circular(999), child: LinearProgressIndicator(value: resp['played'] == true ? 1 : 0, minHeight: 6, backgroundColor: PRColors.muted.withValues(alpha: 0.35), color: PRColors.primary)),
+              ClipRRect(borderRadius: BorderRadius.circular(999), child: LinearProgressIndicator(value: resp['played'] == true ? 1 : 0, minHeight: 6, backgroundColor: pr.surface2, color: pr.pri)),
               const SizedBox(height: 6),
-              const Text('Listening passage · 0:42', style: TextStyle(fontSize: 11.5, color: PRColors.muted)),
+              Text('Listening passage · 0:42', style: TextStyle(fontSize: 11.5, color: pr.ink3)),
             ])),
           ]),
         ),
@@ -547,17 +528,17 @@ class QuestionRenderer extends StatelessWidget {
       if (q.passage != null) ...[
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          decoration: BoxDecoration(color: PRColors.card, border: Border.all(color: PRColors.border), borderRadius: BorderRadius.circular(12)),
-          child: Text(q.passage!, style: const TextStyle(fontSize: 13, height: 1.65, color: PRColors.foreground)),
+          decoration: BoxDecoration(color: pr.surface, border: Border.all(color: pr.line2), borderRadius: BorderRadius.circular(12)),
+          child: Text(q.passage!, style: TextStyle(fontSize: 13, height: 1.65, color: pr.ink)),
         ),
         const SizedBox(height: 14),
       ],
-      Text(q.sub ?? 'Answer the question below.', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: PRColors.foreground)),
+      Text(q.sub ?? 'Answer the question below.', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: pr.ink)),
       const SizedBox(height: 10),
       if (q.subOptions.isNotEmpty)
         Column(children: [
           for (int i = 0; i < q.subOptions.length; i++) ...[
-            _optionRow(q.subOptions[i], resp['v'] == i, () => onSet({'v': i})),
+            _optionRow(q.subOptions[i], resp['v'] == i, () => onSet({'v': i}), index: i),
             if (i < q.subOptions.length - 1) const SizedBox(height: 9),
           ],
         ])
@@ -618,5 +599,64 @@ class _DashPainter extends BoxPainter {
       }
     }
     canvas.drawPath(dashed, Paint()..color = color..style = PaintingStyle.stroke..strokeWidth = 1.5);
+  }
+}
+
+/// Answer option: letter badge, label and a check when selected (single + multi choice).
+class _OptionRow extends StatelessWidget {
+  final String label;
+  final String letter;
+  final bool selected;
+  final bool multi;
+  final VoidCallback onTap;
+  const _OptionRow({required this.label, required this.letter, required this.selected, required this.multi, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final pr = context.pr;
+    const dur = Duration(milliseconds: 220);
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: Pressable(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: dur,
+          curve: Curves.easeOutCubic,
+          constraints: const BoxConstraints(minHeight: 60),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: selected ? pr.priSoft : pr.surface,
+            border: Border.all(color: selected ? pr.pri : pr.line2, width: 1.5),
+            borderRadius: BorderRadius.circular(18),
+            boxShadow: selected ? [BoxShadow(color: pr.pri.withValues(alpha: 0.18), blurRadius: 16, offset: const Offset(0, 6))] : null,
+          ),
+          child: Row(children: [
+            AnimatedContainer(
+              duration: dur,
+              width: 34,
+              height: 34,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(color: selected ? pr.pri : pr.surface2, borderRadius: BorderRadius.circular(11)),
+              child: Text(letter, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: selected ? pr.priInk : pr.ink2)),
+            ),
+            const SizedBox(width: 14),
+            Expanded(child: Text(label, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500, color: pr.ink, height: 1.35))),
+            AnimatedScale(
+              scale: selected ? 1 : 0,
+              duration: dur,
+              curve: Curves.easeOutBack,
+              child: Container(
+                width: 22,
+                height: 22,
+                margin: const EdgeInsets.only(left: 8),
+                decoration: BoxDecoration(color: pr.pri, shape: multi ? BoxShape.rectangle : BoxShape.circle, borderRadius: multi ? BorderRadius.circular(6) : null),
+                child: Icon(Icons.check_rounded, size: 15, color: pr.priInk),
+              ),
+            ),
+          ]),
+        ),
+      ),
+    );
   }
 }

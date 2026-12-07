@@ -1,92 +1,33 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+
 import '../core/auth.dart';
 import '../core/pr_service.dart';
 import '../theme.dart';
-import '../widgets/pr_widgets.dart';
+import '../widgets/mesh.dart';
+import '../widgets/shell.dart';
+import '../widgets/ui.dart';
 import 'drive_detail_screen.dart';
-import 'practice_videos_screen.dart';
-import 'practice_hub_screen.dart';
-import 'mock_interview_screen.dart';
-import 'mock_review_screen.dart';
 
-/// Student Home — "Today": greeting, a live "To do" built from the student's drives, practice
-/// (hub + videos + interview), and the live readiness summary.
-class TodayScreen extends StatelessWidget {
+/// Student Home — "Today": greeting, the one round that moves the student forward ("Next up"),
+/// a readiness glance with the gap to the nearest cut-off, the other drives waiting on them, and
+/// quick starts into Practice.
+class TodayScreen extends StatefulWidget {
   final VoidCallback onGoDrives;
   final VoidCallback onGoProgress;
   const TodayScreen({super.key, required this.onGoDrives, required this.onGoProgress});
 
   @override
-  Widget build(BuildContext context) {
-    final name = context.watch<AuthController>().user?.name ?? '';
-    final first = name.trim().isEmpty ? 'there' : name.trim().split(' ').first;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 18, 16, 24),
-      children: [
-        // Greeting
-        const Text('Good morning', style: TextStyle(fontSize: 13, color: PRColors.muted)),
-        const SizedBox(height: 2),
-        Text("Hi $first — let's move the needle today.", style: PR.serif(23)),
-        const SizedBox(height: 22),
-
-        // To do (live, from drives)
-        _TodoSection(onGoDrives: onGoDrives),
-
-        const SizedBox(height: 12),
-        // Practice
-        const SectionLabel("Practice · doesn't affect your score"),
-        const SizedBox(height: 10),
-        _practiceHubCard(),
-        const SizedBox(height: 10),
-        const _VideosCard(),
-        const SizedBox(height: 10),
-        const _InterviewCard(),
-
-        const SizedBox(height: 22),
-        _ReadinessRow(onTap: onGoProgress),
-      ],
-    );
-  }
-
-  Widget _practiceHubCard() {
-    return Builder(builder: (context) => PRCard(
-      radius: 14,
-      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const PracticeHubScreen())),
-      child: Row(children: [
-        Container(width: 40, height: 40, decoration: BoxDecoration(color: PRColors.primary.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(12)), child: const Icon(Icons.fitness_center_rounded, color: PRColors.primary)),
-        const SizedBox(width: 12),
-        const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Practice hub', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: PRColors.foreground)),
-          SizedBox(height: 2),
-          Text('Aptitude, technical & psychometric tests — unlimited attempts', style: TextStyle(fontSize: 11.5, color: PRColors.muted)),
-        ])),
-        const Icon(Icons.chevron_right, color: PRColors.muted),
-      ]),
-    ));
-  }
+  State<TodayScreen> createState() => _TodayScreenState();
 }
 
-final _linkBtn = TextButton.styleFrom(
-  padding: EdgeInsets.zero,
-  minimumSize: const Size(0, 0),
-  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-  foregroundColor: PRColors.primary,
-  textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-);
-
-/// Live "To do" — the student's actionable drives. The first actionable graded drive becomes the
-/// "Do this first" focus card; the rest become compact rows. All open the live drive detail.
-class _TodoSection extends StatefulWidget {
-  final VoidCallback onGoDrives;
-  const _TodoSection({required this.onGoDrives});
-  @override
-  State<_TodoSection> createState() => _TodoSectionState();
-}
-
-class _TodoSectionState extends State<_TodoSection> {
+class _TodayScreenState extends State<TodayScreen> {
   bool _loading = true;
+  bool _drivesFailed = false;
   List<StudentDriveDto> _drives = const [];
+  ReadinessDto? _readiness;
 
   @override
   void initState() {
@@ -95,359 +36,449 @@ class _TodoSectionState extends State<_TodoSection> {
   }
 
   Future<void> _load() async {
-    try {
-      final d = await PrService(context.read<AuthController>().prApi.dio).myDrives();
-      if (!mounted) return;
-      setState(() { _drives = d; _loading = false; });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _loading = false);
-    }
+    final pr = PrService(context.read<AuthController>().prApi.dio);
+    final res = await Future.wait<Object?>([
+      pr.myDrives().then<Object?>((d) => d, onError: (_) => null),
+      pr.myReadiness().then<Object?>((r) => r, onError: (_) => null),
+    ]);
+    if (!mounted) return;
+    final drives = res[0] as List<StudentDriveDto>?;
+    setState(() {
+      _drivesFailed = drives == null;
+      _drives = drives ?? _drives;
+      _readiness = (res[1] as ReadinessDto?) ?? _readiness;
+      _loading = false;
+    });
   }
 
   /// First stage that's unlocked, not cleared, not failed — i.e. the student's next action.
-  PrStageDto? _nextStage(StudentDriveDto d) {
+  static PrStageDto? _nextStage(StudentDriveDto d) {
     for (final s in d.stages) {
       if (!s.locked && !s.cleared && !s.failed) return s;
     }
     return null;
   }
 
-  void _open(StudentDriveDto d) =>
-      Navigator.push(context, MaterialPageRoute(builder: (_) => DriveDetailScreen(driveId: d.id, driveName: d.name))).then((_) => _load());
+  void _open(StudentDriveDto d) => Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => DriveDetailScreen(driveId: d.id, driveName: d.name)),
+      ).then((_) => _load());
 
   @override
   Widget build(BuildContext context) {
+    final pr = context.pr;
+    final name = context.watch<AuthController>().user?.name ?? '';
+    final first = name.trim().isEmpty ? 'there' : name.trim().split(RegExp(r'\s+')).first;
+
     final actionable = _drives.where((d) => _nextStage(d) != null).toList();
-    // Prefer a Graded drive for the hero focus card.
+    // Prefer a Graded drive for the "Next up" hero.
     actionable.sort((a, b) => (a.type == 'Graded' ? 0 : 1).compareTo(b.type == 'Graded' ? 0 : 1));
-    final count = actionable.length;
 
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      SectionLabel(_loading ? 'To do' : 'To do · $count',
-          trailing: TextButton(onPressed: widget.onGoDrives, style: _linkBtn, child: const Text('All drives'))),
-      const SizedBox(height: 10),
-      if (_loading)
-        _skeleton()
-      else if (_drives.isEmpty)
-        _infoCard('No drives yet — you’ll see them here once your coordinator publishes one.')
-      else if (actionable.isEmpty)
-        _infoCard("You're all caught up. Nothing waiting on you right now.")
-      else ...[
-        _focusCard(actionable.first),
-        for (final d in actionable.skip(1)) ...[const SizedBox(height: 10), _todoRow(d)],
-      ],
-    ]);
-  }
+    final lede = _loading
+        ? ''
+        : _drivesFailed
+            ? 'We couldn’t reach your drives just now.'
+            : actionable.isNotEmpty
+                ? (actionable.length == 1
+                    ? 'One drive is waiting on you. Here’s the round that moves you forward.'
+                    : '${actionable.length} drives are waiting on you. Start with the one below.')
+                : _drives.isEmpty
+                    ? 'Your coordinator hasn’t published a drive for you yet.'
+                    : 'You’re all caught up — nothing is waiting on you right now.';
 
-  Widget _skeleton() => Container(
-        height: 120,
-        decoration: BoxDecoration(color: PRColors.card, border: Border.all(color: PRColors.border), borderRadius: BorderRadius.circular(PR.radiusXl)),
-        child: const Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))),
-      );
-
-  Widget _infoCard(String msg) => PRCard(
-        radius: 14,
-        onTap: widget.onGoDrives,
-        child: Row(children: [
-          Container(width: 38, height: 38, decoration: BoxDecoration(color: PRColors.accent, borderRadius: BorderRadius.circular(11)), child: const Icon(Icons.verified_outlined, size: 19, color: PRColors.accentFg)),
-          const SizedBox(width: 12),
-          Expanded(child: Text(msg, style: const TextStyle(fontSize: 13, color: PRColors.foreground, height: 1.4))),
-          const Icon(Icons.chevron_right, color: PRColors.muted),
-        ]),
-      );
-
-  Widget _focusCard(StudentDriveDto d) {
-    final next = _nextStage(d);
-    final live = d.status == 'Registration open' || d.status == 'Published';
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(color: PRColors.primary, borderRadius: BorderRadius.circular(PR.radiusXl), boxShadow: PR.shadowMd),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Expanded(child: Text('DO THIS FIRST · ${d.type.toUpperCase()} DRIVE', style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, letterSpacing: 0.8, color: Colors.white70))),
-          if (live)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(999)),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                Container(width: 7, height: 7, decoration: const BoxDecoration(color: PRColors.secondary, shape: BoxShape.circle)),
-                const SizedBox(width: 6),
-                const Text('Live now', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: PRColors.primary)),
-              ]),
-            ),
-        ]),
-        const SizedBox(height: 12),
-        Text(d.company.isEmpty ? d.name : d.company, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.white)),
-        const SizedBox(height: 3),
-        Text(next?.key ?? d.name, style: PR.serif(22, color: Colors.white)),
-        const SizedBox(height: 6),
-        Text('${d.clearedCount}/${d.totalStages} cleared${d.type == 'Graded' ? ' · readiness ≥ ${d.threshold}' : ''}', style: const TextStyle(fontSize: 12.5, color: Colors.white70)),
-        const SizedBox(height: 14),
-        if (d.totalStages > 0)
-          Row(children: [
-            for (int i = 0; i < d.stages.length; i++) ...[
-              Expanded(child: Container(height: 6, decoration: BoxDecoration(color: d.stages[i].cleared ? Colors.white : Colors.white.withValues(alpha: 0.3), borderRadius: BorderRadius.circular(999)))),
-              if (i < d.stages.length - 1) const SizedBox(width: 4),
-            ],
-          ]),
-        const SizedBox(height: 14),
-        SizedBox(
-          height: 46,
-          child: FilledButton(
-            onPressed: () => _open(d),
-            style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: PRColors.primary, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
-            child: const Row(mainAxisAlignment: MainAxisAlignment.center, children: [Text('Open drive', style: TextStyle(fontWeight: FontWeight.w700)), SizedBox(width: 8), Icon(Icons.arrow_forward_rounded, size: 20)]),
+    return RefreshIndicator(
+      onRefresh: _load,
+      edgeOffset: MediaQuery.paddingOf(context).top,
+      child: ListView(
+        padding: EdgeInsets.fromLTRB(0, MediaQuery.paddingOf(context).top, 0, kTabClearance),
+        physics: const AlwaysScrollableScrollPhysics(),
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+            child: Row(children: [
+              Expanded(child: Text(_dateLine(DateTime.now()).toUpperCase(), style: PR.caps(color: pr.ink3))),
+              const ShellActions(),
+            ]),
           ),
-        ),
-      ]),
-    );
-  }
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text.rich(
+                TextSpan(children: [
+                  TextSpan(text: '${_greeting(DateTime.now())},\n'),
+                  TextSpan(text: '$first.', style: PR.serif(42, italic: true, color: pr.priText, height: 1)),
+                ]),
+                style: PR.serif(42, color: pr.ink, height: 1),
+              ),
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 250),
+                child: lede.isEmpty
+                    ? const SizedBox(height: 10)
+                    : Padding(
+                        key: ValueKey(lede),
+                        padding: const EdgeInsets.only(top: 10),
+                        child: Text(lede, style: TextStyle(fontSize: 15, height: 1.45, color: pr.ink2)),
+                      ),
+              ),
+            ]),
+          ),
 
-  Widget _todoRow(StudentDriveDto d) {
-    final next = _nextStage(d);
-    return PRCard(
-      radius: 14,
-      onTap: () => _open(d),
-      child: Row(children: [
-        Container(width: 38, height: 38, decoration: BoxDecoration(color: PRColors.accent, borderRadius: BorderRadius.circular(11)), child: const Icon(Icons.work_outline, size: 19, color: PRColors.accentFg)),
-        const SizedBox(width: 12),
-        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Wrap(spacing: 7, crossAxisAlignment: WrapCrossAlignment.center, children: [
-            Text(d.name, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: PRColors.foreground)),
-            Pill.tone(d.type, d.type == 'Graded' ? PRColors.primary : PRColors.chart3),
-          ]),
-          const SizedBox(height: 3),
-          Text('${next?.key ?? 'In progress'} · ${d.clearedCount}/${d.totalStages} cleared', style: const TextStyle(fontSize: 11.5, color: PRColors.muted)),
-        ])),
-        const Icon(Icons.chevron_right, size: 18, color: PRColors.primary),
-      ]),
-    );
-  }
-}
-
-/// Live practice-videos card — shows the library size + a couple of titles; opens the full library.
-class _VideosCard extends StatefulWidget {
-  const _VideosCard();
-  @override
-  State<_VideosCard> createState() => _VideosCardState();
-}
-
-class _VideosCardState extends State<_VideosCard> {
-  bool _loading = true;
-  List<PrVideoDto> _videos = const [];
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    try {
-      final v = await PrService(context.read<AuthController>().prApi.dio).videos();
-      if (!mounted) return;
-      setState(() { _videos = v; _loading = false; });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _loading = false);
-    }
-  }
-
-  void _openLibrary() => Navigator.push(context, MaterialPageRoute(builder: (_) => const PracticeVideosScreen()));
-
-  @override
-  Widget build(BuildContext context) {
-    final preview = _videos.take(2).toList();
-    return PRCard(
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Container(width: 40, height: 40, decoration: BoxDecoration(color: PRColors.accent, borderRadius: BorderRadius.circular(12)), child: const Icon(Icons.play_circle_outline, color: PRColors.accentFg)),
-          const SizedBox(width: 12),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Practice videos', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: PRColors.foreground)),
-            const SizedBox(height: 2),
-            Text(_loading ? 'Loading the library…' : '${_videos.length} in the library', style: const TextStyle(fontSize: 11.5, color: PRColors.muted)),
-          ])),
-        ]),
-        const SizedBox(height: 12),
-        for (final v in preview) ...[
-          InkWell(
-            borderRadius: BorderRadius.circular(11),
-            onTap: _openLibrary,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(color: PRColors.background, border: Border.all(color: PRColors.border), borderRadius: BorderRadius.circular(11)),
-              child: Row(children: [
-                Container(width: 28, height: 28, decoration: BoxDecoration(color: PRColors.primary.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(8)), child: const Icon(Icons.play_arrow_rounded, size: 18, color: PRColors.primary)),
-                const SizedBox(width: 10),
-                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(v.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: PRColors.foreground)),
-                  if (v.categoryName != null && v.categoryName!.isNotEmpty) ...[
-                    const SizedBox(height: 1),
-                    Text(v.categoryName!, style: const TextStyle(fontSize: 11, color: PRColors.muted)),
-                  ],
-                ])),
-              ]),
+          // Next up
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
+            child: FadeUp(
+              delay: const Duration(milliseconds: 80),
+              child: _loading
+                  ? const Skeleton(height: 280, radius: PR.radiusHero)
+                  : _drivesFailed
+                      ? _CalmCard(
+                          icon: Icons.cloud_off_rounded,
+                          tone: PrTone.red,
+                          title: 'Couldn’t load your drives',
+                          body: 'Check your connection and try again.',
+                          action: 'Retry',
+                          onTap: () {
+                            setState(() => _loading = true);
+                            _load();
+                          },
+                        )
+                      : actionable.isEmpty
+                          ? _CalmCard(
+                              icon: _drives.isEmpty ? Icons.hourglass_empty_rounded : Icons.verified_outlined,
+                              title: _drives.isEmpty ? 'No drives yet' : 'All caught up',
+                              body: _drives.isEmpty
+                                  ? 'You’ll see them here once your coordinator publishes one.'
+                                  : 'Nothing is waiting on you right now. Keep sharp with some practice below.',
+                              action: 'All drives',
+                              onTap: widget.onGoDrives,
+                            )
+                          : _NextUpHero(drive: actionable.first, next: _nextStage(actionable.first)!, onTap: () => _open(actionable.first)),
             ),
           ),
-          const SizedBox(height: 6),
+
+          // Readiness glance
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: FadeUp(
+              delay: const Duration(milliseconds: 160),
+              child: _loading ? const Skeleton(height: 86, radius: PR.radiusLg) : _glance(),
+            ),
+          ),
+
+          // After that
+          if (!_loading && actionable.length > 1) ...[
+            const SectionHeader('After that'),
+            FadeUp(
+              delay: const Duration(milliseconds: 220),
+              child: ListGroup(children: [
+                for (final d in actionable.skip(1))
+                  ListRow(
+                    icon: Icons.business_center_outlined,
+                    title: d.name,
+                    subtitle: '${_nextStage(d)?.key ?? 'In progress'} · ${d.clearedCount}/${d.totalStages} cleared',
+                    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                      StatusChip(d.type, tone: d.type == 'Graded' ? PrTone.pri : PrTone.amber, dense: true),
+                      const SizedBox(width: 6),
+                      Icon(Icons.chevron_right_rounded, size: 18, color: pr.ink3),
+                    ]),
+                    onTap: () => _open(d),
+                  ),
+              ]),
+            ),
+          ],
+
+          // Keep sharp
+          const SectionHeader('Keep sharp', trailing: 'Never affects readiness'),
+          SizedBox(
+            height: 150,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              children: [
+                _QuickStart(icon: Icons.quiz_outlined, tone: PrTone.pri, title: 'Practice tests', sub: 'Unlimited attempts', segment: 0),
+                _QuickStart(icon: Icons.videocam_outlined, tone: PrTone.amber, title: 'Mock interview', sub: 'Record your answers', segment: 1),
+                _QuickStart(icon: Icons.play_circle_outline_rounded, tone: PrTone.blue, title: 'Videos', sub: 'Learn a topic', segment: 2),
+              ],
+            ),
+          ),
         ],
-        const SizedBox(height: 6),
-        OutlinedButton(
-          onPressed: _openLibrary,
-          style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(42), side: const BorderSide(color: PRColors.primary, width: 1.5), foregroundColor: PRColors.primary, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11))),
-          child: const Text('Browse all videos', style: TextStyle(fontWeight: FontWeight.w600)),
+      ),
+    );
+  }
+
+  Widget _glance() {
+    final pr = context.pr;
+    final r = _readiness;
+    final hasScore = r != null && r.stagesTotal > 0;
+    final band = pr.band(r?.overall ?? 0);
+
+    // Gap to the nearest graded-drive cut-off that the student is still below.
+    String title;
+    if (!hasScore) {
+      title = 'Take graded drives to build your readiness.';
+    } else {
+      int? gap;
+      String? where;
+      var anyScored = false;
+      for (final d in _drives.where((d) => d.type == 'Graded' && d.driveReadiness != null)) {
+        anyScored = true;
+        final g = d.threshold - d.driveReadiness!.overall;
+        if (g > 0 && (gap == null || g < gap)) {
+          gap = g;
+          where = d.company.isEmpty ? d.name : d.company;
+        }
+      }
+      if (gap != null) {
+        title = '$gap point${gap == 1 ? '' : 's'} from $where’s cut-off';
+      } else if (anyScored) {
+        title = 'Above the cut-off on every graded drive';
+      } else {
+        title = '${r.stagesTotal} graded stage${r.stagesTotal == 1 ? '' : 's'} across ${r.drivesTotal} drive${r.drivesTotal == 1 ? '' : 's'}';
+      }
+    }
+
+    return PrCard(
+      onTap: widget.onGoProgress,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      child: Row(children: [
+        RingGauge(value: hasScore ? r.overall : null, size: 56, stroke: 6, numberStyle: PR.mono(17, color: pr.ink)),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Text('Readiness', style: TextStyle(fontSize: 13, color: pr.ink3)),
+              if (hasScore) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(color: band.soft, borderRadius: BorderRadius.circular(99)),
+                  child: Text(r.band.isEmpty ? band.label : r.band,
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: band.text)),
+                ),
+              ],
+            ]),
+            const SizedBox(height: 3),
+            Text(title, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: pr.ink, height: 1.3)),
+          ]),
         ),
+        Icon(Icons.chevron_right_rounded, size: 20, color: pr.ink3),
       ]),
     );
   }
+
+  static const _days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  static const _months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  static String _dateLine(DateTime d) => '${_days[d.weekday - 1]}, ${d.day} ${_months[d.month - 1]}';
+  static String _greeting(DateTime d) => d.hour < 12 ? 'Good morning' : (d.hour < 17 ? 'Good afternoon' : 'Good evening');
 }
 
-/// Practice-interview card — lists the published mock interviews from the backend and launches the
-/// record flow.
-class _InterviewCard extends StatefulWidget {
-  const _InterviewCard();
-  @override
-  State<_InterviewCard> createState() => _InterviewCardState();
-}
+/// Green "Next up" hero for the student's next round.
+class _NextUpHero extends StatelessWidget {
+  final StudentDriveDto drive;
+  final PrStageDto next;
+  final VoidCallback onTap;
+  const _NextUpHero({required this.drive, required this.next, required this.onTap});
 
-class _InterviewCardState extends State<_InterviewCard> {
-  bool _loading = true;
-  List<MockInterviewDto> _items = const [];
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    try {
-      final items = await PrService(context.read<AuthController>().prApi.dio).mockInterviews();
-      if (!mounted) return;
-      setState(() { _items = items; _loading = false; });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _loading = false);
-    }
-  }
-
-  String? _statusLabel(String? s) => switch (s) {
-        'reviewed' => 'Reviewed',
-        'submitted' => 'Submitted',
-        'in_progress' => 'In progress',
-        _ => null,
+  static String _kindLabel(String kind) => switch (kind) {
+        'ai' => 'AI interview',
+        'manual' => 'Coordinator-led',
+        _ => 'Online test',
       };
 
   @override
   Widget build(BuildContext context) {
-    return PRCard(
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Container(width: 40, height: 40, decoration: BoxDecoration(color: PRColors.secondary.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(12)), child: const Icon(Icons.mic_none_rounded, color: PRColors.secondary)),
-          const SizedBox(width: 12),
-          const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('Practice interview', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: PRColors.foreground)),
-            SizedBox(height: 2),
-            Text('Record a video answer to each question, then your coordinator reviews it.', style: TextStyle(fontSize: 11.5, color: PRColors.muted)),
-          ])),
-        ]),
-        const SizedBox(height: 12),
-        if (_loading)
-          const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))))
-        else if (_items.isEmpty)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-            decoration: BoxDecoration(color: PRColors.background, border: Border.all(color: PRColors.border), borderRadius: BorderRadius.circular(11)),
-            child: const Text('No practice interviews available yet. Check back once your coordinator publishes one.', style: TextStyle(fontSize: 12, color: PRColors.muted, height: 1.45)),
-          )
-        else
-          for (final it in _items) ...[
-            InkWell(
-              borderRadius: BorderRadius.circular(11),
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => it.sessionId != null && (it.sessionStatus == 'submitted' || it.sessionStatus == 'reviewed')
-                      ? MockReviewScreen(sessionId: it.sessionId!, interviewName: it.name)
-                      : MockInterviewScreen(interviewId: it.id, interviewName: it.name),
-                ),
-              ).then((_) => _load()),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-                decoration: BoxDecoration(color: PRColors.background, border: Border.all(color: PRColors.border), borderRadius: BorderRadius.circular(11)),
-                child: Row(children: [
-                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(it.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: PRColors.foreground)),
-                    const SizedBox(height: 2),
-                    Text('${it.questionCount} question${it.questionCount == 1 ? '' : 's'} · ${(it.timeLimitSec / 60).round()} min each', style: const TextStyle(fontSize: 11, color: PRColors.muted)),
-                  ])),
-                  if (_statusLabel(it.sessionStatus) != null) ...[
-                    Pill.tone(_statusLabel(it.sessionStatus)!, it.sessionStatus == 'reviewed' ? PRColors.primary : PRColors.chart3),
-                    const SizedBox(width: 6),
+    final d = drive;
+    final live = d.status == 'Registration open' || d.status == 'Published';
+    final idx = d.stages.indexOf(next);
+    final metas = <(IconData, String)>[
+      (Icons.flag_outlined, '${d.clearedCount}/${d.totalStages} cleared'),
+      (next.kind == 'ai' ? Icons.mic_none_rounded : (next.kind == 'manual' ? Icons.groups_outlined : Icons.edit_note_rounded), _kindLabel(next.kind)),
+      if (d.type == 'Graded') (Icons.speed_rounded, 'Cut-off ${d.threshold}'),
+      if (next.webOnly) (Icons.language_rounded, 'Web only'),
+    ];
+    final segs = [
+      for (final s in d.stages)
+        s.cleared
+            ? SegState.done
+            : s.failed
+                ? SegState.failed
+                : identical(s, next)
+                    ? SegState.current
+                    : SegState.locked,
+    ];
+
+    return Semantics(
+      button: true,
+      label: 'Next up: ${next.key}, ${d.company.isEmpty ? d.name : d.company}. Open drive',
+      child: Pressable(
+        onTap: onTap,
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(PR.radiusHero),
+            boxShadow: const [BoxShadow(color: Color(0xA617723F), blurRadius: 48, spreadRadius: -18, offset: Offset(0, 26))],
+          ),
+          child: MeshBackground(
+            color: PrTokens.heroGreen,
+            blobs: MeshBackground.heroBlobs,
+            borderRadius: BorderRadius.circular(PR.radiusHero),
+            child: Stack(children: [
+              const Positioned(right: -70, top: 120, child: _Circles()),
+              Padding(
+                padding: const EdgeInsets.all(22),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                  Row(children: [
+                    const Expanded(
+                      child: Text('NEXT UP',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 1.5, color: Color(0xD9FFFFFF))),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(color: const Color(0xF2FFFFFF), borderRadius: BorderRadius.circular(99)),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        if (live) ...[const PulseDot(color: Color(0xFFC9403A)), const SizedBox(width: 6)],
+                        Text(live ? 'Live now' : '${d.type} drive',
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: PrTokens.heroText)),
+                      ]),
+                    ),
+                  ]),
+                  const SizedBox(height: 18),
+                  Text(
+                    '${d.company.isEmpty ? d.name : d.company} · Stage ${idx + 1} of ${d.totalStages}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500, color: Color(0xE0FFFFFF)),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(next.key, style: PR.serif(40, color: Colors.white, height: 1.02)),
+                  const SizedBox(height: 12),
+                  Wrap(spacing: 14, runSpacing: 6, children: [
+                    for (final m in metas)
+                      Row(mainAxisSize: MainAxisSize.min, children: [
+                        Icon(m.$1, size: 16, color: const Color(0xE6FFFFFF)),
+                        const SizedBox(width: 6),
+                        Text(m.$2, style: const TextStyle(fontSize: 13.5, color: Color(0xE6FFFFFF))),
+                      ]),
+                  ]),
+                  if (segs.isNotEmpty) ...[
+                    const SizedBox(height: 18),
+                    StageSegments(states: segs, onHero: true, gap: 5),
                   ],
-                  const Icon(Icons.chevron_right, size: 18, color: PRColors.muted),
+                  const SizedBox(height: 18),
+                  Container(
+                    height: 52,
+                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16)),
+                    child: const Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                      Text('Open drive', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: PrTokens.heroText)),
+                      SizedBox(width: 8),
+                      Icon(Icons.arrow_forward_rounded, size: 20, color: PrTokens.heroText),
+                    ]),
+                  ),
                 ]),
               ),
-            ),
-            const SizedBox(height: 8),
-          ],
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Faint concentric circles decorating the hero.
+class _Circles extends StatelessWidget {
+  const _Circles();
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+        child: Opacity(opacity: 0.18, child: CustomPaint(size: const Size(260, 260), painter: _CirclesPainter())),
+      );
+}
+
+class _CirclesPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2
+      ..color = Colors.white;
+    final c = size.center(Offset.zero);
+    for (final r in [120.0, 90.0, 60.0]) {
+      canvas.drawCircle(c, r * math.min(size.width, size.height) / 260, p);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_CirclesPainter old) => false;
+}
+
+/// Quiet card used when there's no round to do (empty / caught up / error).
+class _CalmCard extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String body;
+  final String action;
+  final VoidCallback onTap;
+  final PrTone tone;
+  const _CalmCard({
+    required this.icon,
+    required this.title,
+    required this.body,
+    required this.action,
+    required this.onTap,
+    this.tone = PrTone.pri,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final pr = context.pr;
+    return PrCard(
+      onTap: onTap,
+      radius: PR.radiusHero,
+      padding: const EdgeInsets.all(22),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        IconBadge(icon, tone: tone, size: 48),
+        const SizedBox(height: 16),
+        Text(title, style: PR.serif(32, color: pr.ink)),
+        const SizedBox(height: 6),
+        Text(body, style: TextStyle(fontSize: 15, height: 1.45, color: pr.ink2)),
+        const SizedBox(height: 16),
+        Row(children: [
+          Text(action, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: pr.priText)),
+          const SizedBox(width: 6),
+          Icon(Icons.arrow_forward_rounded, size: 18, color: pr.priText),
+        ]),
       ]),
     );
   }
 }
 
-/// Live readiness summary — the student's own score + band (drive-graded only). Taps to My Readiness.
-class _ReadinessRow extends StatefulWidget {
-  final VoidCallback onTap;
-  const _ReadinessRow({required this.onTap});
-  @override
-  State<_ReadinessRow> createState() => _ReadinessRowState();
-}
-
-class _ReadinessRowState extends State<_ReadinessRow> {
-  bool _loading = true;
-  ReadinessDto? _r;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    try {
-      final r = await PrService(context.read<AuthController>().prApi.dio).myReadiness();
-      if (!mounted) return;
-      setState(() { _r = r; _loading = false; });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _loading = false);
-    }
-  }
+/// "Keep sharp" quick start → a Practice tab segment.
+class _QuickStart extends StatelessWidget {
+  final IconData icon;
+  final PrTone tone;
+  final String title;
+  final String sub;
+  final int segment;
+  const _QuickStart({required this.icon, required this.tone, required this.title, required this.sub, required this.segment});
 
   @override
   Widget build(BuildContext context) {
-    final r = _r;
-    final value = r?.overall ?? 0;
-    final note = _loading
-        ? 'Loading your readiness…'
-        : (r == null || r.stagesTotal == 0)
-            ? 'Take graded drives to build your readiness.'
-            : '${r.band} · ${r.stagesTotal} stage${r.stagesTotal == 1 ? '' : 's'} across ${r.drivesTotal} drive${r.drivesTotal == 1 ? '' : 's'}';
-    return PRCard(
-      onTap: widget.onTap,
-      child: Row(children: [
-        ReadinessRing(value: value, size: 64, color: PRColors.band(value)),
-        const SizedBox(width: 16),
-        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('READINESS', style: PR.labelCaps),
-          const SizedBox(height: 3),
-          Text(note, style: const TextStyle(fontSize: 13, color: PRColors.foreground)),
-        ])),
-        const Icon(Icons.chevron_right, color: PRColors.muted),
-      ]),
+    final pr = context.pr;
+    return Padding(
+      padding: const EdgeInsets.only(right: 10, bottom: 4),
+      child: SizedBox(
+        width: 150,
+        child: PrCard(
+          shadow: false,
+          onTap: () => ShellScope.maybeOf(context)?.goPractice(segment),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            IconBadge(icon, tone: tone, size: 40),
+            Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: pr.ink)),
+              const SizedBox(height: 2),
+              Text(sub, style: TextStyle(fontSize: 13, color: pr.ink2)),
+            ]),
+          ]),
+        ),
+      ),
     );
   }
 }

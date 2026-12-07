@@ -3,8 +3,10 @@ import 'package:provider/provider.dart';
 
 import 'core/auth.dart';
 import 'core/push_service.dart';
+import 'core/theme_controller.dart';
 import 'screens/home_screen.dart';
 import 'screens/login_screen.dart';
+import 'screens/splash_screen.dart';
 import 'theme.dart';
 
 Future<void> main() async {
@@ -19,13 +21,20 @@ class PlaceReadyApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ChangeNotifierProvider(
-      create: (_) => AuthController()..bootstrap(),
-      child: MaterialApp(
-        title: 'PlaceReady',
-        debugShowCheckedModeBanner: false,
-        theme: buildPlaceReadyTheme(),
-        home: const _AuthGate(),
+    return MultiProvider(
+      providers: [
+        ChangeNotifierProvider(create: (_) => AuthController()..bootstrap()),
+        ChangeNotifierProvider(create: (_) => ThemeController()..load()),
+      ],
+      child: Consumer<ThemeController>(
+        builder: (context, themeCtl, _) => MaterialApp(
+          title: 'PlaceReady',
+          debugShowCheckedModeBanner: false,
+          theme: buildTheme(Brightness.light),
+          darkTheme: buildTheme(Brightness.dark),
+          themeMode: themeCtl.mode,
+          home: const _AuthGate(),
+        ),
       ),
     );
   }
@@ -40,7 +49,7 @@ class _AuthGate extends StatelessWidget {
     final status = context.watch<AuthController>().status;
     switch (status) {
       case AuthStatus.unknown:
-        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+        return const SplashScreen();
       case AuthStatus.authenticated:
         return const HomeScreen();
       case AuthStatus.unauthenticated:

@@ -12,6 +12,7 @@ import '../core/auth.dart';
 import '../core/pr_service.dart';
 import '../mock/assessment_fixtures.dart' show FbReport;
 import '../theme.dart';
+import '../widgets/ui.dart';
 import 'feedback_report_screen.dart';
 
 /// AI voice interview for a drive's AI module: mic-consent preflight → connect to the LiveKit room
@@ -59,6 +60,9 @@ class _VoiceInterviewScreenState extends State<VoiceInterviewScreen> {
   int _pollCount = 0;
   bool _scorePending = false;
   AppLifecycleListener? _lifecycle;
+  // Who is talking right now (LiveKit active-speaker events) — drives the orb + speaker label.
+  bool _agentSpeaking = false;
+  bool _youSpeaking = false;
 
   @override
   void initState() {
@@ -135,6 +139,13 @@ class _VoiceInterviewScreenState extends State<VoiceInterviewScreen> {
       final listener = room.createListener();
       room.registerTextStreamHandler('lk.transcription', _onTranscription);
       listener.on<lk.RoomDisconnectedEvent>((_) => _onRoomClosed());
+      listener.on<lk.ActiveSpeakersChangedEvent>((e) {
+        if (!mounted) return;
+        setState(() {
+          _agentSpeaking = e.speakers.any((p) => p is lk.RemoteParticipant);
+          _youSpeaking = e.speakers.any((p) => p is lk.LocalParticipant);
+        });
+      });
       await room.connect(session.wsUrl, session.token);
       await room.localParticipant?.setMicrophoneEnabled(true);
       if (!mounted) {
@@ -284,12 +295,29 @@ class _VoiceInterviewScreenState extends State<VoiceInterviewScreen> {
       strengths: strs(b['strengths']),
       improve: strs(b['improvements']),
       confidence: confidenceScore >= 75 ? 'High' : confidenceScore >= 50 ? 'Medium' : 'Developing',
+      competencies: [
+        for (final (key, label) in const [
+          ('communication', 'Communication'),
+          ('technical_accuracy', 'Technical accuracy'),
+          ('confidence', 'Confidence'),
+          ('relevance', 'Relevance'),
+        ])
+          if (b[key] is num) (label, (b[key] as num).round().clamp(0, 100)),
+      ],
     );
     setState(() => _step = _Step.report);
     Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => FeedbackReportScreen(report: report)));
   }
 
   // ---------------------------------------------------------------- UI
+  // The interview room is always dark (both themes), like a call screen.
+
+  static const _bg = Color(0xFF06100A);
+  static const _green = Color(0xFF66D598);
+  static const _white70 = Color(0xB3FFFFFF);
+
+  String get _langLabel =>
+      _languages.isEmpty ? '' : _languages.firstWhere((l) => l.code == _chosenLanguage, orElse: () => _languages.first).native;
 
   @override
   Widget build(BuildContext context) {
@@ -299,15 +327,23 @@ class _VoiceInterviewScreenState extends State<VoiceInterviewScreen> {
         if (!didPop && _step == _Step.live) _endInterview();
       },
       child: Scaffold(
-        backgroundColor: PRColors.background,
-        body: SafeArea(
-          child: Container(
-            decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [PRColors.primary.withValues(alpha: 0.06), PRColors.background])),
-            child: Column(children: [
-              _header(),
-              Expanded(child: _body()),
-            ]),
-          ),
+        backgroundColor: _bg,
+        body: DefaultTextStyle.merge(
+          style: const TextStyle(color: Colors.white),
+          child: Stack(children: [
+            const Positioned(left: -80, right: -80, top: 120, child: _Glow()),
+            SafeArea(
+              child: Column(children: [
+                _header(),
+                Expanded(
+                  child: AnimatedSwitcher(
+                    duration: MediaQuery.maybeDisableAnimationsOf(context) ?? false ? Duration.zero : const Duration(milliseconds: 350),
+                    child: KeyedSubtree(key: ValueKey(_step == _Step.report ? _Step.ending : _step), child: _body()),
+                  ),
+                ),
+              ]),
+            ),
+          ]),
         ),
       ),
     );
@@ -319,25 +355,68 @@ class _VoiceInterviewScreenState extends State<VoiceInterviewScreen> {
     final ss = (remaining.inSeconds % 60).toString().padLeft(2, '0');
     final low = remaining <= const Duration(minutes: 1);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 12, 18, 6),
-      child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-        InkWell(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+      child: Row(children: [
+        _glassButton(
+          icon: _step == _Step.live ? Icons.close_rounded : Icons.arrow_back_rounded,
+          tooltip: _step == _Step.live ? 'End interview' : 'Back',
           onTap: () => _step == _Step.live ? _endInterview() : Navigator.pop(context),
-          borderRadius: BorderRadius.circular(10),
-          child: Container(width: 36, height: 36, alignment: Alignment.center, decoration: BoxDecoration(color: PRColors.card, border: Border.all(color: PRColors.border), borderRadius: BorderRadius.circular(10)), child: const Icon(Icons.arrow_back, size: 18, color: PRColors.foreground)),
         ),
-        Text(widget.moduleKey, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: PRColors.foreground)),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('AI interview · ${widget.moduleKey}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Colors.white)),
+            const Text('Drive round · graded', style: TextStyle(fontSize: 12.5, color: Color(0xA6FFFFFF))),
+          ]),
+        ),
         if (_step == _Step.live)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(color: low ? PRColors.secondary.withValues(alpha: 0.15) : PRColors.card, border: Border.all(color: low ? PRColors.secondary : PRColors.border), borderRadius: BorderRadius.circular(999)),
-            child: Text('$mm:$ss', style: PR.mono(12.5).copyWith(fontWeight: FontWeight.w700, color: low ? PRColors.secondary : PRColors.foreground)),
-          )
-        else
-          const SizedBox(width: 36),
+          Semantics(
+            label: 'Time left $mm:$ss',
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 300),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              decoration: BoxDecoration(
+                color: low ? const Color(0x33F29590) : Colors.white.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(99),
+              ),
+              child: Text('$mm:$ss', style: PR.mono(14, color: low ? const Color(0xFFF29590) : Colors.white)),
+            ),
+          ),
       ]),
     );
   }
+
+  Widget _glassButton({required IconData icon, required String tooltip, required VoidCallback onTap}) => Tooltip(
+        message: tooltip,
+        child: Material(
+          color: Colors.white.withValues(alpha: 0.1),
+          shape: const CircleBorder(),
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: onTap,
+            child: SizedBox(width: 40, height: 40, child: Icon(icon, size: 19, color: Colors.white)),
+          ),
+        ),
+      );
+
+  Widget _whiteButton({required String label, IconData? trailing, VoidCallback? onTap}) => SizedBox(
+        width: double.infinity,
+        height: 58,
+        child: FilledButton(
+          onPressed: onTap,
+          style: FilledButton.styleFrom(
+            backgroundColor: Colors.white,
+            foregroundColor: _bg,
+            disabledBackgroundColor: Colors.white.withValues(alpha: 0.18),
+            disabledForegroundColor: Colors.white.withValues(alpha: 0.6),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          ),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Text(label, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+            if (trailing != null) ...[const SizedBox(width: 8), Icon(trailing, size: 19)],
+          ]),
+        ),
+      );
 
   Widget _body() => switch (_step) {
         _Step.preflight => _preflight(),
@@ -346,171 +425,244 @@ class _VoiceInterviewScreenState extends State<VoiceInterviewScreen> {
         _Step.ending || _Step.report => _endingView(),
       };
 
-  Widget _centered(List<Widget> children) => Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(30),
-          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: children),
-        ),
-      );
-
   Widget _preflight() {
     final info = widget.interview;
+    final exhausted = widget.interview?.exhausted ?? false;
     final attemptsLine = info == null
         ? null
         : info.attemptsAllowed == null
             ? 'Unlimited attempts · ${info.timeMin} minutes'
             : 'Attempt ${info.attemptsUsed + 1} of ${info.attemptsAllowed} · ${info.timeMin} minutes';
-    return _centered([
-      Container(width: 64, height: 64, alignment: Alignment.center, decoration: const BoxDecoration(shape: BoxShape.circle, color: PRColors.accent), child: const Icon(Icons.mic, size: 26, color: PRColors.accentFg)),
-      const SizedBox(height: 16),
-      Text('AI voice interview', style: PR.serif(21), textAlign: TextAlign.center),
-      const SizedBox(height: 12),
-      const Text(
-        'You will speak with an AI interviewer in real time. Find a quiet spot, keep your mic close, and answer naturally. The timer starts when you join.',
-        textAlign: TextAlign.center,
-        style: TextStyle(fontSize: 13.5, color: PRColors.muted, height: 1.5),
-      ),
-      const SizedBox(height: 12),
-      Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-        decoration: BoxDecoration(color: PRColors.secondary.withValues(alpha: 0.10), border: Border.all(color: PRColors.secondary.withValues(alpha: 0.35)), borderRadius: BorderRadius.circular(12)),
-        child: const Text(
-          'Once you join, leaving the interview — going back, closing or switching away from the app, or losing connection — ends it and uses this attempt. You cannot rejoin.',
-          textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 12.5, color: PRColors.foreground, height: 1.45),
-        ),
-      ),
-      if (attemptsLine != null) ...[
-        const SizedBox(height: 10),
-        Text(attemptsLine, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: PRColors.foreground)),
-      ],
-      if (_languages.length > 1) ...[
-        const SizedBox(height: 18),
-        const Text('INTERVIEW LANGUAGE', style: PR.labelCaps),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          alignment: WrapAlignment.center,
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Expanded(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(24, 28, 24, 16),
           children: [
-            for (final l in _languages)
-              ChoiceChip(
-                label: Text(l.native, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: _chosenLanguage == l.code ? Colors.white : PRColors.foreground)),
-                selected: _chosenLanguage == l.code,
-                onSelected: (_) => _pickLanguage(l.code),
-                selectedColor: PRColors.primary,
-                backgroundColor: PRColors.card,
-                side: BorderSide(color: _chosenLanguage == l.code ? PRColors.primary : PRColors.border),
-                showCheckmark: false,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+            Text('BEFORE WE BEGIN', style: PR.caps(color: _green, size: 12)),
+            const SizedBox(height: 10),
+            Text.rich(
+              TextSpan(children: [
+                const TextSpan(text: 'Find a quiet spot, then '),
+                TextSpan(text: 'talk it through', style: PR.serif(44, color: Colors.white, italic: true, height: 1)),
+                const TextSpan(text: '.'),
+              ]),
+              style: PR.serif(44, color: Colors.white, height: 1),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'You will speak with an AI interviewer in real time. Keep your mic close and answer naturally. The timer starts when you join.',
+              style: TextStyle(fontSize: 16, height: 1.5, color: _white70),
+            ),
+            const SizedBox(height: 24),
+            Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.06),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+                borderRadius: BorderRadius.circular(24),
               ),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                if (attemptsLine != null) ...[
+                  Row(children: [
+                    const Icon(Icons.timer_outlined, size: 18, color: _green),
+                    const SizedBox(width: 10),
+                    Expanded(child: Text(attemptsLine, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: Colors.white))),
+                  ]),
+                  const SizedBox(height: 12),
+                ],
+                const Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Padding(padding: EdgeInsets.only(top: 1), child: Icon(Icons.warning_amber_rounded, size: 18, color: Color(0xFFE8C47A))),
+                  SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Once you join, leaving the interview — going back, closing or switching away from the app, or losing connection — ends it and uses this attempt. You cannot rejoin.',
+                      style: TextStyle(fontSize: 14, height: 1.45, color: _white70),
+                    ),
+                  ),
+                ]),
+              ]),
+            ),
+            if (_languages.length > 1) ...[
+              const SizedBox(height: 22),
+              const Text('Interview language', style: TextStyle(fontSize: 13, color: Color(0xA6FFFFFF))),
+              const SizedBox(height: 8),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                for (final l in _languages)
+                  Semantics(
+                    selected: _chosenLanguage == l.code,
+                    button: true,
+                    child: Pressable(
+                      onTap: () => _pickLanguage(l.code),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 200),
+                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: _chosenLanguage == l.code ? Colors.white : Colors.white.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(99),
+                        ),
+                        child: Text(l.native,
+                            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: _chosenLanguage == l.code ? _bg : Colors.white)),
+                      ),
+                    ),
+                  ),
+              ]),
+              const SizedBox(height: 8),
+              const Text('The interviewer speaks and listens in this language. Mixing in English is fine.',
+                  style: TextStyle(fontSize: 13, height: 1.4, color: Color(0x8CFFFFFF))),
+            ],
+            if (_micDenied) ...[
+              const SizedBox(height: 18),
+              _alert(Icons.mic_off_rounded, 'Microphone access is required. Enable it in Settings and try again.',
+                  action: TextButton(onPressed: openAppSettings, style: TextButton.styleFrom(foregroundColor: _green), child: const Text('Open settings'))),
+            ],
+            if (_error != null) ...[
+              const SizedBox(height: 18),
+              _alert(Icons.error_outline_rounded, _error!),
+            ],
           ],
         ),
-        const SizedBox(height: 6),
-        const Text('The interviewer speaks and listens in this language. Mixing in English is fine.', textAlign: TextAlign.center, style: TextStyle(fontSize: 11.5, color: PRColors.muted, height: 1.4)),
-      ],
-      if (_micDenied) ...[
-        const SizedBox(height: 14),
-        const Text('Microphone access is required. Enable it in Settings and try again.', textAlign: TextAlign.center, style: TextStyle(fontSize: 12.5, color: PRColors.secondary, height: 1.4)),
-        const SizedBox(height: 8),
-        TextButton(onPressed: openAppSettings, child: const Text('Open settings')),
-      ],
-      if (_error != null) ...[
-        const SizedBox(height: 14),
-        Text(_error!, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12.5, color: PRColors.secondary, height: 1.4)),
-      ],
-      const SizedBox(height: 20),
-      FilledButton(
-        onPressed: (widget.interview?.exhausted ?? false) ? null : _begin,
-        style: FilledButton.styleFrom(backgroundColor: PRColors.primary, foregroundColor: Colors.white, minimumSize: const Size(0, 48), padding: const EdgeInsets.symmetric(horizontal: 26), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
-        child: Text(
-          (widget.interview?.exhausted ?? false) ? 'No attempts left' : 'Join interview',
-          style: const TextStyle(fontWeight: FontWeight.w600),
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
+        child: _whiteButton(
+          label: exhausted ? 'No attempts left' : 'Join interview',
+          trailing: exhausted ? null : Icons.arrow_forward_rounded,
+          onTap: exhausted ? null : _begin,
         ),
       ),
     ]);
   }
 
-  Widget _connecting() => _centered([
-        const SizedBox(width: 44, height: 44, child: CircularProgressIndicator(strokeWidth: 3)),
-        const SizedBox(height: 18),
-        Text('Connecting you to your interviewer…', style: PR.serif(18), textAlign: TextAlign.center),
-        const SizedBox(height: 10),
-        const Text('This takes a few seconds. Your interviewer will greet you first.', textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: PRColors.muted, height: 1.5)),
-      ]);
+  Widget _alert(IconData icon, String text, {Widget? action}) => Container(
+        padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+        decoration: BoxDecoration(color: const Color(0x26F29590), borderRadius: BorderRadius.circular(16)),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Padding(padding: const EdgeInsets.only(top: 1), child: Icon(icon, size: 18, color: const Color(0xFFF29590))),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(text, style: const TextStyle(fontSize: 14, height: 1.4, color: Colors.white)),
+              ?action,
+            ]),
+          ),
+        ]),
+      );
+
+  Widget _connecting() => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(30),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const _Orb(size: 120, speaking: false),
+            const SizedBox(height: 28),
+            Text('Connecting you to your interviewer…', textAlign: TextAlign.center, style: PR.serif(28, color: Colors.white)),
+            const SizedBox(height: 10),
+            const Text('This takes a few seconds. Your interviewer will greet you first.',
+                textAlign: TextAlign.center, style: TextStyle(fontSize: 15, height: 1.5, color: _white70)),
+          ]),
+        ),
+      );
 
   Widget _liveView() {
+    _TranscriptTurn? latest;
+    for (final t in _turns.reversed) {
+      if (!t.candidate) {
+        latest = t;
+        break;
+      }
+    }
+    final label = _agentSpeaking
+        ? 'Interviewer is speaking'
+        : _youSpeaking
+            ? 'Listening…'
+            : (latest == null ? 'Your interviewer is about to speak' : 'Your turn — speak naturally');
     return Column(children: [
+      const SizedBox(height: 14),
       Container(
-        width: double.infinity,
-        padding: const EdgeInsets.fromLTRB(20, 10, 20, 8),
-        child: Row(children: [
-          Container(width: 8, height: 8, decoration: const BoxDecoration(shape: BoxShape.circle, color: PRColors.destructive)),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+        decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.08), borderRadius: BorderRadius.circular(99)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          const PulseDot(color: Color(0xFFF29590), size: 6),
           const SizedBox(width: 7),
-          const Text('LIVE TRANSCRIPT', style: PR.labelCaps),
-          const Spacer(),
-          if (_languages.isNotEmpty)
-            Text(_languages.firstWhere((l) => l.code == _chosenLanguage, orElse: () => _languages.first).native, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: PRColors.muted)),
+          Text(_langLabel.isEmpty ? 'Live' : 'Live · $_langLabel', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xD9FFFFFF))),
         ]),
       ),
+      const SizedBox(height: 18),
+      _Orb(size: 150, speaking: _agentSpeaking),
+      const SizedBox(height: 18),
+      Semantics(liveRegion: true, child: Text(label.toUpperCase(), style: PR.caps(color: _green, size: 12.5))),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(24, 10, 24, 0),
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 300),
+          child: Text(
+            latest?.text ?? 'Connected — say hello when you hear the interviewer.',
+            key: ValueKey(latest?.segmentId ?? 'none'),
+            textAlign: TextAlign.center,
+            maxLines: 4,
+            overflow: TextOverflow.ellipsis,
+            style: PR.serif(24, color: Colors.white, height: 1.2),
+          ),
+        ),
+      ),
+      const SizedBox(height: 16),
       Expanded(
         child: _turns.isEmpty
-            ? _centered([
-                _waveform(),
-                const SizedBox(height: 16),
-                const Text('Connected — your interviewer is about to speak.', textAlign: TextAlign.center, style: TextStyle(fontSize: 13.5, color: PRColors.muted, height: 1.5)),
-              ])
-            : ListView.builder(
-                controller: _scroll,
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
-                itemCount: _turns.length,
-                itemBuilder: (_, i) {
-                  final t = _turns[i];
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      textDirection: t.candidate ? TextDirection.rtl : TextDirection.ltr,
-                      children: [
+            ? const SizedBox.shrink()
+            : Container(
+                margin: const EdgeInsets.symmetric(horizontal: 16),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.05),
+                  border: Border.all(color: Colors.white.withValues(alpha: 0.07)),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: ListView.builder(
+                  controller: _scroll,
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                  itemCount: _turns.length,
+                  itemBuilder: (_, i) {
+                    final t = _turns[i];
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Column(crossAxisAlignment: t.candidate ? CrossAxisAlignment.end : CrossAxisAlignment.start, children: [
+                        Text(t.candidate ? 'YOU' : 'INTERVIEWER', style: PR.caps(color: t.candidate ? const Color(0x8CFFFFFF) : _green, size: 10.5)),
+                        const SizedBox(height: 3),
                         Container(
-                          width: 34,
-                          height: 34,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(shape: BoxShape.circle, color: t.candidate ? PRColors.accent : PRColors.primary),
-                          child: t.candidate
-                              ? const Icon(Icons.person, size: 16, color: PRColors.accentFg)
-                              : const Icon(Icons.auto_awesome, size: 16, color: Colors.white),
-                        ),
-                        const SizedBox(width: 10),
-                        Flexible(
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
-                            decoration: t.candidate
-                                ? BoxDecoration(color: PRColors.primary.withValues(alpha: 0.10), border: Border.all(color: PRColors.primary.withValues(alpha: 0.25)), borderRadius: const BorderRadius.only(topLeft: Radius.circular(16), topRight: Radius.circular(4), bottomLeft: Radius.circular(16), bottomRight: Radius.circular(16)))
-                                : const BoxDecoration(color: PRColors.card, border: Border.fromBorderSide(BorderSide(color: PRColors.border)), borderRadius: BorderRadius.only(topLeft: Radius.circular(4), topRight: Radius.circular(16), bottomLeft: Radius.circular(16), bottomRight: Radius.circular(16))),
-                            child: Text(t.text, textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 14, color: PRColors.foreground, height: 1.45)),
+                          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+                          constraints: const BoxConstraints(maxWidth: 300),
+                          decoration: BoxDecoration(
+                            color: t.candidate ? const Color(0x332FA862) : Colors.white.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(14),
                           ),
+                          child: Text(t.text, textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 14, height: 1.45, color: Colors.white)),
                         ),
-                      ],
-                    ),
-                  );
-                },
+                      ]),
+                    );
+                  },
+                ),
               ),
       ),
       Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 18),
+        padding: const EdgeInsets.fromLTRB(24, 14, 24, 20),
         child: Column(children: [
           Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Container(width: 10, height: 10, decoration: const BoxDecoration(shape: BoxShape.circle, color: PRColors.primary)),
-            const SizedBox(width: 8),
-            const Text('Mic is live — just speak to answer', style: TextStyle(fontSize: 12.5, color: PRColors.muted)),
+            Icon(Icons.mic_rounded, size: 16, color: _youSpeaking ? _green : const Color(0x8CFFFFFF)),
+            const SizedBox(width: 6),
+            const Text('Mic is live — just speak to answer', style: TextStyle(fontSize: 13, color: Color(0x8CFFFFFF))),
           ]),
           const SizedBox(height: 12),
-          OutlinedButton.icon(
-            onPressed: _endInterview,
-            icon: const Icon(Icons.call_end, size: 17),
-            style: OutlinedButton.styleFrom(side: BorderSide(color: PRColors.secondary.withValues(alpha: 0.6)), foregroundColor: PRColors.secondary, minimumSize: const Size(0, 46), padding: const EdgeInsets.symmetric(horizontal: 24), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
-            label: const Text('End interview', style: TextStyle(fontWeight: FontWeight.w600)),
+          SizedBox(
+            width: double.infinity,
+            height: 58,
+            child: FilledButton.icon(
+              onPressed: _endInterview,
+              icon: const Icon(Icons.call_end_rounded, size: 19),
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0x33F29590),
+                foregroundColor: const Color(0xFFF7B4B0),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+              ),
+              label: const Text('End interview', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+            ),
           ),
         ]),
       ),
@@ -518,34 +670,161 @@ class _VoiceInterviewScreenState extends State<VoiceInterviewScreen> {
   }
 
   Widget _endingView() {
-    if (_scorePending) {
-      return _centered([
-        Container(width: 60, height: 60, alignment: Alignment.center, decoration: BoxDecoration(shape: BoxShape.circle, color: PRColors.primary.withValues(alpha: 0.14)), child: const Icon(Icons.hourglass_bottom, size: 26, color: PRColors.primary)),
-        const SizedBox(height: 16),
-        Text('Score on its way', style: PR.serif(21), textAlign: TextAlign.center),
-        const SizedBox(height: 12),
-        const Text('Your interview is submitted and is being evaluated. Check back on this drive in a few minutes.', textAlign: TextAlign.center, style: TextStyle(fontSize: 13.5, color: PRColors.muted, height: 1.5)),
-        const SizedBox(height: 20),
-        FilledButton(
-          onPressed: () => Navigator.pop(context),
-          style: FilledButton.styleFrom(backgroundColor: PRColors.primary, foregroundColor: Colors.white, minimumSize: const Size(0, 48), padding: const EdgeInsets.symmetric(horizontal: 26), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
-          child: const Text('Back to drive', style: TextStyle(fontWeight: FontWeight.w600)),
+    final pending = _scorePending;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Expanded(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(30),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Container(
+                width: 76,
+                height: 76,
+                decoration: BoxDecoration(shape: BoxShape.circle, color: _green.withValues(alpha: 0.16)),
+                child: Icon(pending ? Icons.hourglass_bottom_rounded : Icons.check_rounded, size: 34, color: _green),
+              ),
+              const SizedBox(height: 22),
+              Text(pending ? 'Score on its way' : 'Interview complete', textAlign: TextAlign.center, style: PR.serif(36, color: Colors.white)),
+              const SizedBox(height: 12),
+              Text(
+                pending
+                    ? 'Your interview is submitted and is being evaluated. Check back on this drive in a few minutes.'
+                    : 'Scoring your answers…',
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 15.5, height: 1.5, color: _white70),
+              ),
+              if (!pending) ...[
+                const SizedBox(height: 22),
+                const SizedBox(width: 30, height: 30, child: CircularProgressIndicator(strokeWidth: 3, color: _green)),
+              ],
+            ]),
+          ),
         ),
-      ]);
-    }
-    return _centered([
-      Container(width: 60, height: 60, alignment: Alignment.center, decoration: BoxDecoration(shape: BoxShape.circle, color: PRColors.primary.withValues(alpha: 0.14)), child: const Icon(Icons.check, size: 26, color: PRColors.primary)),
-      const SizedBox(height: 16),
-      Text('Interview complete', style: PR.serif(21), textAlign: TextAlign.center),
-      const SizedBox(height: 12),
-      const Text('Scoring your answers…', textAlign: TextAlign.center, style: TextStyle(fontSize: 13.5, color: PRColors.muted, height: 1.5)),
-      const SizedBox(height: 18),
-      const SizedBox(width: 30, height: 30, child: CircularProgressIndicator(strokeWidth: 3)),
+      ),
+      if (pending) Padding(padding: const EdgeInsets.fromLTRB(24, 8, 24, 20), child: _whiteButton(label: 'Back to drive', onTap: () => Navigator.pop(context))),
     ]);
   }
+}
 
-  Widget _waveform() => Row(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.end, children: [
-        for (final h in const <double>[16, 30, 22, 40, 26, 34, 18])
-          Padding(padding: const EdgeInsets.symmetric(horizontal: 2.5), child: Container(width: 5, height: h, decoration: BoxDecoration(color: PRColors.primary, borderRadius: BorderRadius.circular(3)))),
-      ]);
+/// Soft green glow behind the room that slowly breathes.
+class _Glow extends StatefulWidget {
+  const _Glow();
+  @override
+  State<_Glow> createState() => _GlowState();
+}
+
+class _GlowState extends State<_Glow> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(seconds: 6));
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduce) {
+      _c.stop();
+    } else if (!_c.isAnimating) {
+      _c.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+        animation: _c,
+        builder: (_, _) => Transform.scale(
+          scale: 0.92 + 0.12 * Curves.easeInOut.transform(_c.value),
+          child: const AspectRatio(
+            aspectRatio: 1,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: RadialGradient(colors: [Color(0x522FA862), Color(0x002FA862)], stops: [0, 0.65]),
+              ),
+            ),
+          ),
+        ),
+      );
+}
+
+/// The interviewer orb: breathes gently, and sends out ripple rings while the AI is speaking.
+class _Orb extends StatefulWidget {
+  final double size;
+  final bool speaking;
+  const _Orb({required this.size, required this.speaking});
+  @override
+  State<_Orb> createState() => _OrbState();
+}
+
+class _OrbState extends State<_Orb> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 2200));
+  bool _reduce = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (_reduce) {
+      _c.stop();
+    } else if (!_c.isAnimating) {
+      _c.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.size;
+    return SizedBox(
+      width: s * 1.3,
+      height: s * 1.3,
+      child: AnimatedBuilder(
+        animation: _c,
+        builder: (_, _) {
+          final t = _c.value;
+          final breathe = 1 + (widget.speaking ? 0.06 : 0.03) * (0.5 - (t - 0.5).abs()) * 2;
+          return Stack(alignment: Alignment.center, children: [
+            if (widget.speaking && !_reduce)
+              for (final offset in const [0.0, 0.5])
+                Builder(builder: (_) {
+                  final p = (t + offset) % 1.0;
+                  return Opacity(
+                    opacity: (1 - p) * 0.7,
+                    child: Container(
+                      width: s * (1 + 0.3 * p),
+                      height: s * (1 + 0.3 * p),
+                      decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: const Color(0x9966D598), width: 1.5)),
+                    ),
+                  );
+                }),
+            Transform.scale(
+              scale: breathe,
+              child: Container(
+                width: s,
+                height: s,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: const RadialGradient(
+                    center: Alignment(-0.32, -0.44),
+                    colors: [Color(0xFFA6F0C6), Color(0xFF2FA862), Color(0xFF0C4E2A)],
+                    stops: [0, 0.45, 0.85],
+                  ),
+                  boxShadow: [BoxShadow(color: const Color(0xFF2FA862).withValues(alpha: widget.speaking ? 0.55 : 0.4), blurRadius: 80)],
+                ),
+              ),
+            ),
+          ]);
+        },
+      ),
+    );
+  }
 }
