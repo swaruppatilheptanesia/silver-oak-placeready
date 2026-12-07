@@ -247,10 +247,15 @@ class SegmentedTabs extends StatelessWidget {
                       style: TextStyle(
                         fontFamily: PrFonts.sans,
                         fontSize: 14,
+                        height: 1.2,
+                        leadingDistribution: TextLeadingDistribution.even,
                         fontWeight: FontWeight.w600,
                         color: i == index ? pr.ink : pr.ink2,
                       ),
-                      child: Row(
+                      // Center + min width: a baseline-aligned Row pins itself to the top of a stretched parent.
+                      child: Center(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
                           mainAxisAlignment: MainAxisAlignment.center,
                           crossAxisAlignment: items[i].icon == null ? CrossAxisAlignment.baseline : CrossAxisAlignment.center,
                           textBaseline: TextBaseline.alphabetic,
@@ -268,6 +273,7 @@ class SegmentedTabs extends StatelessWidget {
                           ),
                         ],
                       ]),
+                      ),
                     ),
                   ),
                 ),
