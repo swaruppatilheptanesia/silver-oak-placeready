@@ -164,6 +164,25 @@ final mockInterviews = {
   ],
 };
 
+Map<String, dynamic> mockSession(String status) => {
+      'id': 's1',
+      'interview': {'name': 'HR basics'},
+      'status': status,
+      if (status == 'reviewed') 'overall_score': 76,
+      if (status == 'reviewed') 'reviewed_at': '2026-11-28T10:00:00Z',
+      'answers': [
+        {
+          'prompt': 'Tell me about yourself.',
+          'media_url': '/api/pr/media/a1.mp4',
+          'media_kind': 'video',
+          'duration_sec': 94,
+          'comments': status == 'reviewed' ? [{'body': 'Good structure. Open with your strongest project, not your school.', 'author_name': 'Prof. Mehta'}] : [],
+        },
+        {'prompt': 'Why do you want to join this company?', 'media_url': '/api/pr/media/a2.mp4', 'media_kind': 'video', 'duration_sec': 71, 'comments': []},
+        {'prompt': 'Describe a time you handled a conflict in a team.', 'media_url': '/api/pr/media/a3.mp4', 'media_kind': 'audio', 'duration_sec': 112, 'comments': []},
+      ],
+    };
+
 final videoCategories = {
   'data': [
     {'id': 'c1', 'name': 'Aptitude', 'subcategories': [{'id': 's1', 'name': 'Quant'}, {'id': 's2', 'name': 'Logical'}]},
@@ -196,4 +215,6 @@ Fixtures baseFixtures() => {
       '/pr/videos/categories': videoCategories,
       '/pr/videos': videosPage,
       '/pr/notifications/mine': notifications,
+      '/pr/mock-interviews/sessions/s1/mine': mockSession('reviewed'),
+      '/pr/mock-interviews/sessions/s2/mine': mockSession('submitted'),
     };

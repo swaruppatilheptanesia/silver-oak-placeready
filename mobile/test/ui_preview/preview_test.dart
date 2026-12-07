@@ -9,6 +9,8 @@ import 'package:placeready_mobile/screens/drive_detail_screen.dart';
 import 'package:placeready_mobile/screens/feedback_report_screen.dart';
 import 'package:placeready_mobile/screens/voice_interview_screen.dart';
 import 'package:placeready_mobile/screens/home_screen.dart';
+import 'package:placeready_mobile/screens/mock_review_screen.dart';
+import 'package:placeready_mobile/screens/mock_interview_screen.dart';
 import 'package:placeready_mobile/widgets/celebrate.dart';
 
 import 'fixtures.dart';
@@ -77,6 +79,9 @@ void main() {
     testWidgets('feedback ${dark ? 'dark' : 'light'}', (t) async {
       await shoot(t, 'feedback', () => const FeedbackReportScreen(report: _fb), fixtures: baseFixtures(), dark: dark, height: 1500);
     });
+    testWidgets('mock review ${dark ? 'dark' : 'light'}', (t) async {
+      await shoot(t, 'mock_review', () => const MockReviewScreen(sessionId: 's1', interviewName: 'HR basics'), fixtures: baseFixtures(), dark: dark, height: 1400);
+    });
     testWidgets('drive detail ${dark ? 'dark' : 'light'}', (t) async {
       await shoot(t, 'drive_detail', () => const DriveDetailScreen(driveId: 'd1', driveName: 'Infosys'), fixtures: baseFixtures(), dark: dark, height: 1500);
     });
@@ -97,6 +102,12 @@ void main() {
   });
   testWidgets('drive detail practice', (t) async {
     await shoot(t, 'drive_detail_practice', () => const DriveDetailScreen(driveId: 'd3', driveName: 'Practice'), fixtures: baseFixtures(), height: 700);
+  });
+  testWidgets('mock review pending', (t) async {
+    await shoot(t, 'mock_review_pending', () => const MockReviewScreen(sessionId: 's2', interviewName: 'Infosys HR prep'), fixtures: baseFixtures(), height: 1100);
+  });
+  testWidgets('mock record error', (t) async {
+    await shoot(t, 'mock_error', () => const MockInterviewScreen(interviewId: 'm2', interviewName: 'Infosys HR prep'), fixtures: baseFixtures());
   });
   testWidgets('notifications', (t) async {
     await shoot(t, 'notifications', () => const HomeScreen(), fixtures: baseFixtures(), act: (t) async {

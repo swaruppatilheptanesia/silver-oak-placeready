@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -8,7 +10,7 @@ import '../core/auth.dart';
 import '../core/media_saver.dart';
 import '../core/pr_service.dart';
 import '../theme.dart';
-import '../widgets/pr_widgets.dart';
+import '../widgets/ui.dart';
 import 'mock_review_screen.dart';
 
 /// Practice interview — records one real video answer per question (camera + mic), uploads each to
@@ -240,151 +242,447 @@ class _MockInterviewScreenState extends State<MockInterviewScreen> {
 
   void _toast(String m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m), duration: const Duration(seconds: 2)));
 
+  // ---------------------------------------------------------------- UI
+  // Full-bleed dark camera screen in both themes.
+
+  static const _bg = Color(0xFF0A100D);
+  static const _recRed = Color(0xFFC9403A);
+  static const _green = Color(0xFF2FA862);
+  static const _white70 = Color(0xBFFFFFFF);
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        backgroundColor: PRColors.card,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        title: Text(widget.interviewName, style: PR.serif(18)),
-        bottom: const PreferredSize(preferredSize: Size.fromHeight(1), child: Divider(height: 1, color: PRColors.border)),
+      backgroundColor: _bg,
+      body: DefaultTextStyle.merge(
+        style: const TextStyle(color: Colors.white),
+        child: switch (_phase) {
+          _Phase.loading || _Phase.submitting => _loadingView(_phase == _Phase.submitting ? 'Submitting your answers…' : 'Opening the camera…'),
+          _Phase.denied => _message(
+              Icons.videocam_off_outlined,
+              'Camera & microphone needed',
+              kIsWeb
+                  ? 'Your browser blocked the camera or microphone for this page. Click the camera icon in the address bar, choose "Allow" for both, then tap Try again.'
+                  : _settingsFix
+                      ? 'Camera or microphone access is turned off for PlaceReady. Turn both on in Settings, then tap Try again.'
+                      : 'Allow camera and microphone access to record your answers.',
+              detail: _deniedDetail,
+              action: ('Try again', _init),
+              secondary: _settingsFix ? ('Open settings', () async => openAppSettings()) : null,
+            ),
+          _Phase.error => _message(Icons.error_outline_rounded, _errorTitle, _error, action: ('Try again', _init), secondary: ('Go back', () async => Navigator.pop(context))),
+          _Phase.done => _done(),
+          _Phase.record => _record(),
+        },
       ),
-      body: switch (_phase) {
-        _Phase.loading => const Center(child: CircularProgressIndicator()),
-        _Phase.denied => _message(
-            Icons.videocam_off_outlined,
-            'Camera & microphone needed',
-            kIsWeb
-                ? 'Your browser blocked the camera or microphone for this page. Click the camera icon in the address bar, choose "Allow" for both, then tap Try again.'
-                : _settingsFix
-                    ? 'Camera or microphone access is turned off for PlaceReady. Turn both on in Settings, then tap Try again.'
-                    : 'Allow camera and microphone access to record your answers.',
-            detail: _deniedDetail,
-            action: ('Try again', _init),
-            secondary: _settingsFix ? ('Open settings', () async => openAppSettings()) : null,
-          ),
-        _Phase.error => _message(Icons.error_outline, _errorTitle, _error, action: ('Try again', _init), secondary: ('Go back', () async => Navigator.pop(context))),
-        _Phase.submitting => const Center(child: CircularProgressIndicator()),
-        _Phase.done => _done(),
-        _Phase.record => _record(),
-      },
     );
   }
 
-  Widget _message(IconData icon, String title, String body, {String detail = '', (String, Future<void> Function())? action, (String, Future<void> Function())? secondary}) => Center(
+  Widget _topBar({Widget? trailing, Widget? middle}) => SafeArea(
+        bottom: false,
         child: Padding(
-          padding: const EdgeInsets.all(28),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Icon(icon, size: 40, color: PRColors.muted),
-            const SizedBox(height: 14),
-            Text(title, style: PR.serif(18), textAlign: TextAlign.center),
-            const SizedBox(height: 8),
-            Text(body, style: const TextStyle(fontSize: 13, color: PRColors.muted, height: 1.5), textAlign: TextAlign.center),
-            if (detail.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Text('Browser said: $detail', style: PR.mono(10.5, color: PRColors.muted), textAlign: TextAlign.center),
-            ],
-            if (action != null) ...[
-              const SizedBox(height: 18),
-              FilledButton(
-                onPressed: () => action.$2(),
-                style: FilledButton.styleFrom(backgroundColor: PRColors.primary, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
-                child: Text(action.$1),
-              ),
-            ],
-            if (secondary != null) ...[
-              const SizedBox(height: 6),
-              TextButton(onPressed: () => secondary.$2(), style: TextButton.styleFrom(foregroundColor: PRColors.muted), child: Text(secondary.$1)),
-            ],
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+          child: Row(children: [
+            _glass(Icons.close_rounded, 'Close', () => Navigator.pop(context), size: 40),
+            const SizedBox(width: 12),
+            Expanded(child: middle ?? Text(widget.interviewName, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Colors.white))),
+            if (trailing != null) ...[const SizedBox(width: 12), trailing],
           ]),
         ),
       );
 
-  Widget _done() => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(28),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            const Icon(Icons.check_circle_outline, size: 46, color: PRColors.primary),
-            const SizedBox(height: 14),
-            Text('Submitted for review', style: PR.serif(19), textAlign: TextAlign.center),
-            const SizedBox(height: 8),
-            const Text('Your coordinator will review your answers and leave comments. Open this interview again any time to see the score and comments once it\'s reviewed.', style: TextStyle(fontSize: 13, color: PRColors.muted, height: 1.5), textAlign: TextAlign.center),
-            const SizedBox(height: 18),
-            FilledButton(
-              onPressed: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => MockReviewScreen(sessionId: _sessionId, interviewName: widget.interviewName))),
-              style: FilledButton.styleFrom(backgroundColor: PRColors.primary, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
-              child: const Text('View my submission'),
+  Widget _glass(IconData icon, String tooltip, VoidCallback? onTap, {double size = 52}) => Tooltip(
+        message: tooltip,
+        child: Opacity(
+          opacity: onTap == null ? 0.35 : 1,
+          child: ClipOval(
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+              child: Material(
+                color: Colors.white.withValues(alpha: 0.12),
+                child: InkWell(onTap: onTap, child: SizedBox(width: size, height: size, child: Icon(icon, size: size * 0.4, color: Colors.white))),
+              ),
             ),
-            TextButton(onPressed: () => Navigator.pop(context), style: TextButton.styleFrom(foregroundColor: PRColors.muted), child: const Text('Done')),
+          ),
+        ),
+      );
+
+  Widget _whiteButton(String label, VoidCallback? onTap, {IconData? trailing, double height = 54}) => SizedBox(
+        width: double.infinity,
+        height: height,
+        child: FilledButton(
+          onPressed: onTap,
+          style: FilledButton.styleFrom(
+            backgroundColor: Colors.white,
+            foregroundColor: _bg,
+            disabledBackgroundColor: Colors.white.withValues(alpha: 0.16),
+            disabledForegroundColor: Colors.white.withValues(alpha: 0.55),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          ),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Flexible(child: Text(label, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600))),
+            if (trailing != null) ...[const SizedBox(width: 8), Icon(trailing, size: 18)],
           ]),
         ),
       );
+
+  Widget _loadingView(String text) => Column(children: [
+        _topBar(),
+        Expanded(
+          child: Center(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const SizedBox(width: 34, height: 34, child: CircularProgressIndicator(strokeWidth: 3, color: Colors.white)),
+              const SizedBox(height: 16),
+              Text(text, style: const TextStyle(fontSize: 15, color: _white70)),
+            ]),
+          ),
+        ),
+      ]);
+
+  Widget _message(IconData icon, String title, String body, {String detail = '', (String, Future<void> Function())? action, (String, Future<void> Function())? secondary}) => Column(children: [
+        _topBar(),
+        Expanded(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(30),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Container(
+                  width: 76,
+                  height: 76,
+                  decoration: BoxDecoration(shape: BoxShape.circle, color: Colors.white.withValues(alpha: 0.1)),
+                  child: Icon(icon, size: 34, color: Colors.white),
+                ),
+                const SizedBox(height: 20),
+                Text(title, textAlign: TextAlign.center, style: PR.serif(32, color: Colors.white)),
+                const SizedBox(height: 10),
+                Text(body, textAlign: TextAlign.center, style: const TextStyle(fontSize: 15, height: 1.5, color: _white70)),
+                if (detail.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text('Browser said: $detail', textAlign: TextAlign.center, style: PR.mono(11.5, weight: FontWeight.w400, color: const Color(0x80FFFFFF))),
+                ],
+              ]),
+            ),
+          ),
+        ),
+        SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
+            child: Column(children: [
+              if (action != null) _whiteButton(action.$1, () => action.$2()),
+              if (secondary != null) ...[
+                const SizedBox(height: 6),
+                TextButton(onPressed: () => secondary.$2(), style: TextButton.styleFrom(foregroundColor: _white70), child: Text(secondary.$1)),
+              ],
+            ]),
+          ),
+        ),
+      ]);
+
+  Widget _done() => Stack(children: [
+        Positioned.fill(
+          child: DecoratedBox(
+            decoration: BoxDecoration(gradient: RadialGradient(center: const Alignment(0, -0.3), radius: 0.9, colors: [_green.withValues(alpha: 0.28), _bg])),
+          ),
+        ),
+        Column(children: [
+          _topBar(),
+          Expanded(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: 32),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  TweenAnimationBuilder<double>(
+                    tween: Tween(begin: 0.6, end: 1),
+                    duration: const Duration(milliseconds: 600),
+                    curve: Curves.elasticOut,
+                    builder: (_, v, child) => Transform.scale(scale: v, child: child),
+                    child: Container(
+                      width: 88,
+                      height: 88,
+                      decoration: const BoxDecoration(shape: BoxShape.circle, color: _green),
+                      child: const Icon(Icons.check_rounded, size: 42, color: Colors.white),
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  Text('Submitted for review', textAlign: TextAlign.center, style: PR.serif(38, color: Colors.white)),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Your coordinator will review your answers and leave comments. Open this interview again any time to see the score and comments once it\'s reviewed.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 15, height: 1.5, color: _white70),
+                  ),
+                ]),
+              ),
+            ),
+          ),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
+              child: Column(children: [
+                _whiteButton('View my submission',
+                    () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => MockReviewScreen(sessionId: _sessionId, interviewName: widget.interviewName)))),
+                const SizedBox(height: 6),
+                TextButton(onPressed: () => Navigator.pop(context), style: TextButton.styleFrom(foregroundColor: _white70), child: const Text('Done')),
+              ]),
+            ),
+          ),
+        ]),
+      ]);
+
+  Widget _cameraLayer() {
+    final cam = _cam;
+    if (cam == null || !cam.value.isInitialized) {
+      return const DecoratedBox(decoration: BoxDecoration(gradient: RadialGradient(center: Alignment(0, -0.3), radius: 1.2, colors: [Color(0xFF24302A), _bg], stops: [0, 0.7])));
+    }
+    final size = cam.value.previewSize;
+    if (size == null) return Center(child: CameraPreview(cam));
+    // Fill the screen (crop) — preview sizes are reported in landscape.
+    return ClipRect(
+      child: FittedBox(
+        fit: BoxFit.cover,
+        child: SizedBox(width: size.height, height: size.width, child: CameraPreview(cam)),
+      ),
+    );
+  }
 
   Widget _record() {
-    final cam = _cam;
     final allDone = _uploaded.length == _qs.length;
-    return ListView(padding: const EdgeInsets.all(16), children: [
-      Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-        Text('Question ${_idx + 1} of ${_qs.length}', style: PR.mono(11.5, weight: FontWeight.w600, color: PRColors.muted)),
-        Pill('${_uploaded.length}/${_qs.length} recorded', color: PRColors.accentFg, bg: PRColors.accent),
-      ]),
-      const SizedBox(height: 14),
-      PRCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Text('Q${_idx + 1}', style: PR.mono(11, color: PRColors.primary)),
-          Container(padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3), decoration: BoxDecoration(color: PRColors.accent, borderRadius: BorderRadius.circular(999)), child: Row(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.schedule, size: 12, color: PRColors.accentFg), const SizedBox(width: 5), Text('${_fmt(_timeLimit)} to answer', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: PRColors.accentFg))])),
-        ]),
-        const SizedBox(height: 8),
-        Text(_qs[_idx].prompt, style: PR.serif(17, weight: FontWeight.w400)),
-      ])),
-      const SizedBox(height: 14),
-      AspectRatio(
-        aspectRatio: 3 / 4,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(16),
-          child: Stack(fit: StackFit.expand, children: [
-            if (cam != null && cam.value.isInitialized) CameraPreview(cam) else Container(color: const Color(0xFF1B2E23)),
-            if (_rec == _RecState.recording) ...[
-              Positioned(top: 12, left: 12, child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(color: PRColors.secondary, borderRadius: BorderRadius.circular(999)),
-                child: Row(mainAxisSize: MainAxisSize.min, children: [const CircleAvatar(radius: 3.5, backgroundColor: Colors.white), const SizedBox(width: 7), Text('REC ${_fmt(_elapsed)} / ${_fmt(_timeLimit)}', style: PR.mono(11, color: Colors.white))]),
-              )),
-              Positioned(left: 12, right: 12, bottom: 12, child: ClipRRect(borderRadius: BorderRadius.circular(999), child: LinearProgressIndicator(value: _timeLimit == 0 ? 0 : _elapsed / _timeLimit, minHeight: 5, backgroundColor: Colors.white24, color: Colors.white))),
+    final recording = _rec == _RecState.recording;
+    final uploading = _rec == _RecState.uploading;
+    final recorded = _rec == _RecState.recorded;
+    final hint = switch (_rec) {
+      _RecState.idle => 'Tap to record · ${_fmt(_timeLimit)} max',
+      _RecState.recording => 'Tap to stop',
+      _RecState.uploading => 'Uploading…',
+      _RecState.recorded => 'Answer saved${_durations[_idx] != null ? ' · ${_durations[_idx]}' : ''}',
+    };
+    final canSubmit = _uploaded.isNotEmpty && !recording && !uploading;
+    return Stack(children: [
+      Positioned.fill(child: _cameraLayer()),
+      // Legibility scrims top and bottom.
+      const Positioned.fill(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0x99000000), Color(0x00000000), Color(0x00000000), Color(0xB3000000)],
+              stops: [0, 0.32, 0.55, 1],
+            ),
+          ),
+        ),
+      ),
+      // Face guide.
+      if (!recorded)
+        Align(
+          alignment: const Alignment(0, 0.05),
+          child: IgnorePointer(
+            child: CustomPaint(size: const Size(210, 280), painter: _DashedOvalPainter(color: Colors.white.withValues(alpha: recording ? 0.18 : 0.3))),
+          ),
+        ),
+      Column(children: [
+        _topBar(
+          middle: Row(children: [
+            for (var i = 0; i < _qs.length; i++) ...[
+              if (i > 0) const SizedBox(width: 5),
+              Expanded(
+                child: Semantics(
+                  button: true,
+                  label: 'Question ${i + 1}${_uploaded.contains(i) ? ', recorded' : ''}',
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: recording || uploading ? null : () => _goto(i),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 400),
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: _uploaded.contains(i) ? const Color(0xFF4CC47E) : (i == _idx ? Colors.white : Colors.white.withValues(alpha: 0.25)),
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ],
-            if (_rec == _RecState.uploading) Container(color: Colors.black38, child: const Center(child: CircularProgressIndicator(color: Colors.white))),
-            if (_rec == _RecState.recorded)
-              Positioned(top: 12, left: 12, child: Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5), decoration: BoxDecoration(color: PRColors.card, borderRadius: BorderRadius.circular(999)), child: Text('Saved · ${_durations[_idx] ?? ''}', style: PR.mono(11)))),
+          ]),
+          trailing: recording
+              ? Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(color: _recRed.withValues(alpha: 0.9), borderRadius: BorderRadius.circular(99)),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    const PulseDot(color: Colors.white, size: 7),
+                    const SizedBox(width: 6),
+                    Text(_fmt(_elapsed), style: PR.mono(13, color: Colors.white)),
+                  ]),
+                )
+              : Text('${_uploaded.length}/${_qs.length}', style: PR.mono(13, color: _white70)),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(22),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.1),
+                  border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+                  borderRadius: BorderRadius.circular(22),
+                ),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Row(children: [
+                    Expanded(child: Text('Question ${_idx + 1} of ${_qs.length}'.toUpperCase(), style: PR.caps(color: _white70, size: 12))),
+                    const Icon(Icons.schedule_rounded, size: 14, color: _white70),
+                    const SizedBox(width: 4),
+                    Text('${_fmt(_timeLimit)} to answer', style: const TextStyle(fontSize: 12.5, color: _white70)),
+                  ]),
+                  const SizedBox(height: 6),
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 300),
+                    child: Text(_qs[_idx].prompt, key: ValueKey(_idx), style: PR.serif(27, color: Colors.white, height: 1.12)),
+                  ),
+                ]),
+              ),
+            ),
+          ),
+        ),
+        const Spacer(),
+        SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+            child: Column(children: [
+              Semantics(liveRegion: true, child: Text(hint, style: const TextStyle(fontSize: 14, color: _white70))),
+              const SizedBox(height: 14),
+              Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                recorded
+                    ? _glass(Icons.replay_rounded, 'Re-record', () => setState(() => _rec = _RecState.idle))
+                    : _glass(Icons.chevron_left_rounded, 'Previous question', _idx > 0 && !recording && !uploading ? () => _goto(_idx - 1) : null),
+                const SizedBox(width: 30),
+                _RecordButton(
+                  state: _rec,
+                  progress: _timeLimit == 0 ? 0 : _elapsed / _timeLimit,
+                  onTap: switch (_rec) {
+                    _RecState.idle => _startRec,
+                    _RecState.recording => _stopRec,
+                    _ => null,
+                  },
+                ),
+                const SizedBox(width: 30),
+                _glass(Icons.chevron_right_rounded, 'Next question', _idx < _qs.length - 1 && !recording && !uploading ? () => _goto(_idx + 1) : null),
+              ]),
+              const SizedBox(height: 18),
+              _whiteButton(
+                allDone ? 'Submit for review' : 'Submit ${_uploaded.length} of ${_qs.length} for review',
+                canSubmit ? _submit : null,
+                trailing: Icons.arrow_forward_rounded,
+              ),
+            ]),
+          ),
+        ),
+      ]),
+    ]);
+  }
+}
+
+/// The big record control: red dot → rounded square while recording (ring fills to the time limit),
+/// spinner while uploading, green check once saved.
+class _RecordButton extends StatelessWidget {
+  final _RecState state;
+  final double progress;
+  final VoidCallback? onTap;
+  const _RecordButton({required this.state, required this.progress, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final label = switch (state) {
+      _RecState.idle => 'Start recording',
+      _RecState.recording => 'Stop and upload',
+      _RecState.uploading => 'Uploading',
+      _RecState.recorded => 'Answer saved',
+    };
+    const red = Color(0xFFC9403A);
+    return Semantics(
+      button: true,
+      label: label,
+      child: GestureDetector(
+        onTap: onTap,
+        child: SizedBox(
+          width: 92,
+          height: 92,
+          child: Stack(alignment: Alignment.center, children: [
+            CustomPaint(size: const Size(92, 92), painter: _RecRingPainter(progress: state == _RecState.recording ? progress : 0)),
+            switch (state) {
+              _RecState.uploading => const SizedBox(width: 30, height: 30, child: CircularProgressIndicator(strokeWidth: 3, color: Colors.white)),
+              _RecState.recorded => Container(
+                  width: 66,
+                  height: 66,
+                  decoration: const BoxDecoration(shape: BoxShape.circle, color: Color(0xFF2FA862)),
+                  child: const Icon(Icons.check_rounded, size: 30, color: Colors.white),
+                ),
+              _ => AnimatedContainer(
+                  duration: const Duration(milliseconds: 250),
+                  curve: Curves.easeOutBack,
+                  width: state == _RecState.recording ? 30 : 66,
+                  height: state == _RecState.recording ? 30 : 66,
+                  decoration: BoxDecoration(color: red, borderRadius: BorderRadius.circular(state == _RecState.recording ? 8 : 33)),
+                ),
+            },
           ]),
         ),
       ),
-      const SizedBox(height: 14),
-      if (_rec == _RecState.idle)
-        SizedBox(height: 50, child: FilledButton.icon(onPressed: _startRec, icon: const Icon(Icons.fiber_manual_record, size: 16), label: const Text('Start recording', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)), style: FilledButton.styleFrom(backgroundColor: PRColors.secondary, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))))),
-      if (_rec == _RecState.recording)
-        SizedBox(height: 50, child: FilledButton.icon(onPressed: _stopRec, icon: const Icon(Icons.stop, size: 18), label: const Text('Stop & upload', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)), style: FilledButton.styleFrom(backgroundColor: PRColors.foreground, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))))),
-      if (_rec == _RecState.uploading)
-        const SizedBox(height: 50, child: Center(child: Text('Uploading…', style: TextStyle(fontSize: 13, color: PRColors.muted)))),
-      if (_rec == _RecState.recorded)
-        Row(children: [
-          Expanded(child: SizedBox(height: 48, child: OutlinedButton(onPressed: () => setState(() => _rec = _RecState.idle), style: OutlinedButton.styleFrom(side: const BorderSide(color: PRColors.border, width: 1.5), foregroundColor: PRColors.foreground, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))), child: const Text('Re-record', style: TextStyle(fontWeight: FontWeight.w600))))),
-          if (_idx < _qs.length - 1) ...[
-            const SizedBox(width: 10),
-            Expanded(child: SizedBox(height: 48, child: FilledButton(onPressed: () => _goto(_idx + 1), style: FilledButton.styleFrom(backgroundColor: PRColors.primary, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))), child: const Text('Next question', style: TextStyle(fontWeight: FontWeight.w600))))),
-          ],
-        ]),
-      const SizedBox(height: 12),
-      Row(children: [
-        if (_idx > 0) TextButton(onPressed: () => _goto(_idx - 1), style: TextButton.styleFrom(foregroundColor: PRColors.muted, padding: EdgeInsets.zero), child: const Text('Previous question', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600))),
-        const Spacer(),
-      ]),
-      const SizedBox(height: 8),
-      SizedBox(height: 50, child: FilledButton(
-        onPressed: _uploaded.isEmpty || _rec == _RecState.recording || _rec == _RecState.uploading ? null : _submit,
-        style: FilledButton.styleFrom(backgroundColor: PRColors.primary, foregroundColor: Colors.white, disabledBackgroundColor: PRColors.border, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
-        child: Text(allDone ? 'Submit for review' : 'Submit ${_uploaded.length} of ${_qs.length} for review', style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
-      )),
-    ]);
+    );
   }
+}
+
+class _RecRingPainter extends CustomPainter {
+  final double progress;
+  _RecRingPainter({required this.progress});
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = size.center(Offset.zero);
+    final r = size.width / 2 - 3;
+    canvas.drawCircle(c, r, Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 4
+      ..color = Colors.white.withValues(alpha: 0.85));
+    if (progress > 0) {
+      canvas.drawArc(Rect.fromCircle(center: c, radius: r), -math.pi / 2, 2 * math.pi * progress.clamp(0, 1), false, Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 4
+        ..strokeCap = StrokeCap.round
+        ..color = const Color(0xFFC9403A));
+    }
+  }
+
+  @override
+  bool shouldRepaint(_RecRingPainter old) => old.progress != progress;
+}
+
+class _DashedOvalPainter extends CustomPainter {
+  final Color color;
+  _DashedOvalPainter({required this.color});
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()..addOval(Offset.zero & size);
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2
+      ..color = color;
+    for (final m in path.computeMetrics()) {
+      for (double d = 0; d < m.length; d += 14) {
+        canvas.drawPath(m.extractPath(d, d + 7), paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DashedOvalPainter old) => old.color != color;
 }
