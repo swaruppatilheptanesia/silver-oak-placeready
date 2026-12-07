@@ -1,18 +1,23 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+
 import '../core/auth.dart';
 import '../core/pr_service.dart';
 import '../core/push_service.dart';
 import '../theme.dart';
+import '../widgets/shell.dart';
+import '../widgets/ui.dart';
 import 'drive_detail_screen.dart';
 import 'drive_report_screen.dart';
-import 'mock_review_screen.dart';
-import 'today_screen.dart';
 import 'drives_screen.dart';
-import 'progress_screen.dart';
+import 'mock_review_screen.dart';
+import 'practice_hub_screen.dart';
 import 'profile_screen.dart';
+import 'progress_screen.dart';
+import 'today_screen.dart';
 
-/// Student app shell — phone header + 4 bottom tabs (Today / Drives / Progress / Profile).
+/// Student app shell — four tabs (Today / Drives / My Readiness / Practice) in a floating glass bar.
+/// Every tab header carries the notification bell and the avatar that opens Profile.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
   @override
@@ -21,11 +26,18 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   int _tab = 0;
-  static const _titles = ['Today', 'Drives', 'My Readiness', 'Profile'];
+  final _practiceSegment = ValueNotifier<int>(0);
 
   late final PrService _pr;
   int _unread = 0;
   AppLifecycleListener? _lifecycle;
+
+  static const _tabs = [
+    GlassTab('Today', Icons.wb_sunny_outlined, Icons.wb_sunny_rounded),
+    GlassTab('Drives', Icons.business_center_outlined, Icons.business_center_rounded),
+    GlassTab('My Readiness', Icons.donut_large_rounded, Icons.donut_large_rounded),
+    GlassTab('Practice', Icons.track_changes_rounded, Icons.track_changes_rounded),
+  ];
 
   @override
   void initState() {
@@ -44,6 +56,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _lifecycle?.dispose();
+    _practiceSegment.dispose();
     PushService.instance
       ..onOpen = null
       ..onMessage = null;
@@ -75,87 +88,47 @@ class _HomeScreenState extends State<HomeScreen> {
     } else if (route == 'drives' || route == 'drive') {
       _go(1);
     } else {
-      _openNotifications(context);
+      _openNotifications();
     }
     _refreshUnread();
   }
 
   void _go(int i) => setState(() => _tab = i);
 
+  void _openProfile() => Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => Scaffold(appBar: AppBar(title: const Text('Profile')), body: const ProfileScreen()),
+      ));
+
   @override
   Widget build(BuildContext context) {
-    final unread = _unread;
     final name = context.watch<AuthController>().user?.name ?? '';
-    final initials = name.isEmpty
-        ? '—'
-        : name.split(' ').where((w) => w.isNotEmpty).map((w) => w[0]).take(2).join().toUpperCase();
 
-    final pages = [
-      TodayScreen(onGoDrives: () => _go(1), onGoProgress: () => _go(2)),
-      const DrivesScreen(),
-      const ProgressScreen(),
-      const ProfileScreen(),
+    final pages = <Widget>[
+      _LegacyTab(title: 'Today', child: TodayScreen(onGoDrives: () => _go(1), onGoProgress: () => _go(2))),
+      const _LegacyTab(title: 'Drives', child: DrivesScreen()),
+      const _LegacyTab(title: 'My Readiness', child: ProgressScreen()),
+      const Padding(padding: EdgeInsets.only(bottom: kTabClearance), child: PracticeHubScreen()),
     ];
 
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: PRColors.card,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        titleSpacing: 16,
-        title: Row(children: [
-          Container(width: 30, height: 30, alignment: Alignment.center,
-            decoration: BoxDecoration(color: PRColors.primary, borderRadius: BorderRadius.circular(9)),
-            child: Text('P', style: PR.serif(15, color: Colors.white))),
-          const SizedBox(width: 9),
-          Text(_titles[_tab], style: PR.serif(18)),
-        ]),
-        actions: [
-          Stack(alignment: Alignment.center, children: [
-            IconButton(
-              icon: const Icon(Icons.notifications_none_rounded, color: PRColors.foreground),
-              onPressed: () => _openNotifications(context),
-            ),
-            if (unread > 0)
-              Positioned(right: 4, top: 6, child: Container(
-                constraints: const BoxConstraints(minWidth: 17),
-                height: 17,
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(color: PRColors.secondary, borderRadius: BorderRadius.circular(999)),
-                child: Text(unread > 99 ? '99+' : '$unread', style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: Colors.white)),
-              )),
-          ]),
-          Padding(
-            padding: const EdgeInsets.only(right: 12, left: 2),
-            child: CircleAvatar(radius: 15, backgroundColor: PRColors.accent, child: Text(initials, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: PRColors.accentFg))),
-          ),
-        ],
-        bottom: const PreferredSize(preferredSize: Size.fromHeight(1), child: Divider(height: 1, color: PRColors.border)),
-      ),
-      body: IndexedStack(index: _tab, children: pages),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab,
-        onDestinationSelected: _go,
-        backgroundColor: PRColors.card,
-        indicatorColor: PRColors.accent,
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.today_outlined), selectedIcon: Icon(Icons.today), label: 'Today'),
-          NavigationDestination(icon: Icon(Icons.work_outline), selectedIcon: Icon(Icons.work), label: 'Drives'),
-          NavigationDestination(icon: Icon(Icons.insights_outlined), selectedIcon: Icon(Icons.insights), label: 'My Readiness'),
-          NavigationDestination(icon: Icon(Icons.person_outline), selectedIcon: Icon(Icons.person), label: 'Profile'),
-        ],
+    return ShellScope(
+      unread: _unread,
+      userName: name,
+      openNotifications: _openNotifications,
+      openProfile: _openProfile,
+      goTab: _go,
+      practiceSegment: _practiceSegment,
+      child: Scaffold(
+        extendBody: true,
+        body: IndexedStack(index: _tab, children: pages),
+        bottomNavigationBar: GlassTabBar(tabs: _tabs, index: _tab, onTap: _go),
       ),
     );
   }
 
-  void _openNotifications(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: PRColors.card,
-      showDragHandle: true,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+  void _openNotifications() {
+    showPrSheet(
+      context,
+      maxHeightFactor: 0.88,
       builder: (_) => _InboxSheet(
         pr: _pr,
         onUnread: (n) {
@@ -170,8 +143,24 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-/// The notification inbox (Batch J): every notification type, unread highlighted, tap to open what it's
-/// about, pull to refresh, mark all read.
+/// Interim wrapper for a tab not yet redesigned: header with bell + avatar above the old body.
+class _LegacyTab extends StatelessWidget {
+  final String title;
+  final Widget child;
+  const _LegacyTab({required this.title, required this.child});
+  @override
+  Widget build(BuildContext context) => SafeArea(
+        bottom: false,
+        child: Column(children: [
+          TabHeader(title),
+          const SizedBox(height: 8),
+          Expanded(child: Padding(padding: const EdgeInsets.only(bottom: kTabClearance), child: child)),
+        ]),
+      );
+}
+
+/// The notification inbox (Batch J): every notification type, grouped Today / Earlier, unread
+/// highlighted, tap to open what it's about, pull to refresh, mark all read.
 class _InboxSheet extends StatefulWidget {
   final PrService pr;
   final void Function(int unread) onUnread;
@@ -237,7 +226,7 @@ class _InboxSheetState extends State<_InboxSheet> {
   }
 
   static IconData _icon(String type) => switch (type) {
-        'drive' || 'sou_event' => Icons.work_outline,
+        'drive' || 'sou_event' => Icons.business_center_outlined,
         'stage' => Icons.lock_open_rounded,
         'result' => Icons.fact_check_outlined,
         'interview' => Icons.record_voice_over_outlined,
@@ -247,84 +236,151 @@ class _InboxSheetState extends State<_InboxSheet> {
         _ => Icons.notifications_none_rounded,
       };
 
+  static PrTone _tone(String type) => switch (type) {
+        'stage' || 'eligibility' => PrTone.pri,
+        'result' => PrTone.blue,
+        'interview' || 'mock' => PrTone.amber,
+        'nudge' => PrTone.red,
+        _ => PrTone.neutral,
+      };
+
   static String _relTime(String? iso) {
     if (iso == null) return '';
     final t = DateTime.tryParse(iso);
     if (t == null) return '';
     final m = DateTime.now().difference(t).inMinutes;
-    if (m < 1) return 'just now';
-    if (m < 60) return '${m}m ago';
+    if (m < 1) return 'now';
+    if (m < 60) return '${m}m';
     final h = (m / 60).round();
-    if (h < 24) return '${h}h ago';
-    return '${(h / 24).round()}d ago';
+    if (h < 24) return '${h}h';
+    return '${(h / 24).round()}d';
+  }
+
+  static bool _isToday(String? iso) {
+    final t = DateTime.tryParse(iso ?? '')?.toLocal();
+    if (t == null) return false;
+    final n = DateTime.now();
+    return t.year == n.year && t.month == n.month && t.day == n.day;
   }
 
   @override
   Widget build(BuildContext context) {
+    final pr = context.pr;
+    final today = _items.where((n) => _isToday(n.createdAt)).toList();
+    final earlier = _items.where((n) => !_isToday(n.createdAt)).toList();
+
+    Widget body;
+    if (_loading) {
+      body = const Padding(padding: EdgeInsets.fromLTRB(16, 8, 16, 16), child: SkeletonList(count: 4, height: 62, padding: EdgeInsets.zero));
+    } else if (_error != null) {
+      body = EmptyState(
+        icon: Icons.cloud_off_rounded,
+        tone: PrTone.red,
+        title: 'Couldn’t load',
+        body: _error,
+        actionLabel: 'Retry',
+        onAction: () {
+          setState(() => _loading = true);
+          _load();
+        },
+      );
+    } else if (_items.isEmpty) {
+      body = const EmptyState(
+        icon: Icons.notifications_none_rounded,
+        title: 'You’re all caught up',
+        body: 'New drives, results and reviews will show up here.',
+      );
+    } else {
+      body = RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          shrinkWrap: true,
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+          children: [
+            if (today.isNotEmpty) ...[_groupHead('Today'), for (final n in today) _row(n)],
+            if (earlier.isNotEmpty) ...[_groupHead('Earlier'), for (final n in earlier) _row(n)],
+          ],
+        ),
+      );
+    }
+
     return SafeArea(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.8),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 12, 8),
-            child: Row(children: [
-              Expanded(child: Text('Notifications', style: PR.serif(19))),
-              if (_unread > 0)
-                TextButton.icon(
-                  onPressed: _markAll,
-                  icon: const Icon(Icons.done_all, size: 16),
-                  label: const Text('Mark all read'),
-                  style: TextButton.styleFrom(foregroundColor: PRColors.primary),
-                ),
-            ]),
-          ),
-          const Divider(height: 1, color: PRColors.border),
-          if (_loading)
-            const Padding(padding: EdgeInsets.all(28), child: CircularProgressIndicator())
-          else if (_error != null)
-            Padding(
-              padding: const EdgeInsets.all(28),
-              child: Column(children: [
-                Text(_error!, style: const TextStyle(fontSize: 13, color: PRColors.muted)),
-                TextButton(onPressed: _load, child: const Text('Retry')),
-              ]),
-            )
-          else if (_items.isEmpty)
-            const Padding(padding: EdgeInsets.all(28), child: Text('No notifications yet.', style: TextStyle(fontSize: 13, color: PRColors.muted)))
-          else
-            Flexible(
-              child: RefreshIndicator(
-                onRefresh: _load,
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  padding: EdgeInsets.zero,
-                  itemCount: _items.length,
-                  separatorBuilder: (_, _) => const Divider(height: 1, color: PRColors.border),
-                  itemBuilder: (_, i) {
-                    final n = _items[i];
-                    return ListTile(
-                      onTap: () => _tap(n),
-                      tileColor: n.read ? null : PRColors.primary.withValues(alpha: 0.05),
-                      leading: Icon(_icon(n.type), color: n.read ? PRColors.muted : PRColors.primary, size: 20),
-                      title: Text(n.title, style: TextStyle(fontSize: 12.5, fontWeight: n.read ? FontWeight.w500 : FontWeight.w700, color: PRColors.foreground)),
-                      subtitle: Text(
-                        [if (n.body != null && n.body!.isNotEmpty) n.body!, _relTime(n.createdAt)].join('\n'),
-                        style: const TextStyle(fontSize: 11.5, color: PRColors.muted, height: 1.4),
-                      ),
-                      isThreeLine: n.body != null && n.body!.isNotEmpty,
-                    );
-                  },
+      top: false,
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 16, 8),
+          child: Row(children: [
+            Expanded(
+              child: Text('Notifications',
+                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700, letterSpacing: -0.5, color: pr.ink)),
+            ),
+            if (_unread > 0)
+              Pressable(
+                onTap: _markAll,
+                child: Container(
+                  height: 34,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(color: pr.priSoft, borderRadius: BorderRadius.circular(99)),
+                  child: Text('Mark all read', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: pr.priText)),
                 ),
               ),
-            ),
-          Padding(
-            padding: const EdgeInsets.all(14),
-            child: Text(
-              PushService.instance.available ? 'In-app + push notifications' : 'In-app notifications',
-              style: const TextStyle(fontSize: 11, color: PRColors.muted),
-            ),
+          ]),
+        ),
+        Flexible(child: body),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+          child: Text(
+            PushService.instance.available ? 'In-app + push notifications' : 'In-app notifications',
+            style: TextStyle(fontSize: 12, color: pr.ink3),
           ),
-        ]),
+        ),
+      ]),
+    );
+  }
+
+  Widget _groupHead(String h) => Padding(
+        padding: const EdgeInsets.fromLTRB(8, 14, 8, 6),
+        child: Text(h.toUpperCase(), style: PR.caps(color: context.pr.ink3)),
+      );
+
+  Widget _row(PrNotificationDto n) {
+    final pr = context.pr;
+    final hasBody = n.body != null && n.body!.isNotEmpty;
+    return FadeUp(
+      child: Material(
+        color: n.read ? Colors.transparent : pr.priSoft.withValues(alpha: pr.isDark ? 0.35 : 0.45),
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: () => _tap(n),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              IconBadge(_icon(n.type), tone: _tone(n.type), size: 40),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(n.title,
+                      style: TextStyle(fontSize: 15, height: 1.3, fontWeight: n.read ? FontWeight.w500 : FontWeight.w600, color: pr.ink)),
+                  if (hasBody) ...[
+                    const SizedBox(height: 3),
+                    Text(n.body!, style: TextStyle(fontSize: 13.5, height: 1.35, color: pr.ink2)),
+                  ],
+                ]),
+              ),
+              const SizedBox(width: 8),
+              Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                Text(_relTime(n.createdAt), style: TextStyle(fontSize: 12.5, color: pr.ink3)),
+                if (!n.read) ...[
+                  const SizedBox(height: 8),
+                  Container(width: 9, height: 9, decoration: BoxDecoration(color: pr.pri, shape: BoxShape.circle)),
+                ],
+              ]),
+            ]),
+          ),
+        ),
       ),
     );
   }
