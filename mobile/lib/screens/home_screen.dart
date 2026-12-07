@@ -96,7 +96,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void _go(int i) => setState(() => _tab = i);
 
   void _openProfile() => Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => Scaffold(appBar: AppBar(title: const Text('Profile')), body: const ProfileScreen()),
+        builder: (_) => const ProfileScreen(),
       ));
 
   @override

@@ -215,6 +215,12 @@ Fixtures baseFixtures() => {
       '/pr/videos/categories': videoCategories,
       '/pr/videos': videosPage,
       '/pr/notifications/mine': notifications,
+      '/pr/students/me': {
+        'student': {'full_name': 'Aarav Mehta', 'enrollment_number': '2301031000418', 'batch': '2027', 'institute': 'SOCET', 'course': 'B.Tech', 'branch': 'Computer Engineering'},
+        'academic': {'cgpa': 8.1},
+        'skills': ['Java', 'SQL', {'name': 'React'}],
+      },
+      '/pr/admin/deletion-requests/mine': {'data': []},
       '/pr/mock-interviews/sessions/s1/mine': mockSession('reviewed'),
       '/pr/mock-interviews/sessions/s2/mine': mockSession('submitted'),
     };

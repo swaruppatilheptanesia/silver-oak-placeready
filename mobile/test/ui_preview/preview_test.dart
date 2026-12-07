@@ -11,6 +11,8 @@ import 'package:placeready_mobile/screens/voice_interview_screen.dart';
 import 'package:placeready_mobile/screens/home_screen.dart';
 import 'package:placeready_mobile/screens/mock_review_screen.dart';
 import 'package:placeready_mobile/screens/mock_interview_screen.dart';
+import 'package:placeready_mobile/screens/profile_screen.dart';
+import 'package:placeready_mobile/screens/privacy_screens.dart';
 import 'package:placeready_mobile/widgets/celebrate.dart';
 
 import 'fixtures.dart';
@@ -82,6 +84,9 @@ void main() {
     testWidgets('mock review ${dark ? 'dark' : 'light'}', (t) async {
       await shoot(t, 'mock_review', () => const MockReviewScreen(sessionId: 's1', interviewName: 'HR basics'), fixtures: baseFixtures(), dark: dark, height: 1400);
     });
+    testWidgets('profile ${dark ? 'dark' : 'light'}', (t) async {
+      await shoot(t, 'profile', () => const ProfileScreen(), fixtures: baseFixtures(), dark: dark, height: 1400);
+    });
     testWidgets('drive detail ${dark ? 'dark' : 'light'}', (t) async {
       await shoot(t, 'drive_detail', () => const DriveDetailScreen(driveId: 'd1', driveName: 'Infosys'), fixtures: baseFixtures(), dark: dark, height: 1500);
     });
@@ -108,6 +113,18 @@ void main() {
   });
   testWidgets('mock record error', (t) async {
     await shoot(t, 'mock_error', () => const MockInterviewScreen(interviewId: 'm2', interviewName: 'Infosys HR prep'), fixtures: baseFixtures());
+  });
+  testWidgets('consent', (t) async {
+    await shoot(t, 'consent', () => const ConsentScreen(), fixtures: baseFixtures(), height: 1100);
+  });
+  testWidgets('deletion', (t) async {
+    await shoot(t, 'deletion', () => const DeletionScreen(), fixtures: baseFixtures(), dark: true);
+  });
+  testWidgets('profile to dark', (t) async {
+    await shoot(t, 'profile_toggled', () => const ProfileScreen(), fixtures: baseFixtures(), act: (t) async {
+      await t.tap(find.text('Dark'));
+      await t.pump(const Duration(milliseconds: 400));
+    });
   });
   testWidgets('notifications', (t) async {
     await shoot(t, 'notifications', () => const HomeScreen(), fixtures: baseFixtures(), act: (t) async {
