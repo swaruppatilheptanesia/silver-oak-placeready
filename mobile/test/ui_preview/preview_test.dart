@@ -12,11 +12,15 @@ import 'package:placeready_mobile/screens/home_screen.dart';
 import 'package:placeready_mobile/screens/mock_review_screen.dart';
 import 'package:placeready_mobile/screens/mock_interview_screen.dart';
 import 'package:placeready_mobile/screens/profile_screen.dart';
+import 'package:placeready_mobile/screens/login_screen.dart';
+import 'package:placeready_mobile/screens/signup_screen.dart';
+import 'package:placeready_mobile/screens/onboarding_screen.dart';
 import 'package:placeready_mobile/screens/privacy_screens.dart';
 import 'package:placeready_mobile/widgets/celebrate.dart';
 
 import 'fixtures.dart';
 import 'harness.dart';
+import 'package:placeready_mobile/widgets/ui.dart' show Pressable;
 
 void main() {
   for (final dark in [false, true]) {
@@ -87,6 +91,21 @@ void main() {
     testWidgets('profile ${dark ? 'dark' : 'light'}', (t) async {
       await shoot(t, 'profile', () => const ProfileScreen(), fixtures: baseFixtures(), dark: dark, height: 1400);
     });
+    testWidgets('login ${dark ? 'dark' : 'light'}', (t) async {
+      await shoot(t, 'login', () => const LoginScreen(), fixtures: baseFixtures(), dark: dark);
+    });
+    for (var slide = 0; slide < 3; slide++) {
+      testWidgets('onboarding slide $slide ${dark ? 'dark' : 'light'}', (t) async {
+        await shoot(t, 'onboarding_$slide', () => const OnboardingScreen(), fixtures: baseFixtures(), dark: dark, act: (t) async {
+          for (var i = 0; i < slide; i++) {
+            await t.tap(find.text('Next'));
+            for (var f = 0; f < 12; f++) {
+              await t.pump(const Duration(milliseconds: 80));
+            }
+          }
+        });
+      });
+    }
     testWidgets('drive detail ${dark ? 'dark' : 'light'}', (t) async {
       await shoot(t, 'drive_detail', () => const DriveDetailScreen(driveId: 'd1', driveName: 'Infosys'), fixtures: baseFixtures(), dark: dark, height: 1500);
     });
@@ -124,6 +143,27 @@ void main() {
     await shoot(t, 'profile_toggled', () => const ProfileScreen(), fixtures: baseFixtures(), act: (t) async {
       await t.tap(find.text('Dark'));
       await t.pump(const Duration(milliseconds: 400));
+    });
+  });
+  testWidgets('signup', (t) async {
+    await shoot(t, 'signup', () => const SignupScreen(), fixtures: baseFixtures());
+  });
+  testWidgets('onboarding consent', (t) async {
+    await shoot(t, 'onboarding_consent', () => const OnboardingScreen(), fixtures: baseFixtures(), height: 1000, act: (t) async {
+      await t.tap(find.text('Skip'));
+      await t.pump(const Duration(milliseconds: 400));
+      await t.tap(find.text('Demo: toggle "under-18" state'));
+    });
+  });
+  testWidgets('onboarding baseline', (t) async {
+    await shoot(t, 'onboarding_diag', () => const OnboardingScreen(), fixtures: baseFixtures(), act: (t) async {
+      await t.tap(find.text('Skip'));
+      await t.pump(const Duration(milliseconds: 400));
+      await t.tap(find.text('Continue'));
+      await t.pump(const Duration(milliseconds: 400));
+      await t.tap(find.text('Start baseline'));
+      await t.pump(const Duration(milliseconds: 400));
+      await t.tap(find.byType(Pressable).at(1));
     });
   });
   testWidgets('notifications', (t) async {

@@ -5,6 +5,8 @@ import 'package:provider/provider.dart';
 
 import '../core/auth.dart';
 import '../theme.dart';
+import '../widgets/auth_widgets.dart';
+import '../widgets/ui.dart';
 
 /// Student self-signup: enrollment number → emailed OTP → set password.
 /// On success the account is created and the app lands authenticated (handled by
@@ -192,56 +194,52 @@ class _SignupScreenState extends State<SignupScreen> {
   // UI
   // ---------------------------------------------------------------------------
 
+  static const _stepNames = ['Enrollment', 'Verify', 'Password'];
+
   @override
   Widget build(BuildContext context) {
+    final pr = context.pr;
+    final idx = _step.index;
     return Scaffold(
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        foregroundColor: PRColors.foreground,
-      ),
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  RichText(
-                    textAlign: TextAlign.center,
-                    text: const TextSpan(
-                      style: TextStyle(
-                        fontSize: 30,
-                        fontWeight: FontWeight.w600,
-                        color: PRColors.foreground,
-                      ),
-                      children: [
-                        TextSpan(text: 'Create your '),
-                        TextSpan(text: 'PlaceReady', style: TextStyle(color: PRColors.primary)),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    _subtitle(),
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: PRColors.muted),
-                  ),
-                  const SizedBox(height: 28),
-                  ..._stepBody(),
-                  if (_error != null) ...[
-                    const SizedBox(height: 14),
-                    _ErrorBox(_error!),
-                  ],
-                ],
-              ),
-            ),
-          ),
+      backgroundColor: pr.bg,
+      body: ListView(padding: EdgeInsets.zero, children: [
+        AuthHero(
+          height: 330,
+          leading: _GlassBack(onTap: () => Navigator.pop(context)),
+          headline: TextSpan(children: [
+            const TextSpan(text: 'Create your '),
+            TextSpan(text: 'account', style: PR.serif(48, color: Colors.white, italic: true, height: 0.98)),
+            const TextSpan(text: '.'),
+          ]),
+          subtitle: _subtitle(),
         ),
-      ),
+        AuthSheet(children: [
+          Row(children: [
+            for (var i = 0; i < 3; i++) ...[
+              if (i > 0) const SizedBox(width: 5),
+              Expanded(
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 400),
+                  height: 5,
+                  decoration: BoxDecoration(color: i <= idx ? pr.pri : pr.surface2, borderRadius: BorderRadius.circular(3)),
+                ),
+              ),
+            ],
+          ]),
+          const SizedBox(height: 10),
+          Text('Step ${idx + 1} of 3 · ${_stepNames[idx]}'.toUpperCase(), style: PR.caps(color: pr.ink3, size: 12)),
+          const SizedBox(height: 20),
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 250),
+            child: Column(key: ValueKey(_step), crossAxisAlignment: CrossAxisAlignment.stretch, children: _stepBody()),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 14),
+            AuthErrorBox(_error!),
+          ],
+          const SizedBox(height: 16),
+        ]),
+      ]),
     );
   }
 
@@ -268,87 +266,69 @@ class _SignupScreenState extends State<SignupScreen> {
   }
 
   List<Widget> _enrollmentStep() => [
-        TextField(
+        AuthField(
+          label: 'Enrollment number',
           controller: _enrollment,
-          keyboardType: TextInputType.text,
-          autocorrect: false,
-          textCapitalization: TextCapitalization.characters,
-          decoration: const InputDecoration(labelText: 'Enrollment number'),
+          icon: Icons.badge_outlined,
+          capitalization: TextCapitalization.characters,
+          action: TextInputAction.go,
           onSubmitted: (_) => _submitting ? null : _requestOtp(),
         ),
         const SizedBox(height: 22),
-        FilledButton(
-          onPressed: _submitting ? null : _requestOtp,
-          child: Text(_submitting ? 'Sending OTP…' : 'Send OTP'),
-        ),
+        PrimaryButton(label: 'Send OTP', trailingIcon: Icons.arrow_forward_rounded, height: 56, loading: _submitting, onPressed: _requestOtp),
       ];
 
-  List<Widget> _otpStep() => [
-        if (_fullName.isNotEmpty) ...[
-          Text(
-            _fullName,
-            textAlign: TextAlign.center,
-            style: PR.serif(18),
-          ),
-          const SizedBox(height: 6),
-        ],
-        Text(
-          _destinationLine(),
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 12.5, color: PRColors.muted),
+  List<Widget> _otpStep() {
+    final pr = context.pr;
+    return [
+      if (_fullName.isNotEmpty) ...[
+        Text(_fullName, style: PR.serif(28, color: pr.ink, height: 1.1)),
+        const SizedBox(height: 4),
+      ],
+      Text(_destinationLine(), style: TextStyle(fontSize: 14, color: pr.ink2, height: 1.4)),
+      const SizedBox(height: 18),
+      TextField(
+        controller: _otp,
+        keyboardType: TextInputType.number,
+        maxLength: 6,
+        textAlign: TextAlign.center,
+        autofillHints: const [AutofillHints.oneTimeCode],
+        style: PR.mono(26, weight: FontWeight.w600, color: pr.ink),
+        decoration: const InputDecoration(hintText: '••••••', counterText: ''),
+        onSubmitted: (_) => _submitting ? null : _verifyOtp(),
+      ),
+      const SizedBox(height: 6),
+      Center(
+        child: TextButton(
+          onPressed: _resendSeconds > 0 ? null : _resendOtp,
+          style: TextButton.styleFrom(foregroundColor: pr.priText, disabledForegroundColor: pr.ink3),
+          child: Text(_resendSeconds > 0 ? 'Resend OTP in ${_resendSeconds}s' : 'Resend OTP', style: const TextStyle(fontWeight: FontWeight.w600)),
         ),
-        const SizedBox(height: 18),
-        TextField(
-          controller: _otp,
-          keyboardType: TextInputType.number,
-          maxLength: 6,
-          textAlign: TextAlign.center,
-          style: PR.mono(20, weight: FontWeight.w700),
-          decoration: const InputDecoration(labelText: '6-digit OTP', counterText: ''),
-          onSubmitted: (_) => _submitting ? null : _verifyOtp(),
-        ),
-        const SizedBox(height: 10),
-        Align(
-          alignment: Alignment.center,
-          child: TextButton(
-            onPressed: _resendSeconds > 0 ? null : _resendOtp,
-            child: Text(
-              _resendSeconds > 0 ? 'Resend OTP in ${_resendSeconds}s' : 'Resend OTP',
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        FilledButton(
-          onPressed: _submitting ? null : _verifyOtp,
-          child: Text(_submitting ? 'Verifying…' : 'Verify'),
-        ),
-      ];
+      ),
+      const SizedBox(height: 8),
+      PrimaryButton(label: 'Verify', trailingIcon: Icons.arrow_forward_rounded, height: 56, loading: _submitting, onPressed: _verifyOtp),
+    ];
+  }
 
-  List<Widget> _passwordStep() => [
-        TextField(
-          controller: _password,
-          obscureText: true,
-          decoration: const InputDecoration(labelText: 'Password'),
-        ),
-        const SizedBox(height: 8),
-        const Text(
-          'At least 8 characters, 1 uppercase letter, and 1 special character.',
-          style: TextStyle(fontSize: 12, color: PRColors.muted),
-        ),
-        const SizedBox(height: 16),
-        TextField(
-          controller: _confirm,
-          obscureText: true,
-          decoration: const InputDecoration(labelText: 'Confirm password'),
-          onSubmitted: (_) => _submitting ? null : _completeSignup(),
-        ),
-        const SizedBox(height: 22),
-        FilledButton(
-          onPressed: _submitting ? null : _completeSignup,
-          child: Text(_submitting ? 'Creating account…' : 'Create account'),
-        ),
-      ];
+  List<Widget> _passwordStep() {
+    final pr = context.pr;
+    return [
+      AuthField(label: 'Password', controller: _password, icon: Icons.lock_outline_rounded, obscure: true, action: TextInputAction.next, autofill: const [AutofillHints.newPassword]),
+      const SizedBox(height: 8),
+      Text('At least 8 characters, 1 uppercase letter, and 1 special character.', style: TextStyle(fontSize: 13, color: pr.ink3, height: 1.4)),
+      const SizedBox(height: 16),
+      AuthField(
+        label: 'Confirm password',
+        controller: _confirm,
+        icon: Icons.lock_outline_rounded,
+        obscure: true,
+        action: TextInputAction.done,
+        onSubmitted: (_) => _submitting ? null : _completeSignup(),
+      ),
+      const SizedBox(height: 22),
+      PrimaryButton(label: 'Create account', trailingIcon: Icons.arrow_forward_rounded, height: 56, loading: _submitting, onPressed: _completeSignup),
+    ];
+  }
 
   String _destinationLine() {
     final parts = <String>[];
@@ -359,31 +339,24 @@ class _SignupScreenState extends State<SignupScreen> {
   }
 }
 
-/// Inline error banner, matching the destructive tone.
-class _ErrorBox extends StatelessWidget {
-  final String message;
-  const _ErrorBox(this.message);
-
+/// Translucent back button on the green hero.
+class _GlassBack extends StatelessWidget {
+  final VoidCallback onTap;
+  const _GlassBack({required this.onTap});
   @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-        decoration: BoxDecoration(
-          color: PRColors.destructive.withValues(alpha: 0.08),
-          border: Border.all(color: PRColors.destructive.withValues(alpha: 0.35)),
-          borderRadius: BorderRadius.circular(PR.radius),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Icon(Icons.error_outline, size: 18, color: PRColors.destructive),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                message,
-                style: const TextStyle(fontSize: 13, color: PRColors.destructive, fontWeight: FontWeight.w500),
-              ),
+  Widget build(BuildContext context) => Align(
+        alignment: Alignment.centerLeft,
+        child: Tooltip(
+          message: 'Back',
+          child: Material(
+            color: Colors.white.withValues(alpha: 0.14),
+            shape: const CircleBorder(),
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: onTap,
+              child: const SizedBox(width: 42, height: 42, child: Icon(Icons.arrow_back_rounded, size: 20, color: Colors.white)),
             ),
-          ],
+          ),
         ),
       );
 }
