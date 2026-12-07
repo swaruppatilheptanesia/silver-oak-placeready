@@ -9,7 +9,8 @@ import '../widgets/shell.dart';
 import '../widgets/ui.dart';
 import 'drive_detail_screen.dart';
 
-/// Student Drives list (live, from the PlaceReady service) with an All / Graded / Practice filter.
+/// Student Drives list (live, from the PlaceReady service) with an All / Graded / Practice filter,
+/// a name/company search and client-side pages ([myDrives] returns the whole list).
 class DrivesScreen extends StatefulWidget {
   const DrivesScreen({super.key});
   @override
@@ -18,8 +19,13 @@ class DrivesScreen extends StatefulWidget {
 
 class _DrivesScreenState extends State<DrivesScreen> {
   static const _filters = ['All', 'Graded', 'Practice'];
+  static const int _pageSize = 8;
   late final PrService _pr;
+  final TextEditingController _searchCtrl = TextEditingController();
+  final ScrollController _scroll = ScrollController();
   int _filter = 0;
+  int _page = 1;
+  String _query = '';
   bool _loading = true;
   String? _error;
   List<StudentDriveDto> _drives = const [];
@@ -29,6 +35,13 @@ class _DrivesScreenState extends State<DrivesScreen> {
     super.initState();
     _pr = PrService(context.read<AuthController>().prApi.dio);
     _load();
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    _scroll.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -49,17 +62,48 @@ class _DrivesScreenState extends State<DrivesScreen> {
     }
   }
 
-  int _count(String f) => f == 'All' ? _drives.length : _drives.where((d) => d.type == f).length;
+  /// Drives matching the search box (name or company), before the type filter.
+  List<StudentDriveDto> get _searched {
+    final q = _query.trim().toLowerCase();
+    if (q.isEmpty) return _drives;
+    return _drives.where((d) => d.name.toLowerCase().contains(q) || d.company.toLowerCase().contains(q)).toList();
+  }
+
+  int _count(List<StudentDriveDto> list, String f) => f == 'All' ? list.length : list.where((d) => d.type == f).length;
+
+  void _onSearch(String v) => setState(() {
+        _query = v;
+        _page = 1;
+      });
+
+  void _goToPage(int p) {
+    setState(() => _page = p);
+    if (_scroll.hasClients) {
+      _scroll.animateTo(0, duration: const Duration(milliseconds: 350), curve: Curves.easeOutCubic);
+    }
+  }
+
+  void _clearSearch() {
+    _searchCtrl.clear();
+    _onSearch('');
+  }
 
   @override
   Widget build(BuildContext context) {
+    final pr = context.pr;
     final f = _filters[_filter];
-    final drives = _drives.where((d) => f == 'All' || d.type == f).toList();
+    final searched = _searched;
+    final drives = searched.where((d) => f == 'All' || d.type == f).toList();
+    final totalPages = drives.isEmpty ? 1 : (drives.length / _pageSize).ceil();
+    final page = _page.clamp(1, totalPages);
+    final pageRows = drives.skip((page - 1) * _pageSize).take(_pageSize).toList();
+    final searching = _query.trim().isNotEmpty;
     final top = MediaQuery.paddingOf(context).top;
     return RefreshIndicator(
       onRefresh: _load,
       edgeOffset: top,
       child: ListView(
+        controller: _scroll,
         padding: EdgeInsets.fromLTRB(0, top, 0, kTabClearance),
         physics: const AlwaysScrollableScrollPhysics(),
         children: [
@@ -67,11 +111,39 @@ class _DrivesScreenState extends State<DrivesScreen> {
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
             child: SegmentedTabs(
-              items: [for (final x in _filters) SegItem(x, count: _loading ? null : _count(x))],
+              items: [for (final x in _filters) SegItem(x, count: _loading ? null : _count(searched, x))],
               index: _filter,
-              onChanged: (i) => setState(() => _filter = i),
+              onChanged: (i) => setState(() {
+                _filter = i;
+                _page = 1;
+              }),
             ),
           ),
+          if (!_loading && _error == null && _drives.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+              child: TextField(
+                controller: _searchCtrl,
+                onChanged: _onSearch,
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  prefixIcon: Icon(Icons.search_rounded, size: 20, color: pr.ink3),
+                  suffixIcon: _searchCtrl.text.isEmpty
+                      ? null
+                      : IconButton(tooltip: 'Clear search', icon: Icon(Icons.close_rounded, size: 18, color: pr.ink3), onPressed: _clearSearch),
+                  hintText: 'Search drives or companies…',
+                ),
+              ),
+            ),
+            if (drives.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+                child: Text(
+                  '${drives.length} drive${drives.length == 1 ? '' : 's'}${totalPages > 1 ? ' · page $page of $totalPages' : ''}',
+                  style: TextStyle(fontSize: 13, color: pr.ink3),
+                ),
+              ),
+          ],
           if (_loading)
             const SkeletonList()
           else if (_error != null)
@@ -79,22 +151,46 @@ class _DrivesScreenState extends State<DrivesScreen> {
               setState(() => _loading = true);
               _load();
             })
+          else if (drives.isEmpty && searching)
+            EmptyState(
+              icon: Icons.search_off_rounded,
+              title: 'No drives match “${_query.trim()}”',
+              body: 'Try a different drive or company name.',
+              actionLabel: 'Clear search',
+              onAction: _clearSearch,
+            )
           else if (drives.isEmpty)
             EmptyState(
               icon: Icons.business_center_outlined,
               title: _drives.isEmpty ? 'No drives yet' : 'Nothing here',
               body: _drives.isEmpty ? 'No drives assigned to you yet.' : 'No ${f.toLowerCase()} drives assigned to you.',
             )
-          else
+          else ...[
             Padding(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
               child: Column(children: [
-                for (var i = 0; i < drives.length; i++) ...[
+                for (var i = 0; i < pageRows.length; i++) ...[
                   if (i > 0) const SizedBox(height: 12),
-                  FadeUp(delay: Duration(milliseconds: 40 * (i < 6 ? i : 6)), child: _DriveCard(drive: drives[i], onReturn: _load)),
+                  FadeUp(
+                    key: ValueKey('${pageRows[i].id}-$page'),
+                    delay: Duration(milliseconds: 40 * (i < 6 ? i : 6)),
+                    child: _DriveCard(drive: pageRows[i], onReturn: _load),
+                  ),
                 ],
               ]),
             ),
+            if (totalPages > 1)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
+                child: PagerBar(
+                  page: page,
+                  totalPages: totalPages,
+                  onPrev: page > 1 ? () => _goToPage(page - 1) : null,
+                  onNext: page < totalPages ? () => _goToPage(page + 1) : null,
+                ),
+              ),
+            const SizedBox(height: 16),
+          ],
         ],
       ),
     );

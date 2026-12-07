@@ -510,30 +510,12 @@ class _PracticeScreenState extends State<PracticeScreen> {
         if (p != null && p.totalPages > 1)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
-            child: Row(children: [
-              Expanded(
-                child: PrimaryButton(
-                  label: 'Prev',
-                  icon: Icons.chevron_left_rounded,
-                  variant: ButtonVariant.secondary,
-                  height: 44,
-                  onPressed: p.hasPrev ? () => _goToPage(p.page - 1) : null,
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: Text('${p.page} / ${p.totalPages}', style: PR.mono(14, color: pr.ink2)),
-              ),
-              Expanded(
-                child: PrimaryButton(
-                  label: 'Next',
-                  trailingIcon: Icons.chevron_right_rounded,
-                  variant: ButtonVariant.secondary,
-                  height: 44,
-                  onPressed: p.hasNext ? () => _goToPage(p.page + 1) : null,
-                ),
-              ),
-            ]),
+            child: PagerBar(
+              page: p.page,
+              totalPages: p.totalPages,
+              onPrev: p.hasPrev ? () => _goToPage(p.page - 1) : null,
+              onNext: p.hasNext ? () => _goToPage(p.page + 1) : null,
+            ),
           ),
       ],
     ];

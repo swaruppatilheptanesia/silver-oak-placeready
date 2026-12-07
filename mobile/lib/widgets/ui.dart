@@ -229,9 +229,10 @@ class SegmentedTabs extends StatelessWidget {
               ),
             ),
           ),
-          Row(children: [
-            for (var i = 0; i < n; i++)
-              Expanded(
+          Positioned.fill(
+            child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              for (var i = 0; i < n; i++)
+                Expanded(
                 child: Semantics(
                   selected: i == index,
                   button: true,
@@ -249,7 +250,11 @@ class SegmentedTabs extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                         color: i == index ? pr.ink : pr.ink2,
                       ),
-                      child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                      child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: items[i].icon == null ? CrossAxisAlignment.baseline : CrossAxisAlignment.center,
+                          textBaseline: TextBaseline.alphabetic,
+                          children: [
                         if (items[i].icon != null) ...[
                           Icon(items[i].icon, size: 16, color: i == index ? pr.ink : pr.ink2),
                           const SizedBox(width: 6),
@@ -267,10 +272,36 @@ class SegmentedTabs extends StatelessWidget {
                   ),
                 ),
               ),
-          ]),
+            ]),
+          ),
         ]);
       }),
     );
+  }
+}
+
+/// Prev · page / total · Next row under a paged list.
+class PagerBar extends StatelessWidget {
+  final int page;
+  final int totalPages;
+  final VoidCallback? onPrev;
+  final VoidCallback? onNext;
+  const PagerBar({super.key, required this.page, required this.totalPages, this.onPrev, this.onNext});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(children: [
+      Expanded(
+        child: PrimaryButton(label: 'Prev', icon: Icons.chevron_left_rounded, variant: ButtonVariant.secondary, height: 44, onPressed: onPrev),
+      ),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        child: Text('$page / $totalPages', style: PR.mono(14, color: context.pr.ink2)),
+      ),
+      Expanded(
+        child: PrimaryButton(label: 'Next', trailingIcon: Icons.chevron_right_rounded, variant: ButtonVariant.secondary, height: 44, onPressed: onNext),
+      ),
+    ]);
   }
 }
 

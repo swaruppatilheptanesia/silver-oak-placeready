@@ -280,7 +280,7 @@ class _InboxSheetState extends State<_InboxSheet> {
         child: ListView(
           shrinkWrap: true,
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
           children: [
             if (today.isNotEmpty) ...[_groupHead('Today'), for (final n in today) _row(n)],
             if (earlier.isNotEmpty) ...[_groupHead('Earlier'), for (final n in earlier) _row(n)],
@@ -325,44 +325,50 @@ class _InboxSheetState extends State<_InboxSheet> {
   }
 
   Widget _groupHead(String h) => Padding(
-        padding: const EdgeInsets.fromLTRB(8, 14, 8, 6),
+        padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
         child: Text(h.toUpperCase(), style: PR.caps(color: context.pr.ink3)),
       );
 
   Widget _row(PrNotificationDto n) {
     final pr = context.pr;
     final hasBody = n.body != null && n.body!.isNotEmpty;
-    return FadeUp(
-      child: Material(
-        color: n.read ? Colors.transparent : pr.priSoft.withValues(alpha: pr.isDark ? 0.35 : 0.45),
-        borderRadius: BorderRadius.circular(16),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(16),
-          onTap: () => _tap(n),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
-            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              IconBadge(_icon(n.type), tone: _tone(n.type), size: 40),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(n.title,
-                      style: TextStyle(fontSize: 15, height: 1.3, fontWeight: n.read ? FontWeight.w500 : FontWeight.w600, color: pr.ink)),
-                  if (hasBody) ...[
-                    const SizedBox(height: 3),
-                    Text(n.body!, style: TextStyle(fontSize: 13.5, height: 1.35, color: pr.ink2)),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: FadeUp(
+        child: Material(
+          color: n.read ? pr.surface : pr.priSoft.withValues(alpha: pr.isDark ? 0.35 : 0.45),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: n.read ? BorderSide(color: pr.line) : BorderSide.none,
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () => _tap(n),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                IconBadge(_icon(n.type), tone: _tone(n.type), size: 40),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(n.title,
+                        style: TextStyle(fontSize: 15, height: 1.3, fontWeight: n.read ? FontWeight.w500 : FontWeight.w600, color: pr.ink)),
+                    if (hasBody) ...[
+                      const SizedBox(height: 3),
+                      Text(n.body!, style: TextStyle(fontSize: 13.5, height: 1.35, color: pr.ink2)),
+                    ],
+                  ]),
+                ),
+                const SizedBox(width: 8),
+                Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  Text(_relTime(n.createdAt), style: TextStyle(fontSize: 12.5, color: pr.ink3)),
+                  if (!n.read) ...[
+                    const SizedBox(height: 8),
+                    Container(width: 9, height: 9, decoration: BoxDecoration(color: pr.pri, shape: BoxShape.circle)),
                   ],
                 ]),
-              ),
-              const SizedBox(width: 8),
-              Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                Text(_relTime(n.createdAt), style: TextStyle(fontSize: 12.5, color: pr.ink3)),
-                if (!n.read) ...[
-                  const SizedBox(height: 8),
-                  Container(width: 9, height: 9, decoration: BoxDecoration(color: pr.pri, shape: BoxShape.circle)),
-                ],
               ]),
-            ]),
+            ),
           ),
         ),
       ),

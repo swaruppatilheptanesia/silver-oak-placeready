@@ -262,3 +262,20 @@ Fixtures baseFixtures() => {
       '/pr/mock-interviews/sessions/s1/mine': mockSession('reviewed'),
       '/pr/mock-interviews/sessions/s2/mine': mockSession('submitted'),
     };
+
+/// [baseFixtures] with 12 drives, so the Drives list pages (8 per page).
+Fixtures manyDrivesFixtures() {
+  const companies = ['Accenture', 'Capgemini', 'Cognizant', 'Deloitte', 'HCLTech', 'IBM', 'L&T Infotech', 'Zoho'];
+  return {
+    ...baseFixtures(),
+    '/pr/drives/mine': {
+      'data': [
+        infosys,
+        tcs,
+        practiceDrive,
+        closedDrive,
+        for (var i = 0; i < companies.length; i++) {...infosys, 'id': 'm$i', 'name': '${companies[i]} Campus Drive', 'company': companies[i]},
+      ],
+    },
+  };
+}
