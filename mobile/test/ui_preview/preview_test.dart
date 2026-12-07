@@ -3,7 +3,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:placeready_mobile/screens/assessment_player_screen.dart';
+import 'package:placeready_mobile/core/pr_service.dart';
+import 'package:placeready_mobile/mock/assessment_fixtures.dart';
 import 'package:placeready_mobile/screens/drive_detail_screen.dart';
+import 'package:placeready_mobile/screens/feedback_report_screen.dart';
+import 'package:placeready_mobile/screens/voice_interview_screen.dart';
 import 'package:placeready_mobile/screens/home_screen.dart';
 import 'package:placeready_mobile/widgets/celebrate.dart';
 
@@ -70,10 +74,24 @@ void main() {
         await t.tap(find.text('Submit test'));
       });
     });
+    testWidgets('feedback ${dark ? 'dark' : 'light'}', (t) async {
+      await shoot(t, 'feedback', () => const FeedbackReportScreen(report: _fb), fixtures: baseFixtures(), dark: dark, height: 1500);
+    });
     testWidgets('drive detail ${dark ? 'dark' : 'light'}', (t) async {
       await shoot(t, 'drive_detail', () => const DriveDetailScreen(driveId: 'd1', driveName: 'Infosys'), fixtures: baseFixtures(), dark: dark, height: 1500);
     });
   }
+  testWidgets('voice preflight', (t) async {
+    await shoot(t, 'voice_preflight', () => VoiceInterviewScreen(
+          driveId: 'd1',
+          moduleKey: 'HR interview',
+          interview: PrStageInterviewDto(timeMin: 12, attemptsAllowed: 2, attemptsUsed: 0, languages: const [
+            InterviewLanguageDto(code: 'en-IN', label: 'English', native: 'English'),
+            InterviewLanguageDto(code: 'hi-IN', label: 'Hindi', native: 'हिन्दी'),
+            InterviewLanguageDto(code: 'gu-IN', label: 'Gujarati', native: 'ગુજરાતી'),
+          ]),
+        ), fixtures: baseFixtures());
+  });
   testWidgets('drive detail failed', (t) async {
     await shoot(t, 'drive_detail_failed', () => const DriveDetailScreen(driveId: 'd4', driveName: 'Wipro'), fixtures: baseFixtures(), height: 1100);
   });
@@ -93,3 +111,14 @@ void main() {
     });
   });
 }
+
+const _fb = FbReport(
+  module: 'HR interview',
+  title: 'HR interview — AI Interview',
+  score: 76,
+  takeaway: 'A confident, well-structured round — you lead with impact and back it with a specific example.',
+  strengths: ['Clear opening — you named your role in the first sentence.', 'A specific example with a measurable result.'],
+  improve: ['Answers ran long. Aim for 60–90 seconds.', 'Fewer filler words (“basically”, “like”).'],
+  confidence: 'High',
+  competencies: [('Communication', 80), ('Technical accuracy', 72), ('Confidence', 70), ('Relevance', 82)],
+);

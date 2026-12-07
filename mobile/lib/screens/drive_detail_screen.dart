@@ -597,6 +597,7 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
       confidence: '—',
       note: (gd.notes != null && gd.notes!.trim().isNotEmpty) ? gd.notes : null,
       readonly: true,
+      competencies: [for (final d in gd.dimensions) (d.label, (d.score / 5 * 100).round().clamp(0, 100))],
     );
   }
 

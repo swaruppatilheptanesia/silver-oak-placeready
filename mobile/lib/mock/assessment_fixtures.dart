@@ -717,6 +717,8 @@ class FbReport {
   final String confidence;
   final String? note;
   final bool readonly;
+  /// Competency bars (label, 0–100) — AI interview breakdown or GD dimensions (score/5 → %).
+  final List<(String, int)> competencies;
   const FbReport({
     required this.module,
     required this.title,
@@ -728,6 +730,7 @@ class FbReport {
     required this.confidence,
     this.note,
     this.readonly = false,
+    this.competencies = const [],
   });
 }
 
