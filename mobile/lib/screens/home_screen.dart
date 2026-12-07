@@ -104,7 +104,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final name = context.watch<AuthController>().user?.name ?? '';
 
     final pages = <Widget>[
-      _LegacyTab(title: 'Today', child: TodayScreen(onGoDrives: () => _go(1), onGoProgress: () => _go(2))),
+      TodayScreen(onGoDrives: () => _go(1), onGoProgress: () => _go(2)),
       const _LegacyTab(title: 'Drives', child: DrivesScreen()),
       const _LegacyTab(title: 'My Readiness', child: ProgressScreen()),
       const Padding(padding: EdgeInsets.only(bottom: kTabClearance), child: PracticeHubScreen()),
