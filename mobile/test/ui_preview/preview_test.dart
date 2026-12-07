@@ -1,0 +1,44 @@
+// Renders revamped screens with fixture data → build/ui_preview/*.png (visual check, no assertions
+// beyond "builds without layout errors").
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:placeready_mobile/screens/drive_detail_screen.dart';
+import 'package:placeready_mobile/screens/home_screen.dart';
+import 'package:placeready_mobile/widgets/celebrate.dart';
+
+import 'fixtures.dart';
+import 'harness.dart';
+
+void main() {
+  for (final dark in [false, true]) {
+    testWidgets('today ${dark ? 'dark' : 'light'}', (t) async {
+      await shoot(t, 'today', () => const HomeScreen(), fixtures: baseFixtures(), dark: dark, height: 1250);
+    });
+    testWidgets('drives ${dark ? 'dark' : 'light'}', (t) async {
+      await shoot(t, 'drives', () => const HomeScreen(), fixtures: baseFixtures(), dark: dark, height: 1300, act: (t) async {
+        await t.tap(find.text('Drives').last);
+      });
+    });
+    testWidgets('drive detail ${dark ? 'dark' : 'light'}', (t) async {
+      await shoot(t, 'drive_detail', () => const DriveDetailScreen(driveId: 'd1', driveName: 'Infosys'), fixtures: baseFixtures(), dark: dark, height: 1500);
+    });
+  }
+  testWidgets('drive detail failed', (t) async {
+    await shoot(t, 'drive_detail_failed', () => const DriveDetailScreen(driveId: 'd4', driveName: 'Wipro'), fixtures: baseFixtures(), height: 1100);
+  });
+  testWidgets('drive detail practice', (t) async {
+    await shoot(t, 'drive_detail_practice', () => const DriveDetailScreen(driveId: 'd3', driveName: 'Practice'), fixtures: baseFixtures(), height: 700);
+  });
+  testWidgets('notifications', (t) async {
+    await shoot(t, 'notifications', () => const HomeScreen(), fixtures: baseFixtures(), act: (t) async {
+      await t.tap(find.byIcon(Icons.notifications_none_rounded).first);
+    });
+  });
+  testWidgets('celebration', (t) async {
+    await shoot(t, 'celebrate', () => const DriveDetailScreen(driveId: 'd1', driveName: 'Infosys'), fixtures: baseFixtures(), act: (t) async {
+      final ctx = t.element(find.byType(DriveDetailScreen));
+      showUnlockCelebration(ctx, eyebrow: 'Stage unlocked', title: 'Technical round', body: 'You cleared the Aptitude test gate for Infosys.', scoreLine: '78 / 60');
+      await t.pump(const Duration(milliseconds: 900));
+    });
+  });
+}

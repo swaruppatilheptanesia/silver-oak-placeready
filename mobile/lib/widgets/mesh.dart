@@ -104,7 +104,8 @@ class _MeshBackgroundState extends State<MeshBackground> with SingleTickerProvid
                 ),
               ),
             ),
-          if (widget.child != null) Positioned.fill(child: widget.child!),
+          // Non-positioned: the content decides the size (expands when there is none).
+          widget.child ?? const SizedBox.expand(),
         ]),
       ),
     );

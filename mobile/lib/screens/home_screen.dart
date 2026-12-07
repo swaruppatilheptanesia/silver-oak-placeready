@@ -105,7 +105,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final pages = <Widget>[
       TodayScreen(onGoDrives: () => _go(1), onGoProgress: () => _go(2)),
-      const _LegacyTab(title: 'Drives', child: DrivesScreen()),
+      const DrivesScreen(),
       const _LegacyTab(title: 'My Readiness', child: ProgressScreen()),
       const Padding(padding: EdgeInsets.only(bottom: kTabClearance), child: PracticeHubScreen()),
     ];

@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+
 import '../core/auth.dart';
 import '../core/pr_service.dart';
 import '../theme.dart';
-import '../widgets/pr_widgets.dart';
+import '../widgets/drive_bits.dart';
+import '../widgets/shell.dart';
+import '../widgets/ui.dart';
 import 'drive_detail_screen.dart';
 
-/// Student Drives list (live, from the PlaceReady service) with All / Graded / Practice filter.
+/// Student Drives list (live, from the PlaceReady service) with an All / Graded / Practice filter.
 class DrivesScreen extends StatefulWidget {
   const DrivesScreen({super.key});
   @override
@@ -14,8 +17,9 @@ class DrivesScreen extends StatefulWidget {
 }
 
 class _DrivesScreenState extends State<DrivesScreen> {
+  static const _filters = ['All', 'Graded', 'Practice'];
   late final PrService _pr;
-  String _filter = 'All';
+  int _filter = 0;
   bool _loading = true;
   String? _error;
   List<StudentDriveDto> _drives = const [];
@@ -28,10 +32,7 @@ class _DrivesScreenState extends State<DrivesScreen> {
   }
 
   Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    setState(() => _error = null);
     try {
       final drives = await _pr.myDrives();
       if (!mounted) return;
@@ -48,92 +49,132 @@ class _DrivesScreenState extends State<DrivesScreen> {
     }
   }
 
+  int _count(String f) => f == 'All' ? _drives.length : _drives.where((d) => d.type == f).length;
+
   @override
   Widget build(BuildContext context) {
-    final drives = _drives.where((d) => _filter == 'All' || d.type == _filter).toList();
+    final f = _filters[_filter];
+    final drives = _drives.where((d) => f == 'All' || d.type == f).toList();
+    final top = MediaQuery.paddingOf(context).top;
     return RefreshIndicator(
       onRefresh: _load,
+      edgeOffset: top,
       child: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.fromLTRB(0, top, 0, kTabClearance),
+        physics: const AlwaysScrollableScrollPhysics(),
         children: [
-          Container(
-            padding: const EdgeInsets.all(4),
-            decoration: BoxDecoration(color: PRColors.muted.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(10)),
-            child: Row(children: [
-              for (final f in ['All', 'Graded', 'Practice']) Expanded(child: _seg(f)),
-            ]),
+          const TabHeader('Drives'),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+            child: SegmentedTabs(
+              items: [for (final x in _filters) SegItem(x, count: _loading ? null : _count(x))],
+              index: _filter,
+              onChanged: (i) => setState(() => _filter = i),
+            ),
           ),
-          const SizedBox(height: 14),
           if (_loading)
-            const Padding(padding: EdgeInsets.only(top: 60), child: Center(child: CircularProgressIndicator()))
+            const SkeletonList()
           else if (_error != null)
-            _stateCard(_error!, retry: true)
+            EmptyState(icon: Icons.cloud_off_rounded, tone: PrTone.red, title: 'Couldn’t load drives', body: _error, actionLabel: 'Retry', onAction: () {
+              setState(() => _loading = true);
+              _load();
+            })
           else if (drives.isEmpty)
-            _stateCard('No drives assigned to you yet.')
+            EmptyState(
+              icon: Icons.business_center_outlined,
+              title: _drives.isEmpty ? 'No drives yet' : 'Nothing here',
+              body: _drives.isEmpty ? 'No drives assigned to you yet.' : 'No ${f.toLowerCase()} drives assigned to you.',
+            )
           else
-            for (final d in drives) ...[_driveCard(d), const SizedBox(height: 12)],
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(children: [
+                for (var i = 0; i < drives.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 12),
+                  FadeUp(delay: Duration(milliseconds: 40 * (i < 6 ? i : 6)), child: _DriveCard(drive: drives[i], onReturn: _load)),
+                ],
+              ]),
+            ),
         ],
       ),
     );
   }
+}
 
-  Widget _stateCard(String msg, {bool retry = false}) => Padding(
-        padding: const EdgeInsets.only(top: 40),
-        child: Column(children: [
-          Text(msg, textAlign: TextAlign.center, style: const TextStyle(fontSize: 13, color: PRColors.muted)),
-          if (retry) ...[
-            const SizedBox(height: 12),
-            TextButton(onPressed: _load, child: const Text('Retry')),
-          ],
-        ]),
-      );
+class _DriveCard extends StatelessWidget {
+  final StudentDriveDto drive;
+  final VoidCallback onReturn;
+  const _DriveCard({required this.drive, required this.onReturn});
 
-  Widget _seg(String label) {
-    final on = _filter == label;
-    return GestureDetector(
-      onTap: () => setState(() => _filter = label),
-      child: Container(
-        height: 34,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(color: on ? PRColors.card : Colors.transparent, borderRadius: BorderRadius.circular(8), boxShadow: on ? PR.shadowSm : null),
-        child: Text(label, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: on ? PRColors.foreground : PRColors.muted)),
-      ),
-    );
-  }
-
-  Widget _driveCard(StudentDriveDto d) {
+  @override
+  Widget build(BuildContext context) {
+    final pr = context.pr;
+    final d = drive;
     final graded = d.type == 'Graded';
+    final next = driveNextStage(d);
+    final failed = d.stages.where((s) => s.failed).firstOrNull;
+    final nextText = d.totalStages == 0
+        ? 'No stages yet'
+        : next != null
+            ? 'Next: ${next.key}'
+            : d.clearedCount >= d.totalStages
+                ? 'All stages cleared'
+                : failed != null
+                    ? 'Stopped at ${failed.key}'
+                    : 'Waiting on your TPO';
     final progress = graded ? '${d.clearedCount} of ${d.totalStages} stages cleared' : 'Practice · unlimited attempts';
-    return PRCard(
+    final r = d.driveReadiness;
+
+    return PrCard(
+      radius: PR.radiusXl,
+      padding: const EdgeInsets.all(18),
       onTap: () async {
         await Navigator.push(context, MaterialPageRoute(builder: (_) => DriveDetailScreen(driveId: d.id, driveName: d.name)));
-        _load(); // refresh progress after returning from the funnel
+        onReturn(); // refresh progress after returning from the funnel
       },
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(d.name, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: PRColors.foreground)),
-            const SizedBox(height: 2),
-            Text('${d.company}${d.eligible.isNotEmpty ? ' · ${d.eligible}' : ''}', style: const TextStyle(fontSize: 12, color: PRColors.muted)),
-          ])),
-          Pill.tone(d.type, graded ? PRColors.primary : PRColors.chart3),
+        Row(children: [
+          DriveMonoTile(drive: d),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(d.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, letterSpacing: -0.2, color: pr.ink)),
+              const SizedBox(height: 2),
+              Text('${d.company}${d.eligible.isNotEmpty ? ' · ${d.eligible}' : ''}',
+                  maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: pr.ink2)),
+            ]),
+          ),
+          const SizedBox(width: 8),
+          // Open drives read "Live" here; the exact status is on the detail header.
+          StatusChip(driveLive(d) ? 'Live' : d.status, tone: driveLive(d) ? PrTone.pri : PrTone.neutral, live: driveLive(d)),
         ]),
-        const SizedBox(height: 10),
-        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Text(progress, style: const TextStyle(fontSize: 11.5, color: PRColors.muted)),
-          Text(d.status, style: const TextStyle(fontSize: 11.5, color: PRColors.muted)),
-        ]),
-        // SR 22 — this drive's own readiness score.
-        if (graded && d.driveReadiness != null) ...[
-          const SizedBox(height: 10),
+        if (d.totalStages > 0) ...[
+          const SizedBox(height: 16),
+          StageSegments(states: driveSegStates(d)),
+          const SizedBox(height: 8),
           Row(children: [
-            const Text('DRIVE READINESS', style: PR.labelCaps),
-            const Spacer(),
-            Text('${d.driveReadiness!.overall}', style: PR.mono(14, color: PRColors.band(d.driveReadiness!.overall))),
-            const SizedBox(width: 8),
-            Pill.tone(d.driveReadiness!.band, PRColors.band(d.driveReadiness!.overall)),
+            Expanded(
+              child: Text(nextText,
+                  maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: pr.ink)),
+            ),
+            Text('${d.clearedCount}/${d.totalStages}', style: PR.mono(13, weight: FontWeight.w500, color: pr.ink3)),
           ]),
         ],
+        const SizedBox(height: 12),
+        Divider(height: 1, color: pr.line),
+        const SizedBox(height: 12),
+        Row(children: [
+          Icon(graded ? Icons.flag_outlined : Icons.all_inclusive_rounded, size: 15, color: pr.ink2),
+          const SizedBox(width: 6),
+          Expanded(child: Text(progress, style: TextStyle(fontSize: 13, color: pr.ink2))),
+          // SR 22 — this drive's own readiness score.
+          if (graded && r != null) ...[
+            Text('${r.overall}', style: PR.mono(13, color: pr.band(r.overall).text)),
+            const SizedBox(width: 6),
+            StatusChip(r.band, tone: r.overall >= 75 ? PrTone.pri : (r.overall >= 58 ? PrTone.amber : PrTone.red), dense: true),
+          ] else
+            Text(d.type, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: pr.ink3)),
+        ]),
       ]),
     );
   }
