@@ -2,6 +2,7 @@
 // beyond "builds without layout errors").
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:placeready_mobile/screens/assessment_player_screen.dart';
 import 'package:placeready_mobile/screens/drive_detail_screen.dart';
 import 'package:placeready_mobile/screens/home_screen.dart';
 import 'package:placeready_mobile/widgets/celebrate.dart';
@@ -43,6 +44,32 @@ void main() {
         });
       });
     }
+    testWidgets('player intro ${dark ? 'dark' : 'light'}', (t) async {
+      await shoot(t, 'player_intro', () => const AssessmentPlayerScreen(), fixtures: baseFixtures(), dark: dark, height: 1100);
+    });
+    testWidgets('player run ${dark ? 'dark' : 'light'}', (t) async {
+      await shoot(t, 'player_run', () => const AssessmentPlayerScreen(), fixtures: baseFixtures(), dark: dark, act: (t) async {
+        await t.tap(find.text('Begin test'));
+        await t.pump(const Duration(milliseconds: 500));
+        await t.tap(find.text('Delhi').first);
+      });
+    });
+    testWidgets('player code ${dark ? 'dark' : 'light'}', (t) async {
+      await shoot(t, 'player_code', () => const AssessmentPlayerScreen(), fixtures: baseFixtures(), dark: dark, height: 1300, act: (t) async {
+        await t.tap(find.text('Begin test'));
+        await t.pump(const Duration(milliseconds: 500));
+        await t.tap(find.byKey(const ValueKey('q-seg-5')));
+      });
+    });
+    testWidgets('player result ${dark ? 'dark' : 'light'}', (t) async {
+      await shoot(t, 'player_result', () => const AssessmentPlayerScreen(), fixtures: baseFixtures(), dark: dark, height: 1100, act: (t) async {
+        await t.tap(find.text('Begin test'));
+        await t.pump(const Duration(milliseconds: 500));
+        await t.tap(find.byKey(const ValueKey('q-seg-13')));
+        await t.pump(const Duration(milliseconds: 500));
+        await t.tap(find.text('Submit test'));
+      });
+    });
     testWidgets('drive detail ${dark ? 'dark' : 'light'}', (t) async {
       await shoot(t, 'drive_detail', () => const DriveDetailScreen(driveId: 'd1', driveName: 'Infosys'), fixtures: baseFixtures(), dark: dark, height: 1500);
     });

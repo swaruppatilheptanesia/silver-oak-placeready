@@ -7,7 +7,7 @@ import '../core/pr_service.dart';
 import '../core/test_proctor.dart';
 import '../mock/assessment_fixtures.dart';
 import '../theme.dart';
-import '../widgets/pr_widgets.dart';
+import '../widgets/ui.dart';
 import 'assessment_common.dart';
 
 /// Multi-format graded assessment player: intro → timed run (any of ~15 question
@@ -202,23 +202,20 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
     final max = _maxViolations;
     showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        icon: const Icon(Icons.warning_amber_rounded, color: PRColors.secondary, size: 32),
-        title: Text(max > 0 ? 'Warning $_violations of $max' : 'You left the test'),
-        content: Text(
-          max > 0
-              ? '${kIsWeb ? 'You switched away from the test tab.' : 'You left the test app.'} This is recorded for your TPO. If you leave $max time${max == 1 ? '' : 's'}, the test is submitted automatically.'
-              : '${kIsWeb ? 'You switched away from the test tab.' : 'You left the test app.'} This is recorded and visible to your TPO.',
-          style: const TextStyle(fontSize: 13, height: 1.5),
-        ),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx),
-            style: FilledButton.styleFrom(backgroundColor: PRColors.primary, foregroundColor: Colors.white),
-            child: const Text('Continue test'),
+      builder: (ctx) {
+        final pr = ctx.pr;
+        return AlertDialog(
+          icon: Icon(Icons.warning_amber_rounded, color: pr.amber, size: 32),
+          title: Text(max > 0 ? 'Warning $_violations of $max' : 'You left the test'),
+          content: Text(
+            max > 0
+                ? '${kIsWeb ? 'You switched away from the test tab.' : 'You left the test app.'} This is recorded for your TPO. If you leave $max time${max == 1 ? '' : 's'}, the test is submitted automatically.'
+                : '${kIsWeb ? 'You switched away from the test tab.' : 'You left the test app.'} This is recorded and visible to your TPO.',
+            style: TextStyle(fontSize: 14, height: 1.5, color: pr.ink2),
           ),
-        ],
-      ),
+          actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Continue test'))],
+        );
+      },
     );
   }
 
@@ -245,15 +242,11 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
         title: const Text('Submit and exit?'),
         content: Text(
           '$_answered of ${_flat.length} answered. Leaving now submits your test — you can\'t come back to this attempt.',
-          style: const TextStyle(fontSize: 13, height: 1.5),
+          style: TextStyle(fontSize: 14, height: 1.5, color: ctx.pr.ink2),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep going')),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(backgroundColor: PRColors.primary, foregroundColor: Colors.white),
-            child: const Text('Submit & exit'),
-          ),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Submit & exit')),
         ],
       ),
     );
@@ -280,187 +273,355 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
         if (!didPop) _confirmExit();
       },
       child: Scaffold(
-        backgroundColor: PRColors.background,
+        backgroundColor: context.pr.bg,
         body: SafeArea(
-          child: switch (_phase) {
-            _Phase.loading => _loadingOrError(),
-            _Phase.intro => _intro(),
-            _Phase.run => _run(),
-            _Phase.result => _isLive && _serverResult != null ? _resultLive(_serverResult!) : _result(),
-          },
+          child: AnimatedSwitcher(
+            duration: MediaQuery.maybeDisableAnimationsOf(context) ?? false ? Duration.zero : const Duration(milliseconds: 300),
+            child: KeyedSubtree(
+              key: ValueKey(_phase),
+              child: switch (_phase) {
+                _Phase.loading => _loadingOrError(),
+                _Phase.intro => _intro(),
+                _Phase.run => _run(),
+                _Phase.result => _isLive && _serverResult != null ? _resultLive(_serverResult!) : _result(),
+              },
+            ),
+          ),
         ),
       ),
     );
   }
+
+  bool get _isDrive => widget.driveId != null;
 
   // ---- loading / load error (live mode) ----
   Widget _loadingOrError() {
-    if (_loadError == null) return const Center(child: CircularProgressIndicator());
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text(_loadError!, textAlign: TextAlign.center, style: const TextStyle(fontSize: 13, color: PRColors.muted)),
-          const SizedBox(height: 14),
-          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Back')),
-            const SizedBox(width: 8),
-            FilledButton(
-              onPressed: _loadDefinition,
-              style: FilledButton.styleFrom(backgroundColor: PRColors.primary, foregroundColor: Colors.white),
-              child: const Text('Retry'),
-            ),
-          ]),
-        ]),
+    if (_loadError == null) {
+      return ListView(padding: const EdgeInsets.all(20), children: const [
+        Skeleton(width: 42, height: 42, radius: 21),
+        SizedBox(height: 28),
+        Skeleton(width: 160, height: 14),
+        SizedBox(height: 12),
+        Skeleton(width: 260, height: 36),
+        SizedBox(height: 24),
+        Skeleton(height: 86, radius: 16),
+        SizedBox(height: 16),
+        Skeleton(height: 160, radius: 22),
+      ]);
+    }
+    return Column(children: [
+      Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.fromLTRB(16, 6, 16, 0), child: CircleIconButton(icon: Icons.arrow_back_rounded, tooltip: 'Back', onTap: () => Navigator.pop(context)))),
+      Expanded(
+        child: Center(
+          child: EmptyState(icon: Icons.cloud_off_rounded, tone: PrTone.red, title: 'Couldn’t load this test', body: _loadError, actionLabel: 'Retry', onAction: _loadDefinition),
+        ),
       ),
-    );
+    ]);
   }
 
-  // ---- intro ----
+  // ---- intro (stage briefing) ----
   Widget _intro() {
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(18, 12, 18, 22),
-      children: [
-        Align(alignment: Alignment.centerLeft, child: TextButton.icon(onPressed: () => Navigator.pop(context), icon: const Icon(Icons.arrow_back, size: 16), label: const Text('Back'), style: TextButton.styleFrom(foregroundColor: PRColors.muted, padding: EdgeInsets.zero))),
-        const SizedBox(height: 16),
-        const Text('GATE · GRADED ASSESSMENT', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 0.7, color: PRColors.primary)),
-        const SizedBox(height: 8),
-        Text(_asm.name, style: PR.serif(26)),
-        const SizedBox(height: 16),
-        Wrap(spacing: 8, runSpacing: 8, children: [
-          _chip('${_flat.length} questions'),
-          _chip('${_asm.totalMarks} marks'),
-          _chip('${_asm.durationMin} min'),
-          _chip('Cut-off ${_asm.cutoff}%', primary: true),
+    final pr = context.pr;
+    final checks = <String>[
+      'One timed attempt — answers save as you go and submit when time runs out.',
+      'Objective questions are scored instantly; written, coding and spoken answers go for AI or faculty evaluation.',
+      'Proctored: copy-paste is disabled, and ${kIsWeb ? 'switching tabs or windows' : 'leaving the app'} is recorded for your TPO.'
+          '${_asm.maxViolations > 0 ? ' After ${_asm.maxViolations} time${_asm.maxViolations == 1 ? '' : 's'}, the test is submitted automatically.' : ''}',
+      if (_hasCode) 'Includes coding questions — write your answer in the editor${_asm.codeRunner ? ' and run it against sample tests' : ''}.',
+    ];
+    return Column(children: [
+      Expanded(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(20, 6, 20, 20),
+          children: [
+            Align(alignment: Alignment.centerLeft, child: CircleIconButton(icon: Icons.arrow_back_rounded, tooltip: 'Back', onTap: () => Navigator.pop(context))),
+            const SizedBox(height: 24),
+            FadeUp(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                CapsLabel(_isDrive ? 'Graded round${widget.title != null && widget.title != _asm.name ? ' · ${widget.title}' : ''}' : 'Practice · not graded'),
+                const SizedBox(height: 8),
+                Text(_asm.name, style: PR.serif(36, color: pr.ink)),
+                const SizedBox(height: 18),
+                Row(children: [
+                  _statTile('${_flat.length}', 'questions'),
+                  const SizedBox(width: 8),
+                  _statTile('${_asm.durationMin}', 'minutes'),
+                  const SizedBox(width: 8),
+                  _statTile('${_asm.cutoff}%', 'to clear'),
+                ]),
+              ]),
+            ),
+            if (_asm.sections.isNotEmpty) ...[
+              const SectionHeader('Sections', padding: EdgeInsets.fromLTRB(4, 24, 4, 10)),
+              FadeUp(
+                delay: const Duration(milliseconds: 60),
+                child: Container(
+                  decoration: BoxDecoration(color: pr.surface, border: Border.all(color: pr.line), borderRadius: BorderRadius.circular(PR.radiusLg)),
+                  child: Column(children: [
+                    for (var i = 0; i < _asm.sections.length; i++) ...[
+                      if (i > 0) Divider(height: 1, indent: 16, endIndent: 16, color: pr.line),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                        child: Row(children: [
+                          Expanded(child: Text(_asm.sections[i].name, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: pr.ink))),
+                          Text(
+                            '${_asm.sections[i].questions.length} Q · ${_asm.sections[i].questions.fold(0, (a, q) => a + q.marks)} marks',
+                            style: PR.mono(13, weight: FontWeight.w500, color: pr.ink3),
+                          ),
+                        ]),
+                      ),
+                    ],
+                  ]),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
+                child: Text('${_asm.totalMarks} marks in total', style: TextStyle(fontSize: 13, color: pr.ink3)),
+              ),
+            ],
+            const SizedBox(height: 22),
+            Text('Before you start', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: pr.ink)),
+            const SizedBox(height: 10),
+            for (final c in checks)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Padding(padding: const EdgeInsets.only(top: 1), child: Icon(Icons.check_rounded, size: 18, color: pr.priText)),
+                  const SizedBox(width: 10),
+                  Expanded(child: Text(c, style: TextStyle(fontSize: 14.5, height: 1.4, color: pr.ink2))),
+                ]),
+              ),
+          ],
+        ),
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+        child: PrimaryButton(label: _isDrive ? 'Begin round' : 'Begin test', trailingIcon: Icons.arrow_forward_rounded, height: 56, loading: _starting, onPressed: _starting ? null : _beginTapped),
+      ),
+    ]);
+  }
+
+  bool _starting = false;
+  Future<void> _beginTapped() async {
+    setState(() => _starting = true);
+    await _begin();
+    if (mounted) setState(() => _starting = false);
+  }
+
+  Widget _statTile(String v, String l) {
+    final pr = context.pr;
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(color: pr.surface2, borderRadius: BorderRadius.circular(PR.radius)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(v, style: PR.mono(20, color: pr.ink)),
+          const SizedBox(height: 2),
+          Text(l, style: TextStyle(fontSize: 12.5, color: pr.ink2)),
         ]),
-        const SizedBox(height: 22),
-        for (final s in _asm.sections) ...[
-          PRCard(radius: 13, padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14), child: Row(children: [
-            Expanded(child: Text(s.name, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: PRColors.foreground))),
-            Text('${s.questions.length} questions · ${s.questions.fold(0, (a, q) => a + q.marks)} marks', style: const TextStyle(fontSize: 11.5, color: PRColors.muted)),
-          ])),
-          const SizedBox(height: 9),
-        ],
-        const SizedBox(height: 9),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
-          decoration: BoxDecoration(color: PRColors.accent, border: Border.all(color: PRColors.border), borderRadius: BorderRadius.circular(12)),
-          child: const Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Icon(Icons.info_outline, size: 18, color: PRColors.accentFg),
-            SizedBox(width: 10),
-            Expanded(child: Text('One timed attempt. Objective questions are scored instantly; written, coding and spoken answers are sent for AI or faculty evaluation.', style: TextStyle(fontSize: 12, color: PRColors.foreground, height: 1.5))),
-          ]),
-        ),
-        const SizedBox(height: 10),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
-          decoration: BoxDecoration(color: PRColors.secondary.withValues(alpha: 0.07), border: Border.all(color: PRColors.secondary.withValues(alpha: 0.25)), borderRadius: BorderRadius.circular(12)),
-          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Icon(Icons.shield_outlined, size: 18, color: PRColors.secondary),
-            const SizedBox(width: 10),
-            Expanded(child: Text(
-              'Proctored test: copy-paste is disabled, and ${kIsWeb ? 'switching tabs or windows' : 'leaving the app'} is recorded for your TPO.'
-              '${_asm.maxViolations > 0 ? ' After ${_asm.maxViolations} time${_asm.maxViolations == 1 ? '' : 's'}, the test is submitted automatically.' : ''}',
-              style: const TextStyle(fontSize: 12, color: PRColors.foreground, height: 1.5),
-            )),
-          ]),
-        ),
-        const SizedBox(height: 22),
-        SizedBox(height: 52, child: FilledButton(onPressed: _begin, style: FilledButton.styleFrom(backgroundColor: PRColors.primary, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))), child: const Text('Start assessment', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)))),
-      ],
+      ),
     );
   }
 
   // ---- run ----
   Widget _run() {
+    final pr = context.pr;
     final q = _flat[_idx];
+    final last = _idx >= _flat.length - 1;
+    final lowTime = _seconds <= 60;
+    final many = _flat.length > 20;
     return Column(children: [
-      Container(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-        decoration: const BoxDecoration(color: PRColors.card, border: Border(bottom: BorderSide(color: PRColors.border))),
-        child: Column(children: [
-          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-            TextButton.icon(onPressed: _confirmExit, icon: const Icon(Icons.arrow_back, size: 16), label: const Text('Exit'), style: TextButton.styleFrom(foregroundColor: PRColors.muted, padding: EdgeInsets.zero)),
-            Row(mainAxisSize: MainAxisSize.min, children: [
-              if (_violations > 0) ...[
-                Pill.tone(_maxViolations > 0 ? '$_violations/$_maxViolations warnings' : '$_violations left', PRColors.secondary),
-                const SizedBox(width: 10),
-              ],
-              const Icon(Icons.schedule, size: 16, color: PRColors.foreground),
-              const SizedBox(width: 6),
-              Text(_clock, style: PR.mono(15)),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+        child: Row(children: [
+          CircleIconButton(icon: Icons.close_rounded, size: 40, tooltip: 'Exit test', onTap: _confirmExit),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(_asm.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: pr.ink)),
+              Text('$_answered of ${_flat.length} answered', style: TextStyle(fontSize: 12.5, color: pr.ink3)),
             ]),
-          ]),
-          const SizedBox(height: 8),
-          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-            Text('Question ${_idx + 1} of ${_flat.length}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: PRColors.foreground)),
-            Text('$_answered of ${_flat.length} answered', style: const TextStyle(fontSize: 11, color: PRColors.muted)),
-          ]),
+          ),
+          const SizedBox(width: 8),
+          Semantics(
+            label: 'Time left $_clock',
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 300),
+              height: 36,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                color: lowTime ? pr.redSoft : pr.surface,
+                border: Border.all(color: lowTime ? pr.red.withValues(alpha: 0.4) : pr.line),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.schedule_rounded, size: 15, color: lowTime ? pr.redText : pr.ink3),
+                const SizedBox(width: 6),
+                Text(_clock, style: PR.mono(15, color: lowTime ? pr.redText : pr.ink)),
+              ]),
+            ),
+          ),
         ]),
       ),
-      Expanded(child: ListView(padding: const EdgeInsets.fromLTRB(16, 18, 16, 18), children: [
-        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Expanded(child: Text(q.section.toUpperCase(), style: PR.labelCaps)),
-          Row(mainAxisSize: MainAxisSize.min, children: [EvalPill(q.ev), const SizedBox(width: 7), Text('${q.marks} mark${q.marks == 1 ? '' : 's'}', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: PRColors.primary))]),
-        ]),
-        const SizedBox(height: 12),
-        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Q${_idx + 1}', style: PR.mono(13, color: PRColors.primary)),
-          const SizedBox(width: 9),
-          Expanded(child: Text(q.prompt, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: PRColors.foreground, height: 1.45))),
-        ]),
-        const SizedBox(height: 16),
-        QuestionRenderer(key: ValueKey(q.qid), q: q, resp: _resp[q.qid] ?? const {}, onSet: (patch) => _set(q.qid, patch), onPasteBlocked: _onPasteBlocked, onRunCode: _runCode),
-        const SizedBox(height: 22),
-        const Divider(color: PRColors.border),
-        const SizedBox(height: 12),
-        const Text('QUESTIONS', style: PR.labelCaps),
-        const SizedBox(height: 9),
-        Wrap(spacing: 7, runSpacing: 7, children: [for (int i = 0; i < _flat.length; i++) _palette(i)]),
-      ])),
-      Container(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
-        decoration: const BoxDecoration(color: PRColors.card, border: Border(top: BorderSide(color: PRColors.border))),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+        child: many
+            ? Row(children: [
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(3),
+                    child: LinearProgressIndicator(value: _flat.isEmpty ? 0 : _answered / _flat.length, minHeight: 6, backgroundColor: pr.line2, color: pr.pri),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                TextButton.icon(
+                  onPressed: _openPalette,
+                  icon: const Icon(Icons.grid_view_rounded, size: 16),
+                  label: const Text('All questions'),
+                  style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                ),
+              ])
+            : Row(children: [
+                for (int i = 0; i < _flat.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 5),
+                  Expanded(
+                    child: Semantics(
+                      button: true,
+                      label: 'Question ${i + 1}${asmAnswered(_flat[i], _resp[_flat[i].qid] ?? const {}) ? ', answered' : ''}',
+                      child: GestureDetector(
+                        key: ValueKey('q-seg-$i'),
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => setState(() => _idx = i),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 300),
+                            height: 6,
+                            decoration: BoxDecoration(
+                              color: i == _idx ? pr.ink : (asmAnswered(_flat[i], _resp[_flat[i].qid] ?? const {}) ? pr.pri : pr.line2),
+                              borderRadius: BorderRadius.circular(3),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ]),
+      ),
+      Padding(
+        padding: EdgeInsets.fromLTRB(20, many ? 4 : 4, 20, 0),
         child: Row(children: [
-          if (_idx > 0) ...[
-            SizedBox(height: 48, child: OutlinedButton(onPressed: () => setState(() => _idx--), style: OutlinedButton.styleFrom(side: const BorderSide(color: PRColors.border), foregroundColor: PRColors.foreground, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)), padding: const EdgeInsets.symmetric(horizontal: 20)), child: const Text('Back', style: TextStyle(fontWeight: FontWeight.w600)))),
-            const SizedBox(width: 10),
+          Expanded(
+            child: Text('Q${_idx + 1} / ${_flat.length} · ${q.section}'.toUpperCase(),
+                maxLines: 1, overflow: TextOverflow.ellipsis, style: PR.caps(color: pr.ink3)),
+          ),
+          if (_violations > 0) ...[
+            StatusChip(_maxViolations > 0 ? '$_violations/$_maxViolations warnings' : '$_violations left', tone: PrTone.amber, dense: true),
+            const SizedBox(width: 8),
           ],
-          Expanded(child: SizedBox(height: 48, child: FilledButton(
-            onPressed: _submitting ? null : (_idx < _flat.length - 1 ? () => setState(() => _idx++) : _submit),
-            style: FilledButton.styleFrom(backgroundColor: PRColors.primary, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
-            child: _submitting
-                ? Row(mainAxisAlignment: MainAxisAlignment.center, mainAxisSize: MainAxisSize.min, children: [
-                    const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
-                    if (_hasCode) ...[const SizedBox(width: 10), const Text('Grading your code…', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600))],
-                  ])
-                : Text(_idx < _flat.length - 1 ? 'Next question' : 'Submit assessment', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-          ))),
+          const _ProctoredBadge(),
+        ]),
+      ),
+      Expanded(
+        child: ListView(
+          key: PageStorageKey('q-${q.qid}'),
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+          children: [
+            Row(children: [
+              EvalPill(q.ev),
+              const SizedBox(width: 8),
+              Text('${q.marks} mark${q.marks == 1 ? '' : 's'}', style: PR.mono(12.5, weight: FontWeight.w500, color: pr.ink3)),
+            ]),
+            const SizedBox(height: 12),
+            Text(q.prompt, style: TextStyle(fontSize: 22, fontWeight: FontWeight.w500, height: 1.35, letterSpacing: -0.3, color: pr.ink)),
+            const SizedBox(height: 22),
+            QuestionRenderer(key: ValueKey(q.qid), q: q, resp: _resp[q.qid] ?? const {}, onSet: (patch) => _set(q.qid, patch), onPasteBlocked: _onPasteBlocked, onRunCode: _runCode),
+          ],
+        ),
+      ),
+      Container(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+        decoration: BoxDecoration(color: pr.bg, border: Border(top: BorderSide(color: pr.line))),
+        child: Row(children: [
+          Opacity(
+            opacity: _idx > 0 ? 1 : 0.4,
+            child: SizedBox(
+              width: 56,
+              height: 56,
+              child: Material(
+                color: pr.surface,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18), side: BorderSide(color: pr.line2)),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(18),
+                  onTap: _idx > 0 && !_submitting ? () => setState(() => _idx--) : null,
+                  child: Tooltip(message: 'Previous question', child: Icon(Icons.chevron_left_rounded, color: pr.ink)),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: PrimaryButton(
+              height: 56,
+              loading: _submitting,
+              label: _submitting ? (_hasCode ? 'Grading your code…' : 'Submitting…') : (last ? 'Submit test' : 'Next question'),
+              trailingIcon: _submitting ? null : (last ? Icons.check_rounded : Icons.arrow_forward_rounded),
+              onPressed: _submitting ? null : (last ? _submit : () => setState(() => _idx++)),
+            ),
+          ),
         ]),
       ),
     ]);
   }
 
-  Widget _palette(int i) {
+  void _openPalette() {
+    showPrSheet<void>(context, builder: (ctx) {
+      final pr = ctx.pr;
+      return SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+          Text('All questions', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: pr.ink)),
+          const SizedBox(height: 4),
+          Text('$_answered of ${_flat.length} answered', style: TextStyle(fontSize: 14, color: pr.ink3)),
+          const SizedBox(height: 16),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (int i = 0; i < _flat.length; i++)
+              _paletteTile(ctx, i),
+          ]),
+        ]),
+      );
+    });
+  }
+
+  Widget _paletteTile(BuildContext ctx, int i) {
+    final pr = ctx.pr;
     final answered = asmAnswered(_flat[i], _resp[_flat[i].qid] ?? const {});
     final current = i == _idx;
-    return GestureDetector(
-      onTap: () => setState(() => _idx = i),
-      child: Container(
-        width: 34,
-        height: 34,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: current ? PRColors.primary : answered ? PRColors.primary.withValues(alpha: 0.14) : PRColors.card,
-          border: Border.all(color: current ? PRColors.primary : answered ? PRColors.primary.withValues(alpha: 0.4) : PRColors.border, width: 1.5),
-          borderRadius: BorderRadius.circular(9),
+    return Semantics(
+      button: true,
+      label: 'Question ${i + 1}${answered ? ', answered' : ''}',
+      child: GestureDetector(
+        onTap: () {
+          setState(() => _idx = i);
+          Navigator.pop(ctx);
+        },
+        child: Container(
+          width: 44,
+          height: 44,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: current ? pr.ink : answered ? pr.priSoft : pr.surface,
+            border: Border.all(color: current ? pr.ink : answered ? pr.pri : pr.line2, width: 1.5),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Text('${i + 1}', style: PR.mono(13, color: current ? pr.bg : answered ? pr.priText : pr.ink)),
         ),
-        child: Text('${i + 1}', style: PR.mono(12.5, color: current ? Colors.white : PRColors.foreground)),
       ),
     );
   }
 
-  // ---- result (5-tier band, marks-weighted) ----
+  // ---- result (fixture mode: local, marks-weighted) ----
   Widget _result() {
     double earned = 0, possible = 0;
     int autoN = 0, aiN = 0, reviewN = 0, correctN = 0;
@@ -482,157 +643,199 @@ class _AssessmentPlayerScreenState extends State<AssessmentPlayerScreen> {
       }
     }
     final pct = possible > 0 ? (earned / possible * 100).round() : 0;
-    final band = bandLabelFor(pct);
-    final bandColor = bandColorFor(pct);
-    final passed = pct >= _asm.cutoff;
-    final hasPending = (aiN + reviewN) > 0;
-
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(18, 24, 18, 22),
-      children: [
-        const Center(child: Text('SUBMITTED', style: PR.labelCaps)),
-        const SizedBox(height: 18),
-        Center(child: ScoreRing(pct: pct, size: 132, color: bandColor, sub: 'auto-scored')),
-        const SizedBox(height: 16),
-        Center(child: Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.center, children: [
-          Pill.tone(band, bandColor),
-          Pill.tone(passed ? 'Cleared the cut-off' : 'Below the cut-off', passed ? PRColors.primary : PRColors.secondary),
-        ])),
-        const SizedBox(height: 22),
-        PRCard(radius: 14, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('$correctN of $autoN auto-scored correct', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: PRColors.foreground)),
-          const SizedBox(height: 3),
-          Text('Cut-off ${_asm.cutoff}% · gate unlocks the next stage', style: const TextStyle(fontSize: 11.5, color: PRColors.muted)),
-          const SizedBox(height: 16),
-          for (final s in _asm.sections) ...[_secBreak(s.name, secAgg[s.name]), const SizedBox(height: 11)],
-        ])),
-        if (_autoSubmitted || _violations > 0) ...[
-          const SizedBox(height: 14),
-          _proctorNote(_autoSubmitted
-              ? 'Submitted automatically — you left the app $_violations time${_violations == 1 ? '' : 's'}.'
-              : 'You left the app $_violations time${_violations == 1 ? '' : 's'} during this test.'),
-        ],
-        if (hasPending) ...[
-          const SizedBox(height: 14),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
-            decoration: BoxDecoration(color: PRColors.secondary.withValues(alpha: 0.07), border: Border.all(color: PRColors.secondary.withValues(alpha: 0.25)), borderRadius: BorderRadius.circular(12)),
-            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Icon(Icons.auto_awesome, size: 18, color: PRColors.secondary),
-              const SizedBox(width: 10),
-              Expanded(child: Text.rich(TextSpan(style: const TextStyle(fontSize: 12, color: PRColors.foreground, height: 1.5), children: [
-                TextSpan(text: '$aiN', style: const TextStyle(fontWeight: FontWeight.w700)),
-                const TextSpan(text: ' sent for AI evaluation · '),
-                TextSpan(text: '$reviewN', style: const TextStyle(fontWeight: FontWeight.w700)),
-                const TextSpan(text: ' for faculty review. Your full score updates once those are graded.'),
-              ]))),
-            ]),
-          ),
-        ],
-        const SizedBox(height: 20),
-        SizedBox(height: 50, child: FilledButton(onPressed: () => Navigator.pop(context), style: FilledButton.styleFrom(backgroundColor: PRColors.primary, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13))), child: const Text('Back to drive', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)))),
+    return _resultView(
+      pct: pct,
+      band: bandLabelFor(pct),
+      pending: false,
+      passed: pct >= _asm.cutoff,
+      correctN: correctN,
+      autoN: autoN,
+      cutoff: _asm.cutoff,
+      sections: [
+        for (final s in _asm.sections)
+          (name: s.name, frac: (secAgg[s.name]?.p ?? 0) > 0 ? secAgg[s.name]!.e / secAgg[s.name]!.p : null),
       ],
+      proctorNote: _autoSubmitted || _violations > 0
+          ? (_autoSubmitted
+              ? 'Submitted automatically — you left the app $_violations time${_violations == 1 ? '' : 's'}.'
+              : 'You left the app $_violations time${_violations == 1 ? '' : 's'} during this test.')
+          : null,
+      aiN: aiN,
+      reviewN: reviewN,
     );
-  }
-
-  Widget _secBreak(String name, ({double e, double p})? agg) {
-    final has = agg != null && agg.p > 0;
-    final frac = has ? agg.e / agg.p : 0.0;
-    final label = has ? '${(frac * 100).round()}%' : '—';
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-        Text(name, style: const TextStyle(fontSize: 12, color: PRColors.foreground)),
-        Text(label, style: PR.mono(11.5, weight: FontWeight.w700)),
-      ]),
-      const SizedBox(height: 5),
-      ClipRRect(borderRadius: BorderRadius.circular(999), child: LinearProgressIndicator(value: frac, minHeight: 7, backgroundColor: PRColors.muted.withValues(alpha: 0.35), color: PRColors.primary)),
-    ]);
   }
 
   // ---- result (live, server-scored) ----
-  Widget _resultLive(AttemptResultDto r) {
-    final bandColor = bandColorFor(r.pct);
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(18, 24, 18, 22),
-      children: [
-        const Center(child: Text('SUBMITTED', style: PR.labelCaps)),
-        const SizedBox(height: 18),
-        Center(child: ScoreRing(pct: r.pct, size: 132, color: bandColor, sub: 'auto-scored')),
-        const SizedBox(height: 16),
-        Center(child: Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.center, children: [
-          if (r.band.isNotEmpty) Pill.tone(r.band, bandColor),
-          // Written answers still to grade → pass/fail isn't known yet (the stage is held as "Awaiting review").
-          if (r.hasPending)
-            Pill.tone('Awaiting review', PRColors.accentFg)
-          else
-            Pill.tone(r.passed ? 'Cleared the cut-off' : 'Below the cut-off', r.passed ? PRColors.primary : PRColors.secondary),
-        ])),
-        const SizedBox(height: 22),
-        PRCard(radius: 14, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('${r.correctN} of ${r.autoN} auto-scored correct', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: PRColors.foreground)),
-          const SizedBox(height: 3),
-          Text('Cut-off ${r.cutoff}% · gate unlocks the next stage', style: const TextStyle(fontSize: 11.5, color: PRColors.muted)),
-          const SizedBox(height: 16),
-          for (final s in r.sections) ...[_secBar(s.name, s.possible > 0 ? s.pct / 100 : null), const SizedBox(height: 11)],
-        ])),
-        if (r.submitReason == 'violations' || r.violationCount > 0) ...[
-          const SizedBox(height: 14),
-          _proctorNote(
-            r.submitReason == 'violations'
+  Widget _resultLive(AttemptResultDto r) => _resultView(
+        pct: r.pct,
+        band: r.band,
+        // Written answers still to grade → pass/fail isn't known yet (the stage is held as "Awaiting review").
+        pending: r.hasPending,
+        passed: r.passed,
+        correctN: r.correctN,
+        autoN: r.autoN,
+        cutoff: r.cutoff,
+        sections: [for (final s in r.sections) (name: s.name, frac: s.possible > 0 ? s.pct / 100 : null)],
+        proctorNote: r.submitReason == 'violations' || r.violationCount > 0
+            ? (r.submitReason == 'violations'
                 ? 'Submitted automatically — you left the app ${r.violationCount} time${r.violationCount == 1 ? '' : 's'}.'
-                : 'You left the app ${r.violationCount} time${r.violationCount == 1 ? '' : 's'} during this test. This is visible to your TPO.',
-          ),
-        ],
-        if (r.hasPending) ...[
-          const SizedBox(height: 14),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
-            decoration: BoxDecoration(color: PRColors.secondary.withValues(alpha: 0.07), border: Border.all(color: PRColors.secondary.withValues(alpha: 0.25)), borderRadius: BorderRadius.circular(12)),
-            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Icon(Icons.auto_awesome, size: 18, color: PRColors.secondary),
-              const SizedBox(width: 10),
-              Expanded(child: Text.rich(TextSpan(style: const TextStyle(fontSize: 12, color: PRColors.foreground, height: 1.5), children: [
-                TextSpan(text: '${r.aiN}', style: const TextStyle(fontWeight: FontWeight.w700)),
-                const TextSpan(text: ' sent for AI evaluation · '),
-                TextSpan(text: '${r.reviewN}', style: const TextStyle(fontWeight: FontWeight.w700)),
-                const TextSpan(text: ' for faculty review. Your full score updates once those are graded.'),
-              ]))),
-            ]),
-          ),
-        ],
-        const SizedBox(height: 20),
-        SizedBox(height: 50, child: FilledButton(onPressed: () => Navigator.pop(context), style: FilledButton.styleFrom(backgroundColor: PRColors.primary, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13))), child: const Text('Back to drive', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)))),
-      ],
-    );
-  }
+                : 'You left the app ${r.violationCount} time${r.violationCount == 1 ? '' : 's'} during this test. This is visible to your TPO.')
+            : null,
+        aiN: r.aiN,
+        reviewN: r.reviewN,
+      );
 
-  /// A single section progress bar from a 0..1 fraction (null → not auto-scored).
-  Widget _secBar(String name, double? frac) {
-    final has = frac != null;
-    final label = has ? '${(frac * 100).round()}%' : '—';
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-        Text(name, style: const TextStyle(fontSize: 12, color: PRColors.foreground)),
-        Text(label, style: PR.mono(11.5, weight: FontWeight.w700)),
+  Widget _resultView({
+    required int pct,
+    required String band,
+    required bool pending,
+    required bool passed,
+    required int correctN,
+    required int autoN,
+    required int cutoff,
+    required List<({String name, double? frac})> sections,
+    required String? proctorNote,
+    required int aiN,
+    required int reviewN,
+  }) {
+    final pr = context.pr;
+    final tone = pr.band(pct);
+    final glow = pending ? pr.amberSoft : (passed ? pr.priSoft : pr.redSoft);
+    final title = pending ? 'Awaiting review' : (passed ? 'Cleared the cut-off' : 'Below the cut-off');
+    final sub = pending
+        ? 'Your auto-scored part is in. The full score updates once the remaining answers are graded.'
+        : passed
+            ? (_isDrive ? 'Nicely done — you scored above the $cutoff% pass mark.' : 'You scored above the $cutoff% pass mark. Practice never changes your readiness.')
+            : (_isDrive ? 'You scored below the $cutoff% pass mark this time.' : 'Below the $cutoff% pass mark — practice as often as you like.');
+    return Stack(children: [
+      Positioned(
+        top: -140,
+        left: 0,
+        right: 0,
+        child: Center(
+          child: Container(width: 420, height: 420, decoration: BoxDecoration(shape: BoxShape.circle, gradient: RadialGradient(colors: [glow, glow.withValues(alpha: 0)], stops: const [0, 0.7]))),
+        ),
+      ),
+      Column(children: [
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(24, 48, 24, 20),
+            children: [
+              Center(
+                child: RingGauge(value: pct, size: 188, stroke: 12, color: tone.solid, sub: 'score', numberStyle: PR.mono(56, color: pr.ink)),
+              ),
+              const SizedBox(height: 26),
+              FadeUp(delay: const Duration(milliseconds: 250), child: Text(title, textAlign: TextAlign.center, style: PR.serif(38, color: pr.ink))),
+              const SizedBox(height: 10),
+              FadeUp(
+                delay: const Duration(milliseconds: 330),
+                child: Text(sub, textAlign: TextAlign.center, style: TextStyle(fontSize: 15, height: 1.5, color: pr.ink2)),
+              ),
+              if (band.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Center(child: StatusChip(band, tone: pct >= 75 ? PrTone.pri : (pct >= 58 ? PrTone.amber : PrTone.red))),
+              ],
+              const SizedBox(height: 26),
+              FadeUp(
+                delay: const Duration(milliseconds: 420),
+                child: Row(children: [
+                  _resultTile('$correctN / $autoN', 'correct'),
+                  const SizedBox(width: 8),
+                  _resultTile('$pct%', 'score'),
+                  const SizedBox(width: 8),
+                  _resultTile('$cutoff%', 'cut-off'),
+                ]),
+              ),
+              if (sections.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                FadeUp(
+                  delay: const Duration(milliseconds: 480),
+                  child: PrCard(
+                    shadow: false,
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      CapsLabel('By section', color: pr.ink3),
+                      const SizedBox(height: 12),
+                      for (var i = 0; i < sections.length; i++) ...[
+                        if (i > 0) const SizedBox(height: 12),
+                        ScoreBar(
+                          label: sections[i].name,
+                          value: sections[i].frac == null ? null : (sections[i].frac! * 100).round(),
+                          color: pr.pri,
+                          valueText: sections[i].frac == null ? '—' : '${(sections[i].frac! * 100).round()}%',
+                        ),
+                      ],
+                      if (_isDrive) ...[
+                        const SizedBox(height: 12),
+                        Text('Cut-off $cutoff% · a gate unlocks the next stage', style: TextStyle(fontSize: 12.5, color: pr.ink3)),
+                      ],
+                    ]),
+                  ),
+                ),
+              ],
+              if (proctorNote != null) ...[const SizedBox(height: 12), _note(Icons.shield_outlined, PrTone.amber, Text(proctorNote, style: TextStyle(fontSize: 13.5, height: 1.45, color: pr.ink)))],
+              if (pending || aiN + reviewN > 0) ...[
+                const SizedBox(height: 12),
+                _note(
+                  Icons.auto_awesome_outlined,
+                  PrTone.blue,
+                  Text.rich(TextSpan(style: TextStyle(fontSize: 13.5, color: pr.ink, height: 1.45), children: [
+                    TextSpan(text: '$aiN', style: const TextStyle(fontWeight: FontWeight.w700)),
+                    const TextSpan(text: ' sent for AI evaluation · '),
+                    TextSpan(text: '$reviewN', style: const TextStyle(fontWeight: FontWeight.w700)),
+                    const TextSpan(text: ' for faculty review. Your full score updates once those are graded.'),
+                  ])),
+                ),
+              ],
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
+          child: PrimaryButton(label: _isDrive ? 'Back to drive' : 'Back to practice', height: 56, onPressed: () => Navigator.pop(context)),
+        ),
       ]),
-      const SizedBox(height: 5),
-      ClipRRect(borderRadius: BorderRadius.circular(999), child: LinearProgressIndicator(value: has ? frac : 0, minHeight: 7, backgroundColor: PRColors.muted.withValues(alpha: 0.35), color: PRColors.primary)),
     ]);
   }
 
-  Widget _proctorNote(String text) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
-        decoration: BoxDecoration(color: PRColors.secondary.withValues(alpha: 0.07), border: Border.all(color: PRColors.secondary.withValues(alpha: 0.25)), borderRadius: BorderRadius.circular(12)),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Icon(Icons.shield_outlined, size: 18, color: PRColors.secondary),
-          const SizedBox(width: 10),
-          Expanded(child: Text(text, style: const TextStyle(fontSize: 12, color: PRColors.foreground, height: 1.5))),
+  Widget _resultTile(String v, String l) {
+    final pr = context.pr;
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
+        decoration: BoxDecoration(color: pr.surface, border: Border.all(color: pr.line), borderRadius: BorderRadius.circular(18)),
+        child: Column(children: [
+          FittedBox(child: Text(v, style: PR.mono(18, color: pr.ink))),
+          const SizedBox(height: 3),
+          Text(l, textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: pr.ink3)),
         ]),
-      );
+      ),
+    );
+  }
 
-  Widget _chip(String text, {bool primary = false}) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(color: primary ? PRColors.primary.withValues(alpha: 0.1) : PRColors.accent, borderRadius: BorderRadius.circular(999)),
-        child: Text(text, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: primary ? PRColors.primary : PRColors.foreground)),
-      );
+  Widget _note(IconData icon, PrTone tone, Widget child) {
+    final t = context.pr.tone(tone);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
+      decoration: BoxDecoration(color: t.soft, borderRadius: BorderRadius.circular(PR.radius)),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Icon(icon, size: 18, color: t.text),
+        const SizedBox(width: 10),
+        Expanded(child: child),
+      ]),
+    );
+  }
+}
+
+/// Red pulsing "Proctored" marker shown while a test runs (SR 39).
+class _ProctoredBadge extends StatelessWidget {
+  const _ProctoredBadge();
+  @override
+  Widget build(BuildContext context) {
+    final pr = context.pr;
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      PulseDot(color: pr.red, size: 6),
+      const SizedBox(width: 5),
+      Text('Proctored', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: pr.redText)),
+    ]);
+  }
 }
