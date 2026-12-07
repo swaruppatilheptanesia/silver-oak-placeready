@@ -19,6 +19,21 @@ void main() {
         await t.tap(find.text('Drives').last);
       });
     });
+    testWidgets('readiness ${dark ? 'dark' : 'light'}', (t) async {
+      await shoot(t, 'readiness', () => const HomeScreen(), fixtures: baseFixtures(), dark: dark, height: 1500, act: (t) async {
+        await t.tap(find.text('My Readiness').last);
+      });
+    });
+    testWidgets('why sheet ${dark ? 'dark' : 'light'}', (t) async {
+      await shoot(t, 'why_sheet', () => const HomeScreen(), fixtures: baseFixtures(), dark: dark, act: (t) async {
+        await t.tap(find.text('My Readiness').last);
+        for (var i = 0; i < 4; i++) {
+          await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+          await t.pump(const Duration(milliseconds: 300));
+        }
+        await t.tap(find.textContaining('Aptitude', findRichText: true).first);
+      });
+    });
     testWidgets('drive detail ${dark ? 'dark' : 'light'}', (t) async {
       await shoot(t, 'drive_detail', () => const DriveDetailScreen(driveId: 'd1', driveName: 'Infosys'), fixtures: baseFixtures(), dark: dark, height: 1500);
     });

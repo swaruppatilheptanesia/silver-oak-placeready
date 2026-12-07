@@ -106,7 +106,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final pages = <Widget>[
       TodayScreen(onGoDrives: () => _go(1), onGoProgress: () => _go(2)),
       const DrivesScreen(),
-      const _LegacyTab(title: 'My Readiness', child: ProgressScreen()),
+      const ProgressScreen(),
       const Padding(padding: EdgeInsets.only(bottom: kTabClearance), child: PracticeHubScreen()),
     ];
 
@@ -141,22 +141,6 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
-}
-
-/// Interim wrapper for a tab not yet redesigned: header with bell + avatar above the old body.
-class _LegacyTab extends StatelessWidget {
-  final String title;
-  final Widget child;
-  const _LegacyTab({required this.title, required this.child});
-  @override
-  Widget build(BuildContext context) => SafeArea(
-        bottom: false,
-        child: Column(children: [
-          TabHeader(title),
-          const SizedBox(height: 8),
-          Expanded(child: Padding(padding: const EdgeInsets.only(bottom: kTabClearance), child: child)),
-        ]),
-      );
 }
 
 /// The notification inbox (Batch J): every notification type, grouped Today / Earlier, unread

@@ -116,6 +116,12 @@ final readiness = {
     {'label': 'Communication', 'score': 61, 'weight': 20, 'count': 0},
     {'label': 'Psychometric', 'score': 0, 'weight': 15, 'count': 0},
   ],
+  'stages': [
+    {'stage_key': 'Aptitude test', 'pillar': 'Aptitude', 'status': 'passed', 'score': 78, 'drive': 'Infosys Campus Hiring 2026'},
+    {'stage_key': 'Aptitude screen', 'pillar': 'Aptitude', 'status': 'passed', 'score': 77, 'drive': 'Wipro Elite NTH'},
+    {'stage_key': 'Technical MCQ', 'pillar': 'Technical', 'status': 'failed', 'score': 58, 'drive': 'Wipro Elite NTH'},
+    {'stage_key': 'AI interview', 'pillar': 'Communication', 'status': 'pending_review', 'score': null, 'drive': 'Infosys Campus Hiring 2026'},
+  ],
 };
 
 final notifications = {

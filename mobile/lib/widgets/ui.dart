@@ -95,6 +95,8 @@ class RingGauge extends StatelessWidget {
   final String? sub;
   final TextStyle? numberStyle;
   final bool animate;
+  /// Optional marker (0–100) drawn across the ring, e.g. a drive cut-off.
+  final int? tick;
   const RingGauge({
     super.key,
     required this.value,
@@ -105,6 +107,7 @@ class RingGauge extends StatelessWidget {
     this.sub,
     this.numberStyle,
     this.animate = true,
+    this.tick,
   });
 
   @override
@@ -122,7 +125,7 @@ class RingGauge extends StatelessWidget {
         width: size,
         height: size,
         child: CustomPaint(
-          painter: _RingPainter(t / 100, arc, track ?? pr.surface2, sw),
+          painter: _RingPainter(t / 100, arc, track ?? pr.surface2, sw, tick: tick, tickColor: pr.ink),
           child: Center(
             child: Column(mainAxisSize: MainAxisSize.min, children: [
               Text(value == null ? '—' : '${t.round()}',
@@ -143,7 +146,9 @@ class _RingPainter extends CustomPainter {
   final double pct;
   final Color color, track;
   final double stroke;
-  _RingPainter(this.pct, this.color, this.track, this.stroke);
+  final int? tick;
+  final Color? tickColor;
+  _RingPainter(this.pct, this.color, this.track, this.stroke, {this.tick, this.tickColor});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -154,17 +159,30 @@ class _RingPainter extends CustomPainter {
       ..strokeWidth = stroke
       ..color = track;
     canvas.drawCircle(c, r, base);
-    if (pct <= 0) return;
-    final arc = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = stroke
-      ..strokeCap = StrokeCap.round
-      ..color = color;
-    canvas.drawArc(Rect.fromCircle(center: c, radius: r), -math.pi / 2, 2 * math.pi * pct.clamp(0, 1), false, arc);
+    if (pct > 0) {
+      final arc = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke
+        ..strokeCap = StrokeCap.round
+        ..color = color;
+      canvas.drawArc(Rect.fromCircle(center: c, radius: r), -math.pi / 2, 2 * math.pi * pct.clamp(0, 1), false, arc);
+    }
+    if (tick != null) {
+      final a = -math.pi / 2 + 2 * math.pi * (tick!.clamp(0, 100) / 100);
+      final dir = Offset(math.cos(a), math.sin(a));
+      canvas.drawLine(
+        c + dir * (r - stroke * 0.95),
+        c + dir * (r + stroke * 0.95),
+        Paint()
+          ..strokeWidth = 2.5
+          ..strokeCap = StrokeCap.round
+          ..color = tickColor ?? const Color(0xFF0F1A14),
+      );
+    }
   }
 
   @override
-  bool shouldRepaint(_RingPainter o) => o.pct != pct || o.color != color || o.track != track || o.stroke != stroke;
+  bool shouldRepaint(_RingPainter o) => o.pct != pct || o.color != color || o.track != track || o.stroke != stroke || o.tick != tick;
 }
 
 /// One item of a [SegmentedTabs] control.

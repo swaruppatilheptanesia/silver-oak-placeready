@@ -1234,6 +1234,8 @@ class ReadinessDto {
   final int stagesTotal;
   final int drivesTotal;
   final List<ReadinessPillarDto> pillars;
+  /// The graded stage results behind the score (newest first) — powers "Why this score".
+  final List<ReadinessStageDto> stages;
 
   ReadinessDto({
     required this.overall,
@@ -1241,6 +1243,7 @@ class ReadinessDto {
     required this.stagesTotal,
     required this.drivesTotal,
     required this.pillars,
+    this.stages = const [],
   });
 
   factory ReadinessDto.fromJson(Map<String, dynamic> j) => ReadinessDto(
@@ -1251,6 +1254,26 @@ class ReadinessDto {
         pillars: ((j['pillars'] as List?) ?? const [])
             .map((p) => ReadinessPillarDto.fromJson(Map<String, dynamic>.from(p as Map)))
             .toList(),
+        stages: ((j['stages'] as List?) ?? const [])
+            .map((p) => ReadinessStageDto.fromJson(Map<String, dynamic>.from(p as Map)))
+            .toList(),
+      );
+}
+
+/// One graded stage result feeding readiness (`stages[]` of `/pr/readiness/mine`).
+class ReadinessStageDto {
+  final String stageKey;
+  final String pillar;
+  final String status;
+  final int? score;
+  final String drive;
+  ReadinessStageDto({required this.stageKey, required this.pillar, required this.status, this.score, required this.drive});
+  factory ReadinessStageDto.fromJson(Map<String, dynamic> j) => ReadinessStageDto(
+        stageKey: (j['stage_key'] as String?) ?? '',
+        pillar: (j['pillar'] as String?) ?? '',
+        status: (j['status'] as String?) ?? '',
+        score: (j['score'] as num?)?.toInt(),
+        drive: (j['drive'] as String?) ?? '',
       );
 }
 
