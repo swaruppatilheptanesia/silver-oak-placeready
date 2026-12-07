@@ -15,6 +15,7 @@ import 'package:placeready_mobile/screens/profile_screen.dart';
 import 'package:placeready_mobile/screens/login_screen.dart';
 import 'package:placeready_mobile/screens/signup_screen.dart';
 import 'package:placeready_mobile/screens/onboarding_screen.dart';
+import 'package:placeready_mobile/screens/drive_report_screen.dart';
 import 'package:placeready_mobile/screens/privacy_screens.dart';
 import 'package:placeready_mobile/widgets/celebrate.dart';
 
@@ -106,6 +107,9 @@ void main() {
         });
       });
     }
+    testWidgets('drive report ${dark ? 'dark' : 'light'}', (t) async {
+      await shoot(t, 'drive_report', () => const DriveReportScreen(driveId: 'd1', driveName: 'Infosys'), fixtures: baseFixtures(), dark: dark, height: 2900);
+    });
     testWidgets('drive detail ${dark ? 'dark' : 'light'}', (t) async {
       await shoot(t, 'drive_detail', () => const DriveDetailScreen(driveId: 'd1', driveName: 'Infosys'), fixtures: baseFixtures(), dark: dark, height: 1500);
     });

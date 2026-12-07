@@ -183,6 +183,43 @@ Map<String, dynamic> mockSession(String status) => {
       ],
     };
 
+final driveReport = {
+  'drive': {'id': 'd1', 'name': 'Infosys SE 2027', 'company': 'Infosys', 'threshold': 65},
+  'readiness': {
+    'assessed': true,
+    'overall': 62,
+    'band': 'Developing',
+    'meets_threshold': false,
+    'gap': 3,
+    'pillars': [
+      {'label': 'Aptitude', 'score': 78, 'weight': 30, 'count': 1},
+      {'label': 'Technical', 'score': 54, 'weight': 40, 'count': 1},
+      {'label': 'Communication', 'score': 61, 'weight': 30, 'count': 1},
+    ],
+  },
+  'progress': {'cleared_count': 2, 'total_stages': 4},
+  'test_scores': [{'stage': 'Aptitude test', 'score': 78}, {'stage': 'Technical MCQ', 'score': 54}],
+  'written': 66,
+  'live': 58,
+  'rounds': [
+    {'stage_key': 'HR interview', 'kind': 'ai', 'score': 61, 'dims': [{'label': 'Communication', 'score10': 7}, {'label': 'Confidence', 'score10': 5}, {'label': 'Relevance', 'score10': 6}], 'summary': 'Clear answers, but examples were thin.', 'improvements': ['Lead with one concrete project', 'Slow down on the opener']},
+  ],
+  'skills': [
+    {'test': 'Technical MCQ', 'earned': 13.5, 'possible': 25, 'pct': 54, 'skills': [
+      {'skill': 'Data structures', 'earned': 6, 'possible': 8, 'pct': 75, 'weak': false},
+      {'skill': 'DBMS', 'earned': 3, 'possible': 8, 'pct': 38, 'weak': true},
+      {'skill': 'OOP', 'earned': 4.5, 'possible': 9, 'pct': 50, 'weak': true},
+    ]},
+  ],
+  'work_on': [{'title': 'DBMS joins', 'detail': 'you lost most marks on multi-table queries'}, {'title': 'Spoken examples', 'detail': 'use STAR for each answer'}],
+  'ai_summary': {
+    'verdict': 'Close to the cut-off. Technical depth is the swing factor.',
+    'swot': {'strengths': ['Quant accuracy'], 'weaknesses': ['DBMS', 'OOP'], 'opportunities': ['Technical round retake'], 'threats': ['Time pressure in coding']},
+  },
+  'mocks': [{'session_id': 's1', 'name': 'HR basics', 'status': 'reviewed', 'score': 76}, {'session_id': 's2', 'name': 'Infosys HR prep', 'status': 'submitted'}],
+  'videos': [{'video_id': 'v1', 'title': 'SQL joins in 12 minutes', 'url': 'https://youtu.be/x', 'duration': '12:04', 'opened': true}, {'video_id': 'v2', 'title': 'STAR answers for HR rounds', 'url': 'https://youtu.be/x', 'duration': '6:40', 'opened': false}],
+};
+
 final videoCategories = {
   'data': [
     {'id': 'c1', 'name': 'Aptitude', 'subcategories': [{'id': 's1', 'name': 'Quant'}, {'id': 's2', 'name': 'Logical'}]},
@@ -221,6 +258,7 @@ Fixtures baseFixtures() => {
         'skills': ['Java', 'SQL', {'name': 'React'}],
       },
       '/pr/admin/deletion-requests/mine': {'data': []},
+      '/pr/drives/d1/my-report': driveReport,
       '/pr/mock-interviews/sessions/s1/mine': mockSession('reviewed'),
       '/pr/mock-interviews/sessions/s2/mine': mockSession('submitted'),
     };

@@ -97,6 +97,7 @@ class RingGauge extends StatelessWidget {
   final bool animate;
   /// Optional marker (0–100) drawn across the ring, e.g. a drive cut-off.
   final int? tick;
+  final Color? tickColor;
   const RingGauge({
     super.key,
     required this.value,
@@ -108,6 +109,7 @@ class RingGauge extends StatelessWidget {
     this.numberStyle,
     this.animate = true,
     this.tick,
+    this.tickColor,
   });
 
   @override
@@ -125,7 +127,7 @@ class RingGauge extends StatelessWidget {
         width: size,
         height: size,
         child: CustomPaint(
-          painter: _RingPainter(t / 100, arc, track ?? pr.surface2, sw, tick: tick, tickColor: pr.ink),
+          painter: _RingPainter(t / 100, arc, track ?? pr.surface2, sw, tick: tick, tickColor: tickColor ?? pr.ink),
           child: Center(
             child: Column(mainAxisSize: MainAxisSize.min, children: [
               Text(value == null ? '—' : '${t.round()}',

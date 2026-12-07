@@ -10,7 +10,7 @@ import '../widgets/ui.dart' show Pressable;
 
 /// Shared building blocks for the graded-assessment journey screens:
 /// the multi-format question renderer, the score ring, the per-question
-/// evaluation pill and the 5-tier band helpers. Kept out of pr_widgets.dart
+/// evaluation pill and the 5-tier band helpers. Kept out of ui.dart
 /// (owned elsewhere) but built purely on PRColors / PR tokens.
 
 // ---- editor / code surface tones (prototype's near-black green editor) ----
