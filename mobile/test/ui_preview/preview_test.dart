@@ -34,6 +34,15 @@ void main() {
         await t.tap(find.textContaining('Aptitude', findRichText: true).first);
       });
     });
+    for (final seg in ['Tests', 'Interviews', 'Videos']) {
+      testWidgets('practice $seg ${dark ? 'dark' : 'light'}', (t) async {
+        await shoot(t, 'practice_${seg.toLowerCase()}', () => const HomeScreen(), fixtures: baseFixtures(), dark: dark, height: 1500, act: (t) async {
+          await t.tap(find.text('Practice').last);
+          await t.pump(const Duration(milliseconds: 400));
+          if (seg != 'Tests') await t.tap(find.text(seg).first);
+        });
+      });
+    }
     testWidgets('drive detail ${dark ? 'dark' : 'light'}', (t) async {
       await shoot(t, 'drive_detail', () => const DriveDetailScreen(driveId: 'd1', driveName: 'Infosys'), fixtures: baseFixtures(), dark: dark, height: 1500);
     });

@@ -133,6 +133,56 @@ final notifications = {
   'unread_count': 2,
 };
 
+
+String _ago(int days) => DateTime.now().subtract(Duration(days: days)).toIso8601String();
+
+final practiceTests = {
+  'data': [
+    {'id': 'p1', 'name': 'Quant warm-up', 'category': 'Aptitude', 'duration_min': 20, 'cutoff': 50, 'question_count': 15},
+    {'id': 'p2', 'name': 'Logical reasoning set B', 'category': 'Aptitude', 'duration_min': 25, 'cutoff': 50, 'question_count': 20},
+    {'id': 'p3', 'name': 'DSA fundamentals', 'category': 'Technical', 'duration_min': 30, 'cutoff': 60, 'question_count': 12},
+    {'id': 'p4', 'name': 'SQL joins drill', 'category': 'Technical', 'duration_min': 30, 'cutoff': 60, 'question_count': 4, 'web_only': true, 'web_url': 'https://example.test/app'},
+    {'id': 'p5', 'name': 'Work-style profile', 'category': 'Psychometric', 'duration_min': 15, 'cutoff': 0, 'question_count': 30},
+  ],
+};
+
+final practiceHistory = {
+  'data': [
+    {'attempt_id': 'a5', 'assessment_id': 'p1', 'name': 'Quant warm-up', 'category': 'Aptitude', 'pct': 78, 'band': 'On track', 'passed': true, 'submitted_at': _ago(1)},
+    {'attempt_id': 'a4', 'assessment_id': 'p1', 'name': 'Quant warm-up', 'category': 'Aptitude', 'pct': 70, 'band': 'Needs work', 'passed': true, 'submitted_at': _ago(3)},
+    {'attempt_id': 'a3', 'assessment_id': 'p3', 'name': 'DSA fundamentals', 'category': 'Technical', 'pct': 58, 'band': 'At risk', 'passed': false, 'submitted_at': _ago(4)},
+    {'attempt_id': 'a2', 'assessment_id': 'p1', 'name': 'Quant warm-up', 'category': 'Aptitude', 'pct': 52, 'band': 'At risk', 'passed': true, 'submitted_at': _ago(8)},
+    {'attempt_id': 'a1', 'assessment_id': 'p1', 'name': 'Quant warm-up', 'category': 'Aptitude', 'pct': 44, 'band': 'At risk', 'passed': false, 'submitted_at': _ago(12)},
+  ],
+};
+
+final mockInterviews = {
+  'data': [
+    {'id': 'm1', 'name': 'HR basics', 'question_count': 3, 'time_limit_sec': 120, 'session': {'id': 's1', 'status': 'reviewed', 'overall_score': 76}},
+    {'id': 'm2', 'name': 'Infosys HR prep', 'question_count': 5, 'time_limit_sec': 120, 'session': {'id': 's2', 'status': 'in_progress'}},
+    {'id': 'm3', 'name': 'Tell me about yourself', 'question_count': 1, 'time_limit_sec': 120},
+  ],
+};
+
+final videoCategories = {
+  'data': [
+    {'id': 'c1', 'name': 'Aptitude', 'subcategories': [{'id': 's1', 'name': 'Quant'}, {'id': 's2', 'name': 'Logical'}]},
+    {'id': 'c2', 'name': 'Coding', 'subcategories': []},
+    {'id': 'c3', 'name': 'GD', 'subcategories': []},
+    {'id': 'c4', 'name': 'Interview', 'subcategories': []},
+  ],
+};
+
+final videosPage = {
+  'data': [
+    {'id': 'v1', 'title': 'Cracking the GD round', 'url': 'https://youtu.be/x', 'source': 'YouTube', 'duration': '8:12', 'category': {'name': 'GD'}},
+    {'id': 'v2', 'title': 'Percentages in 10 minutes', 'url': 'https://youtu.be/x', 'source': 'YouTube', 'duration': '10:04', 'category': {'name': 'Aptitude'}, 'sub_category': {'name': 'Quant'}},
+    {'id': 'v3', 'title': 'STAR answers for HR rounds', 'url': 'https://youtu.be/x', 'source': 'YouTube', 'duration': '6:40', 'category': {'name': 'Interview'}, 'note': 'Watch before your HR mock.'},
+    {'id': 'v4', 'title': 'Two-pointer patterns', 'url': 'https://youtu.be/x', 'source': 'YouTube', 'duration': '12:30', 'category': {'name': 'Coding'}},
+  ],
+  'pagination': {'page': 1, 'limit': 8, 'total': 12, 'total_pages': 2, 'has_next': true, 'has_prev': false},
+};
+
 Fixtures baseFixtures() => {
       '/pr/drives/mine': {'data': [infosys, tcs, practiceDrive, closedDrive]},
       '/pr/drives/d1/mine': infosys,
@@ -140,5 +190,10 @@ Fixtures baseFixtures() => {
       '/pr/drives/d3/mine': practiceDrive,
       '/pr/drives/d4/mine': closedDrive,
       '/pr/readiness/mine': readiness,
+      '/pr/assessments/practice': practiceTests,
+      '/pr/assessments/attempts/mine': practiceHistory,
+      '/pr/mock-interviews/mine': mockInterviews,
+      '/pr/videos/categories': videoCategories,
+      '/pr/videos': videosPage,
       '/pr/notifications/mine': notifications,
     };

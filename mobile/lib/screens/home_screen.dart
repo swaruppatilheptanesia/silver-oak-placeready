@@ -11,7 +11,7 @@ import 'drive_detail_screen.dart';
 import 'drive_report_screen.dart';
 import 'drives_screen.dart';
 import 'mock_review_screen.dart';
-import 'practice_hub_screen.dart';
+import 'practice_screen.dart';
 import 'profile_screen.dart';
 import 'progress_screen.dart';
 import 'today_screen.dart';
@@ -107,7 +107,7 @@ class _HomeScreenState extends State<HomeScreen> {
       TodayScreen(onGoDrives: () => _go(1), onGoProgress: () => _go(2)),
       const DrivesScreen(),
       const ProgressScreen(),
-      const Padding(padding: EdgeInsets.only(bottom: kTabClearance), child: PracticeHubScreen()),
+      const PracticeScreen(),
     ];
 
     return ShellScope(
