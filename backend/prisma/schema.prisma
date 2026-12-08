@@ -215,6 +215,10 @@ model PrDrive {
   company          String    @db.VarChar(200) // derived from the linked campus drive (never free-typed)
   company_id       String? // SOU Company id (optional reference)
   sou_event_id     String? // SOU Event id = the linked campus drive (audience source)
+  // SR 47/50: program of the linked campus drive's posting, snapshotted from SOU (report filters).
+  academic_year    String?   @db.VarChar(20)
+  posting_type_id  String? // SOU MasterOption id (posting_type)
+  posting_type     String?   @db.VarChar(200) // master value snapshot
   type             String    @default("Graded") @db.VarChar(20) // Graded | Practice
   status           String    @default("Draft") @db.VarChar(30) // Draft | Registration open | Published | Closed
   cgpa_min         Float     @default(0)
@@ -238,6 +242,7 @@ model PrDrive {
 
   @@index([tenant_id, status])
   @@index([tenant_id, type])
+  @@index([tenant_id, academic_year])
   @@map("pr_drives")
 }
 

@@ -10,7 +10,6 @@ import { StudentReportCard } from "@/components/reports/StudentReportCard";
 import { AiSummaryPanel } from "@/components/reports/AiSummaryPanel";
 import { bandColor, scoreColor } from "@/lib/readinessColors";
 import {
-  driveService,
   reportsService,
   type EmployabilityReport,
   type EmployabilityReportParams,
@@ -61,7 +60,8 @@ export default function ReportsPage() {
   const tab: Tab = url.get("tab") === "practice" ? "practice" : "drive";
   const [initialIcb] = useState<IcbSelection>(() => ({ institute: url.get("institute") || undefined, course: url.get("course") || undefined, branch: url.get("branch") || undefined }));
 
-  const scope = useMemo(
+  // Practice reports keep batch / passing year; Drive reports use Academic Year → Posting Type → Drive (SR 47/50).
+  const practiceScope = useMemo(
     () => ({
       institute: url.get("institute") || undefined,
       course: url.get("course") || undefined,
@@ -72,9 +72,48 @@ export default function ReportsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [url.get("institute"), url.get("course"), url.get("branch"), url.get("batch"), url.get("year")],
   );
+  const driveScope = useMemo(
+    () => ({
+      institute: url.get("institute") || undefined,
+      course: url.get("course") || undefined,
+      branch: url.get("branch") || undefined,
+      academic_year: url.get("ay") || undefined,
+      posting_type_id: url.get("pt") || undefined,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [url.get("institute"), url.get("course"), url.get("branch"), url.get("ay"), url.get("pt")],
+  );
 
   const filtersQ = useQuery({ queryKey: ["pr", "reports", "filters"], queryFn: () => reportsService.filters(), staleTime: 5 * 60_000 });
-  const drivesQ = useQuery({ queryKey: ["pr", "reports", "drives"], queryFn: () => driveService.list({ limit: 100 }), staleTime: 5 * 60_000, enabled: tab === "drive" });
+  const drivesQ = useQuery({ queryKey: ["pr", "reports", "drive-options"], queryFn: () => reportsService.driveOptions(), staleTime: 5 * 60_000, enabled: tab === "drive" });
+
+  // Cascade options: every list only offers values that have drives under the parent selection.
+  const allDrives = drivesQ.data ?? [];
+  const ay = url.get("ay");
+  const pt = url.get("pt");
+  const yearOptions = useMemo(
+    () => [...new Set(allDrives.map((d) => d.academic_year).filter((y): y is string => !!y))].sort((a, b) => b.localeCompare(a)),
+    [allDrives],
+  );
+  const typeOptionsFor = (year: string) => {
+    const m = new Map<string, string>();
+    for (const d of allDrives) if (d.posting_type_id && (!year || d.academic_year === year)) m.set(d.posting_type_id, d.posting_type ?? "Posting type");
+    return [...m.entries()].map(([id, label]) => ({ id, label })).sort((a, b) => a.label.localeCompare(b.label));
+  };
+  const drivesFor = (year: string, type: string) => allDrives.filter((d) => (!year || d.academic_year === year) && (!type || d.posting_type_id === type));
+  const typeOptions = typeOptionsFor(ay);
+  const driveOptions = drivesFor(ay, pt);
+  const onYear = (year: string) => {
+    const nextType = pt && typeOptionsFor(year).some((t) => t.id === pt) ? pt : "";
+    const drive = url.get("drive");
+    const nextDrive = drive && drivesFor(year, nextType).some((d) => d.id === drive) ? drive : "";
+    url.set({ ay: year, pt: nextType, drive: nextDrive, bb: undefined, s: undefined });
+  };
+  const onType = (type: string) => {
+    const drive = url.get("drive");
+    const nextDrive = drive && drivesFor(ay, type).some((d) => d.id === drive) ? drive : "";
+    url.set({ pt: type, drive: nextDrive, bb: undefined, s: undefined });
+  };
 
   const copyLink = async () => {
     try {
@@ -123,37 +162,53 @@ export default function ReportsPage() {
           <div className="md:col-span-6">
             <IcbCascade initial={initialIcb} onChange={(s) => url.set({ institute: s.institute, course: s.course, branch: s.branch, bb: undefined, s: undefined })} showLabels={false} />
           </div>
-          <select value={url.get("batch")} onChange={(e) => url.set({ batch: e.target.value, s: undefined })} className={cn(selectCls, "md:col-span-2")}>
-            <option value="">All batches</option>
-            {(filtersQ.data?.batches ?? []).map((b) => (
-              <option key={b} value={b}>{b}</option>
-            ))}
-          </select>
-          <select value={url.get("year")} onChange={(e) => url.set({ year: e.target.value, s: undefined })} className={cn(selectCls, "md:col-span-2")}>
-            <option value="">All passing years</option>
-            {(filtersQ.data?.passing_years ?? []).map((y) => (
-              <option key={y} value={y}>Passing {y}</option>
-            ))}
-          </select>
           {tab === "drive" ? (
-            <select value={url.get("drive")} onChange={(e) => url.set({ drive: e.target.value, bb: undefined, s: undefined })} className={cn(selectCls, "md:col-span-2")}>
-              <option value="">All graded drives</option>
-              {(drivesQ.data?.data ?? []).map((d) => (
-                <option key={d.id} value={d.id}>{d.name} · {d.company}</option>
-              ))}
-            </select>
+            <>
+              <select value={ay} onChange={(e) => onYear(e.target.value)} className={cn(selectCls, "md:col-span-2")} aria-label="Academic year">
+                <option value="">{drivesQ.isLoading ? "Loading…" : "All academic years"}</option>
+                {yearOptions.map((y) => (
+                  <option key={y} value={y}>AY {y}</option>
+                ))}
+              </select>
+              <select value={pt} onChange={(e) => onType(e.target.value)} className={cn(selectCls, "md:col-span-2")} aria-label="Posting type / program">
+                <option value="">All posting types</option>
+                {typeOptions.map((t) => (
+                  <option key={t.id} value={t.id}>{t.label}</option>
+                ))}
+              </select>
+              <select value={url.get("drive")} onChange={(e) => url.set({ drive: e.target.value, bb: undefined, s: undefined })} className={cn(selectCls, "md:col-span-2")} aria-label="Drive">
+                <option value="">{ay || pt ? `All matching drives (${driveOptions.length})` : "All drives"}</option>
+                {driveOptions.map((d) => (
+                  <option key={d.id} value={d.id}>{d.name} · {d.company}</option>
+                ))}
+              </select>
+            </>
           ) : (
-            <select value={url.get("category")} onChange={(e) => url.set({ category: e.target.value })} className={cn(selectCls, "md:col-span-2")}>
-              <option value="">All practice categories</option>
-              {(filtersQ.data?.practice_categories ?? []).map((c) => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
+            <>
+              <select value={url.get("batch")} onChange={(e) => url.set({ batch: e.target.value, s: undefined })} className={cn(selectCls, "md:col-span-2")}>
+                <option value="">All batches</option>
+                {(filtersQ.data?.batches ?? []).map((b) => (
+                  <option key={b} value={b}>{b}</option>
+                ))}
+              </select>
+              <select value={url.get("year")} onChange={(e) => url.set({ year: e.target.value, s: undefined })} className={cn(selectCls, "md:col-span-2")}>
+                <option value="">All passing years</option>
+                {(filtersQ.data?.passing_years ?? []).map((y) => (
+                  <option key={y} value={y}>Passing {y}</option>
+                ))}
+              </select>
+              <select value={url.get("category")} onChange={(e) => url.set({ category: e.target.value })} className={cn(selectCls, "md:col-span-2")}>
+                <option value="">All practice categories</option>
+                {(filtersQ.data?.practice_categories ?? []).map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </>
           )}
         </div>
         <p className="mt-2.5 text-[11.5px] text-muted-foreground">
           {tab === "drive"
-            ? "Leave everything blank for the whole university. Picking a drive limits the cohort to its registered students and scores to that drive's stages."
+            ? "Leave everything blank for the whole university. An academic year or posting type limits the cohort to students registered to those drives; picking a drive also limits scores to that drive's stages."
             : "Practice activity only — nothing here affects readiness scores. Video viewing is recorded per student from this release onward."}
         </p>
         {filtersQ.data?.scope_empty && (
@@ -161,7 +216,7 @@ export default function ReportsPage() {
         )}
       </div>
 
-      {tab === "drive" ? <DriveReport scope={scope} driveId={url.get("drive") || undefined} url={url} /> : <PracticeReportView scope={{ ...scope, category: url.get("category") || undefined }} />}
+      {tab === "drive" ? <DriveReport scope={driveScope} driveId={url.get("drive") || undefined} url={url} /> : <PracticeReportView scope={{ ...practiceScope, category: url.get("category") || undefined }} />}
     </PageContainer>
   );
 }

@@ -7,13 +7,16 @@ export const employabilityReportQuerySchema = z.object({
   batch: z.string().trim().max(40).optional(),
   passing_year: z.coerce.number().int().min(1990).max(2100).optional(),
   drive_id: z.string().uuid().optional(),
+  // SR 47/50: with no drive_id, narrow the cohort to students registered to drives of this program.
+  academic_year: z.string().trim().max(20).optional(),
+  posting_type_id: z.string().trim().max(60).optional(),
   // `download` writes an audit row; `preview` (the live on-screen summary) never does.
   purpose: z.enum(['preview', 'download']).default('preview'),
 });
 
 export type EmployabilityReportQuery = z.infer<typeof employabilityReportQuerySchema>;
 
-export const practiceReportQuerySchema = employabilityReportQuerySchema.omit({ drive_id: true }).extend({
+export const practiceReportQuerySchema = employabilityReportQuerySchema.omit({ drive_id: true, academic_year: true, posting_type_id: true }).extend({
   category: z.string().trim().max(120).optional(),
 });
 

@@ -22,6 +22,7 @@ import {
 } from '../pr-readiness/pr-readiness.service';
 import { scopeIsEmpty, type UserScope } from '../../shared/utils/user-scope';
 import { cohortSkills, skillBreakdown, type TestSkills } from './report-skills';
+import { resolveDriveProgram } from '../pr-drives/drive-program';
 import { driveScopeKey, readDriveSummary, readSummaries, studentScopeKey, type StudentAiSummary } from './ai-summary';
 import type { EmployabilityReportQuery } from './pr-reports.schema';
 
@@ -163,6 +164,49 @@ function chunk<T>(xs: T[], size: number): T[][] {
 // Filters endpoint
 // ---------------------------------------------------------------------------
 
+/** Drives already tried by the self-heal in this process (an event with no posting stays null). */
+const programHealTried = new Set<string>();
+const PROGRAM_HEAL_BATCH = 10;
+
+/**
+ * Drive options for the Drive-report cascade (SR 47/50): every tenant drive with its program
+ * (academic year + posting type). Drives linked to a campus drive but never resolved (created before
+ * the program columns existed) are resolved from SOU here, a few per request, and persisted.
+ */
+export async function getDriveOptions(tenantId: string) {
+  const select = { id: true, name: true, company: true, type: true, status: true, sou_event_id: true, academic_year: true, posting_type_id: true, posting_type: true, updated_at: true } as const;
+  let drives = await prisma.prDrive.findMany({ where: { tenant_id: tenantId }, select, orderBy: { updated_at: 'desc' } });
+
+  const pending = drives.filter((d) => d.sou_event_id && !d.academic_year && !d.posting_type_id && !programHealTried.has(d.id)).slice(0, PROGRAM_HEAL_BATCH);
+  if (pending.length) {
+    const healed = new Map<string, Awaited<ReturnType<typeof resolveDriveProgram>>>();
+    for (let i = 0; i < pending.length; i += 3) {
+      await Promise.all(
+        pending.slice(i, i + 3).map(async (d) => {
+          programHealTried.add(d.id);
+          const p = await resolveDriveProgram(d.sou_event_id);
+          if (p.academic_year || p.posting_type_id) {
+            await prisma.prDrive.update({ where: { id: d.id }, data: p });
+            healed.set(d.id, p);
+          }
+        }),
+      );
+    }
+    if (healed.size) drives = drives.map((d) => (healed.has(d.id) ? { ...d, ...healed.get(d.id)! } : d));
+  }
+
+  return drives.map((d) => ({
+    id: d.id,
+    name: d.name,
+    company: d.company,
+    type: d.type,
+    status: d.status,
+    academic_year: d.academic_year,
+    posting_type_id: d.posting_type_id,
+    posting_type: d.posting_type,
+  }));
+}
+
 /**
  * Distinct batches + passing years among the students the caller can see (the batch / year dropdowns
  * have no CRM source, unlike institute/course/branch).
@@ -203,6 +247,7 @@ export async function buildEmployabilityReport(tenantId: string, actor: AuditAct
   let stageOrder: string[] | null = null;
   const driveEligibility = new Map<string, ReportCard['drive_eligibility']>();
   let inScopeCount = 0;
+  let programLabel: string | null = null; // posting type value of the program filter (for labels)
 
   if (q.drive_id) {
     // ---- Drive scope: cohort = non-excluded registrations; scores = this drive's stages only ----
@@ -256,10 +301,33 @@ export async function buildEmployabilityReport(tenantId: string, actor: AuditAct
     }
   } else {
     // ---- Global scope: cohort = every scope-matching student; scores = cached readiness ----
+    // SR 47/50: an academic year / posting type narrows the cohort to students registered (not
+    // excluded) to any drive of that program; scores stay the overall cached readiness.
+    let programCohort: Set<string> | null = null;
+    if (q.academic_year || q.posting_type_id) {
+      const drives = await prisma.prDrive.findMany({
+        where: {
+          tenant_id: tenantId,
+          ...(q.academic_year ? { academic_year: q.academic_year } : {}),
+          ...(q.posting_type_id ? { posting_type_id: q.posting_type_id } : {}),
+        },
+        select: { id: true, posting_type: true },
+      });
+      programLabel = drives.find((d) => d.posting_type)?.posting_type ?? null;
+      const regs = drives.length
+        ? await prisma.prDriveRegistration.findMany({
+            where: { drive_id: { in: drives.map((d) => d.id) }, excluded: false },
+            select: { student_id: true },
+            distinct: ['student_id'],
+          })
+        : [];
+      programCohort = new Set(regs.map((r) => r.student_id));
+    }
     await ensureTenantReadiness(tenantId);
     const rows = await prisma.prReadiness.findMany({ where: { tenant_id: tenantId } });
     const rowByStudent = new Map(rows.map((r) => [r.student_id, r]));
     for (const s of students.values()) {
+      if (programCohort && !programCohort.has(s.id)) continue;
       if (!inScope(s)) continue;
       const a = attrsOf(s);
       inScopeCount++;
@@ -472,19 +540,34 @@ export async function buildEmployabilityReport(tenantId: string, actor: AuditAct
     reason,
   }));
 
-  const filterScope = { institute: q.institute ?? null, course: q.course ?? null, branch: q.branch ?? null, batch: q.batch ?? null, passing_year: q.passing_year ?? null, drive_id: q.drive_id ?? null };
+  const programScope = !q.drive_id;
+  const filterScope = {
+    institute: q.institute ?? null,
+    course: q.course ?? null,
+    branch: q.branch ?? null,
+    batch: q.batch ?? null,
+    passing_year: q.passing_year ?? null,
+    academic_year: programScope ? q.academic_year ?? null : null,
+    posting_type_id: programScope ? q.posting_type_id ?? null : null,
+    posting_type: programScope ? programLabel : null,
+    drive_id: q.drive_id ?? null,
+  };
   const report = {
     meta: {
       generated_at: new Date().toISOString(),
       scope: filterScope,
-      scope_label: scopeLabel(q, drive),
+      scope_label: scopeLabel(q, drive, programLabel),
       scope_empty: scopeIsEmpty(scope),
       drive,
       counts: { in_scope: inScopeCount, assessed: n, not_assessed: notAssessed.length, not_assessed_total: notAssessed.length, meets_drive_cutoff: drive && drive.threshold > 0 ? [...driveEligibility.values()].filter((e) => e?.bucket === 'eligible').length : null },
       pillar_weights: [...READINESS_PILLARS.map((p) => ({ label: p.label, weight: p.weight })), { label: 'Other', weight: 5 }],
       bands: BANDS.map((band, i) => ({ band, min: [91, 76, 61, 41, 0][i] })),
       at_risk_definition: 'Developing + Beginner bands (overall ≤ 60)',
-      score_basis: drive ? `Scores from the "${drive.name}" drive only` : 'Latest score per stage across all graded drives',
+      score_basis: drive
+        ? `Scores from the "${drive.name}" drive only`
+        : q.academic_year || q.posting_type_id
+          ? 'Students registered to the matching drives · overall readiness (latest score per stage across all graded drives)'
+          : 'Latest score per stage across all graded drives',
     },
     pillars: presentPillars,
     stage_keys: stageKeys.map((k) => ({ key: k, pillar: pillarFor(k).label })),
@@ -686,8 +769,10 @@ function summarise(s: Assessed, cohortMean: number, ai: AiSubScores | null): str
   return `${s.band} · overall ${s.overall} (${rel} cohort avg ${Math.round(cohortMean)}). ${body}${aiPart} Action: ${action}`;
 }
 
-function scopeLabel(q: EmployabilityReportQuery, drive: { name: string; company: string } | null): string {
+function scopeLabel(q: EmployabilityReportQuery, drive: { name: string; company: string } | null, programLabel: string | null = null): string {
   const parts = [q.institute ?? 'All institutes', q.course, q.branch, q.batch ? `Batch ${q.batch}` : null, q.passing_year ? `Passing ${q.passing_year}` : null].filter(Boolean);
+  if (!drive && q.academic_year) parts.push(`AY ${q.academic_year}`);
+  if (!drive && q.posting_type_id) parts.push(programLabel ?? 'Selected posting type');
   if (drive) parts.push(`${drive.name} (${drive.company})`);
   return parts.join(' · ');
 }

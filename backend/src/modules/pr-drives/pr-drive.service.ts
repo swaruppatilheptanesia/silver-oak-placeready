@@ -23,6 +23,7 @@ import { driveReadinessMap } from './my-drive-report';
 import { applyManualGrades, attemptsAllowed, reopenManualGrades, violationLog, type CodeRunResults, type ProctorViolation } from '../pr-assessments/pr-assessment.service';
 import { notifyStudents } from '../pr-notifications/pr-notifications.service';
 import { languageOptions } from '../../shared/interview-languages';
+import { resolveDriveProgram } from './drive-program';
 import type {
   QueryDrivesInput,
   CreateDriveInput,
@@ -302,6 +303,7 @@ export async function createDrive(tenantId: string, userId: string, data: Create
   const uniqueStudentIds = Array.from(new Set(data.audience.student_ids));
   const nonExcludedCount = uniqueStudentIds.filter((sid) => !excluded.has(sid)).length;
   const uniqueVideoIds = Array.from(new Set(data.video_ids));
+  const program = await resolveDriveProgram(data.sou_event_id);
 
   const created = await prisma.$transaction(async (tx) => {
     const drive = await tx.prDrive.create({
@@ -311,6 +313,7 @@ export async function createDrive(tenantId: string, userId: string, data: Create
         company: data.company,
         company_id: data.company_id ?? null,
         sou_event_id: data.sou_event_id ?? null,
+        ...program,
         type: data.type,
         status: data.publish ? 'Published' : 'Draft',
         cgpa_min: data.cgpa_min,
@@ -432,6 +435,11 @@ export async function updateDrive(id: string, tenantId: string, data: UpdateDriv
   if (data.company !== undefined) basics.company = data.company;
   if (data.company_id !== undefined) basics.company_id = data.company_id ?? null;
   if (data.sou_event_id !== undefined) basics.sou_event_id = data.sou_event_id ?? null;
+  // Re-resolve the drive's program when the campus drive changes, or when it was never resolved.
+  const nextEventId = data.sou_event_id !== undefined ? data.sou_event_id ?? null : drive.sou_event_id;
+  if (nextEventId !== drive.sou_event_id || (nextEventId && !drive.academic_year && !drive.posting_type_id)) {
+    Object.assign(basics, await resolveDriveProgram(nextEventId));
+  }
   if (data.type !== undefined) basics.type = data.type;
   if (data.cgpa_min !== undefined) basics.cgpa_min = data.cgpa_min;
   if (data.threshold !== undefined) basics.threshold = data.threshold;
@@ -478,6 +486,9 @@ export async function duplicateDrive(id: string, tenantId: string, userId: strin
         company: source.company,
         company_id: source.company_id,
         sou_event_id: source.sou_event_id,
+        academic_year: source.academic_year,
+        posting_type_id: source.posting_type_id,
+        posting_type: source.posting_type,
         type: source.type,
         status: 'Draft',
         cgpa_min: source.cgpa_min,

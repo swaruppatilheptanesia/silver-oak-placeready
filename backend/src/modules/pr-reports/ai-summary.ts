@@ -71,8 +71,14 @@ export async function readDriveSummary(tenantId: string, scopeKey: string): Prom
 export const studentScopeKey = (driveId: string | null | undefined) => driveId ?? 'all';
 
 /** Cache key for a cohort (drive report) summary: drive + a hash of the filters and the caller's scope. */
-export function driveScopeKey(q: Pick<EmployabilityReportQuery, 'drive_id' | 'institute' | 'course' | 'branch' | 'batch' | 'passing_year'>, scope: UserScope | null): string {
-  const filters = { i: q.institute ?? '', c: q.course ?? '', b: q.branch ?? '', bt: q.batch ?? '', y: q.passing_year ?? '', s: scope ? [...scope.institutes, '|', ...scope.targets].sort() : [] };
+export function driveScopeKey(
+  q: Pick<EmployabilityReportQuery, 'drive_id' | 'institute' | 'course' | 'branch' | 'batch' | 'passing_year' | 'academic_year' | 'posting_type_id'>,
+  scope: UserScope | null,
+): string {
+  const filters: Record<string, unknown> = { i: q.institute ?? '', c: q.course ?? '', b: q.branch ?? '', bt: q.batch ?? '', y: q.passing_year ?? '', s: scope ? [...scope.institutes, '|', ...scope.targets].sort() : [] };
+  // Program filters (SR 47/50) only join the hash when set, so existing cached summaries keep their keys.
+  if (!q.drive_id && q.academic_year) filters.ay = q.academic_year;
+  if (!q.drive_id && q.posting_type_id) filters.pt = q.posting_type_id;
   return `${q.drive_id ?? 'all'}|${sha(filters).slice(0, 24)}`;
 }
 

@@ -49,6 +49,15 @@ export async function filters(req: Request, res: Response, next: NextFunction) {
   }
 }
 
+/** GET /employability/drive-options — drives + their academic year / posting type (SR 47/50 cascade). */
+export async function driveOptions(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json({ data: await service.getDriveOptions(tid(req)) });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function employability(req: Request, res: Response, next: NextFunction) {
   try {
     res.json(await service.buildEmployabilityReport(tid(req), actor(req), req.validated!.query as EmployabilityReportQuery, scopeOf(req)));

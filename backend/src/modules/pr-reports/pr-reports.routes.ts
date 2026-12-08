@@ -24,6 +24,7 @@ const canView = requirePermission('pr_readiness', 'view');
 
 // Drive (employability) report — SR 18/37/38/42
 router.get('/employability/filters', staff, canExport, ctrl.filters);
+router.get('/employability/drive-options', staff, canExport, ctrl.driveOptions);
 router.get('/employability', staff, canExport, validate(employabilityReportQuerySchema, 'query'), ctrl.employability);
 router.get('/employability/pdf', staff, canExport, validate(employabilityPdfQuerySchema, 'query'), ctrl.employabilityPdf);
 

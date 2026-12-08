@@ -1221,10 +1221,24 @@ export interface EmployabilityReportParams {
   batch?: string;
   passing_year?: number;
   drive_id?: string;
+  /** SR 47/50: with no drive_id, cohort = students registered to drives of this program. */
+  academic_year?: string;
+  posting_type_id?: string;
   purpose?: "preview" | "download";
 }
-export interface PracticeReportParams extends Omit<EmployabilityReportParams, "drive_id"> {
+export interface PracticeReportParams extends Omit<EmployabilityReportParams, "drive_id" | "academic_year" | "posting_type_id"> {
   category?: string;
+}
+/** A drive with its program, for the Drive-report Academic Year → Posting Type → Drive cascade. */
+export interface ReportDriveOption {
+  id: string;
+  name: string;
+  company: string;
+  type: string;
+  status: string;
+  academic_year: string | null;
+  posting_type_id: string | null;
+  posting_type: string | null;
 }
 export interface ReportFilters {
   batches: string[];
@@ -1390,6 +1404,11 @@ async function downloadPdf(path: string, fallbackName: string): Promise<string> 
 export const reportsService = {
   /** Dropdown options: batches, passing years, practice categories (scoped to the caller). */
   filters: () => apiClient.get<ReportFilters>("/pr/reports/employability/filters").then((r) => unwrap(r, "Failed to load report filters")),
+  /** Every drive with its academic year + posting type (backfills older drives from SOU). */
+  driveOptions: () =>
+    apiClient
+      .get<{ data: ReportDriveOption[] }>("/pr/reports/employability/drive-options")
+      .then((r) => unwrap(r, "Failed to load drives").data),
   /** The full Campus Employability Report payload for a scope (preview = no audit row). */
   employability: (params: EmployabilityReportParams = {}) =>
     apiClient
