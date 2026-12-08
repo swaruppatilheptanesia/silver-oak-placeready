@@ -1601,6 +1601,8 @@ export interface MockSessionRow {
   student_name: string;
   student_roll: string;
   status: string;
+  /** SR 54: re-records of a drive-stage communication test (1, 2, …). */
+  attempt_no: number;
   answer_count: number;
   overall_score: number | null;
   submitted_at: string | null;
@@ -1616,6 +1618,7 @@ export interface MockSessionDetail {
   interview: { id: string; name: string; drive_id: string | null; time_limit_sec: number };
   student: { id: string; name: string; roll: string; institute: string; course: string; branch: string };
   status: string;
+  attempt_no: number;
   overall_score: number | null;
   submitted_at: string | null;
   reviewed_at: string | null;
@@ -1766,6 +1769,7 @@ export interface MockReviewQueueItem {
   student_roll: string;
   branch: string;
   status: string;
+  attempt_no: number;
   answer_count: number;
   overall_score: number | null;
   submitted_at: string | null;

@@ -271,25 +271,47 @@ async function syncMockLinks(tenantId: string, driveId: string, souEventId: stri
 
 /**
  * SR 54: id → the communication test behind mock stages (name, status, question count, per-question time)
- * plus, when a student is given, that student's session.
+ * plus, when a student is given, that student's latest attempt and attempt budget on the stage.
  */
 async function loadMockTests(tenantId: string, ids: (string | null | undefined)[], studentId?: string) {
   const unique = [...new Set(ids.filter((x): x is string => !!x))];
   if (!unique.length) return new Map<string, MockStageInfo>();
-  const tests = await prisma.prMockInterview.findMany({
-    where: { tenant_id: tenantId, id: { in: unique } },
-    select: {
-      id: true,
-      name: true,
-      status: true,
-      time_limit_sec: true,
-      _count: { select: { questions: true } },
-      ...(studentId ? { sessions: { where: { student_id: studentId }, select: { id: true, status: true, overall_score: true }, take: 1 } } : {}),
-    },
-  });
+  const [tests, sessions, modules] = await Promise.all([
+    prisma.prMockInterview.findMany({
+      where: { tenant_id: tenantId, id: { in: unique } },
+      select: { id: true, name: true, status: true, time_limit_sec: true, _count: { select: { questions: true } } },
+    }),
+    studentId
+      ? prisma.prMockSession.findMany({
+          where: { tenant_id: tenantId, student_id: studentId, interview_id: { in: unique } },
+          orderBy: { attempt_no: 'desc' },
+          select: { id: true, interview_id: true, status: true, overall_score: true, attempt_no: true, started_at: true },
+        })
+      : Promise.resolve([]),
+    studentId
+      ? prisma.prDriveModule.findMany({
+          where: { tenant_id: tenantId, kind: 'mock', mock_interview_id: { in: unique } },
+          select: { mock_interview_id: true, drive_id: true, key: true, attempts: true },
+        })
+      : Promise.resolve([]),
+  ]);
+  const resets = studentId && modules.length
+    ? await prisma.prAttemptReset.findMany({
+        where: { tenant_id: tenantId, student_id: studentId, drive_id: { in: [...new Set(modules.map((m) => m.drive_id))] } },
+        select: { drive_id: true, stage_key: true, created_at: true },
+      })
+    : [];
   return new Map<string, MockStageInfo>(
     tests.map((t) => {
-      const mine = (t as { sessions?: { id: string; status: string; overall_score: number | null }[] }).sessions?.[0];
+      const mineAll = sessions.filter((x) => x.interview_id === t.id);
+      const mine = mineAll[0];
+      const mod = modules.find((m) => m.mock_interview_id === t.id);
+      const lastReset = mod
+        ? resets.filter((r) => r.drive_id === mod.drive_id && r.stage_key === mod.key).reduce<Date | null>((a, r) => (!a || r.created_at > a ? r.created_at : a), null)
+        : null;
+      const allowed = attemptsAllowed(mod?.attempts);
+      const used = mineAll.filter((x) => !lastReset || x.started_at > lastReset).length;
+      const busy = mineAll.some((x) => x.status === 'in_progress' || x.status === 'submitted');
       return [
         t.id,
         {
@@ -299,7 +321,16 @@ async function loadMockTests(tenantId: string, ids: (string | null | undefined)[
           question_count: t._count.questions,
           time_limit_sec: t.time_limit_sec,
           // Students see their score only once reviewed (mirrors getMySession).
-          session: mine ? { id: mine.id, status: mine.status, overall_score: mine.status === 'reviewed' ? mine.overall_score : null } : null,
+          session: mine
+            ? { id: mine.id, status: mine.status, attempt_no: mine.attempt_no, overall_score: mine.status === 'reviewed' ? mine.overall_score : null }
+            : null,
+          ...(studentId
+            ? {
+                attempts_allowed: allowed, // null = unlimited
+                attempts_used: used,
+                can_retake: !!mine && !busy && t.status === 'Published' && (allowed === null || used < allowed),
+              }
+            : {}),
         },
       ];
     }),
@@ -311,7 +342,10 @@ type MockStageInfo = {
   status: string;
   question_count: number;
   time_limit_sec: number;
-  session: { id: string; status: string; overall_score: number | null } | null;
+  session: { id: string; status: string; attempt_no: number; overall_score: number | null } | null;
+  attempts_allowed?: number | null;
+  attempts_used?: number;
+  can_retake?: boolean;
 };
 
 /** Map builder module input → PrDriveModule create data (drive_id supplied by caller). */
@@ -331,8 +365,8 @@ function moduleCreateData(tenantId: string, driveId: string, m: BuilderModuleInp
     time_min: mock ? null : m.time_min ?? null,
     bank_id: sources[0]?.bank_id ?? null,
     bank_sources: sources as unknown as Prisma.InputJsonValue,
-    // A communication test is one recorded session per student — no attempt budget.
-    attempts: mock ? null : m.attempts ?? null,
+    // SR 54: a communication test's attempts = how many times a student may re-record it.
+    attempts: m.attempts ?? null,
     mix_easy: m.mix?.easy ?? null,
     mix_medium: m.mix?.medium ?? null,
     mix_hard: m.mix?.hard ?? null,
@@ -1022,7 +1056,6 @@ export async function resetAttempts(
   const m = drive.modules.find((x) => x.key === stageKey);
   if (!m) throw new NotFoundError('Stage', 'PR_STAGE_NOT_FOUND');
   if (m.kind === 'manual') throw new BusinessRuleError('This stage is scored manually and has no attempts.', 'PR_STAGE_NO_ATTEMPTS');
-  if (m.kind === 'mock') throw new BusinessRuleError('A communication test is one recorded session per student and has no attempts.', 'PR_STAGE_NO_ATTEMPTS');
   if (m.kind === 'ai' && !canManageAiRounds(actor.role)) {
     throw new AuthorizationError('Only the Super Admin can reset AI round attempts.', 'PR_AI_UNLOCK_HEAD_ONLY');
   }
@@ -1065,6 +1098,15 @@ export async function getStudentAttempts(id: string, studentId: string, tenantId
       select: { id: true, module_key: true, status: true, score: true, created_at: true, scored_at: true },
     }),
   ]);
+  // SR 54: communication-test attempts (one recorded session each) of the drive's mock stages.
+  const mockIds = drive.modules.map((m) => m.mock_interview_id).filter((x): x is string => !!x);
+  const mockSessions = mockIds.length
+    ? await prisma.prMockSession.findMany({
+        where: { tenant_id: tenantId, student_id: studentId, interview_id: { in: mockIds } },
+        orderBy: { attempt_no: 'asc' },
+        select: { id: true, interview_id: true, attempt_no: true, status: true, overall_score: true, started_at: true, submitted_at: true },
+      })
+    : [];
   const paperByModule = new Map(papers.filter((p) => p.module_key).map((p) => [p.module_key as string, p.id]));
   const attempts = papers.length
     ? await prisma.prAttempt.findMany({
@@ -1152,6 +1194,18 @@ export async function getStudentAttempts(id: string, studentId: string, tenantId
         rows = sessions
           .filter((x) => x.module_key === m.key && INTERVIEW_CONSUMING.has(x.status))
           .map((x, i) => ({ id: x.id, no: i + 1, started_at: x.created_at, finished_at: x.scored_at, score: x.score, status: x.status, counted: counts(x.created_at) }));
+      } else if (m.kind === 'mock') {
+        rows = mockSessions
+          .filter((x) => x.interview_id === m.mock_interview_id)
+          .map((x) => ({
+            id: x.id,
+            no: x.attempt_no,
+            started_at: x.started_at,
+            finished_at: x.submitted_at,
+            score: x.status === 'reviewed' ? x.overall_score : null,
+            status: x.status === 'submitted' ? 'pending_review' : x.status,
+            counted: counts(x.started_at),
+          }));
       } else if (m.kind === 'auto') {
         const paperId = paperByModule.get(m.key);
         rows = attempts
@@ -1175,7 +1229,7 @@ export async function getStudentAttempts(id: string, studentId: string, tenantId
         kind: m.kind,
         manual_unlock: needsManualUnlock(m),
         score_rule: normalizeScoreRule(m.score_rule),
-        attempts_allowed: m.kind === 'manual' || m.kind === 'mock' ? null : attemptsAllowed(m.attempts),
+        attempts_allowed: m.kind === 'manual' ? null : attemptsAllowed(m.attempts),
         attempts_used: rows.filter((r) => r.counted).length,
         max_violations: m.kind === 'auto' ? m.max_violations : null,
         status: result?.status ?? 'notStarted',

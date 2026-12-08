@@ -176,7 +176,10 @@ export async function mine(req: Request, res: Response, next: NextFunction) {
 export async function start(req: Request, res: Response, next: NextFunction) {
   try {
     const studentId = requireStudentId(req);
-    res.status(201).json(await service.startSession(req.user!.tenant_id, studentId, param(req, 'id')));
+    res.status(201).json(await service.startSession(req.user!.tenant_id, studentId, param(req, 'id'), {
+        // SR 54: { retake: true } starts a new attempt of a drive-stage communication test.
+        retake: (req.body as { retake?: unknown } | undefined)?.retake === true,
+      }));
   } catch (err) {
     next(err);
   }

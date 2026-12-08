@@ -90,7 +90,7 @@ const TYPE_COPY: Record<MockInterviewType, { one: string; many: string; intro: s
     empty: "No practice interviews yet. Create one to get started.",
   },
   communication: {
-    one: "communication test",
+    one: "TPO Communication Practice test",
     many: "communication tests",
     intro: "Create a TPO Communication Practice test, publish it, then add it to a drive as a module (Drives → Modules). Students take it from the drive's stage list; your review score decides the stage (against its gate) and feeds Communication readiness.",
     create: "Create communication test",
@@ -189,11 +189,11 @@ function InterviewsTab({ type }: { type: MockInterviewType }) {
   );
 }
 
-function PiBuilder({ type: initialType, existing, onDone }: { type: MockInterviewType; existing: MockInterview | null; onDone: () => void }) {
+function PiBuilder({ type: tabType, existing, onDone }: { type: MockInterviewType; existing: MockInterview | null; onDone: () => void }) {
   const qc = useQueryClient();
   const [name, setName] = useState(existing?.name ?? "");
-  // SR 54: the type is chosen when the test is created (fixed afterwards).
-  const [type, setType] = useState<MockInterviewType>(existing?.type ?? initialType);
+  // SR 54: the type is the tab it's created from (Practice Interviews / TPO Communication Practice), fixed afterwards.
+  const type: MockInterviewType = existing?.type ?? tabType;
   const [bankId, setBankId] = useState("");
   const [numQ, setNumQ] = useState(3);
   const [limit, setLimit] = useState(String(existing?.time_limit_sec ?? 120));
@@ -230,13 +230,6 @@ function PiBuilder({ type: initialType, existing, onDone }: { type: MockIntervie
 
   const canSave = name.trim().length > 0 && (existing ? true : !!bankId && numQ > 0);
   const maxQ = bank?.questions_count ?? 50;
-  const typeOption = (k: MockInterviewType, title: string, desc: string) => (
-    <label className={cn("flex flex-1 cursor-pointer gap-2.5 rounded-[11px] border p-3.5", type === k ? "border-primary bg-[hsl(var(--primary)/0.06)]" : "border-border bg-card")}>
-      <input type="radio" name="mock-type" checked={type === k} onChange={() => setType(k)} className="mt-0.5 accent-[hsl(var(--primary))]" />
-      <span><span className="block text-[13px] font-semibold text-foreground">{title}</span><span className="mt-0.5 block text-[11.5px] leading-snug text-muted-foreground">{desc}</span></span>
-    </label>
-  );
-
   return (
     <>
       <button onClick={onDone} className="mb-3.5 flex items-center gap-1.5 py-1 text-[13px] text-muted-foreground"><ArrowLeft size={15} /> All {copy.many}</button>
@@ -250,14 +243,7 @@ function PiBuilder({ type: initialType, existing, onDone }: { type: MockIntervie
         {!existing && (
           <>
             <div className="rounded-[var(--radius)] border border-border bg-card p-5 shadow-sm">
-              <div className="mb-3 text-[13.5px] font-bold text-foreground">1 · Type</div>
-              <div className="flex flex-wrap gap-3">
-                {typeOption("practice", "Practice", "Open practice in the app's Practice section. The rating doesn't change readiness.")}
-                {typeOption("communication", "TPO Communication Practice", "Added to a drive as a module. The review score decides the stage and feeds Communication readiness.")}
-              </div>
-            </div>
-            <div className="rounded-[var(--radius)] border border-border bg-card p-5 shadow-sm">
-              <div className="mb-3 text-[13.5px] font-bold text-foreground">2 · Questions</div>
+              <div className="mb-3 text-[13.5px] font-bold text-foreground">Questions</div>
               <div className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-3.5">
                 <label className="col-span-full flex flex-col gap-1.5"><span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Question bank</span>
                   <select value={bankId} onChange={(e) => setBankId(e.target.value)} className={cn(inputCls, "w-full")}>
@@ -353,7 +339,7 @@ function TestSubmissions({ interview, onBack }: { interview: MockInterview; onBa
           {sessPg.slice(rows).map((m) => (
             <button key={m.id} onClick={() => setOpenId(m.id)} className="flex flex-wrap items-center gap-4 rounded-[14px] border border-border bg-card px-[17px] py-4 text-left transition-colors hover:bg-accent">
               <span className="flex h-[42px] w-[42px] flex-none items-center justify-center rounded-[11px] bg-accent font-mono text-sm font-bold text-accent-foreground">{m.student_name.slice(0, 1).toUpperCase()}</span>
-              <span className="min-w-[190px] flex-1"><span className="block text-sm font-semibold text-foreground">{m.student_name}</span><span className="mt-1 block text-[11.5px] text-muted-foreground">{m.student_roll}</span></span>
+              <span className="min-w-[190px] flex-1"><span className="block text-sm font-semibold text-foreground">{m.student_name}</span><span className="mt-1 block text-[11.5px] text-muted-foreground">{m.student_roll}{m.attempt_no > 1 && ` · Attempt ${m.attempt_no}`}</span></span>
               <span className="min-w-[150px] flex-none text-xs text-muted-foreground">{m.answer_count} answers{m.overall_score != null ? ` · scored ${m.overall_score}` : ""}<span className="mt-0.5 block">{relTime(m.submitted_at)}</span></span>
               <span className={cn("rounded-full px-2.5 py-[3px] text-[11px] font-semibold", sessionTone(m.status))}>{sessionLabel(m.status)}</span>
             </button>
@@ -403,7 +389,7 @@ export function SessionReview({ sid, onBack }: { sid: string; onBack: () => void
           <div className="mb-4 flex flex-wrap items-center gap-4 rounded-[15px] border border-border bg-card p-[18px]">
             <div className="min-w-[220px] flex-1">
               <div className="font-serif text-[19px] font-semibold text-foreground">{data.student.name}</div>
-              <div className="mt-1 text-xs text-muted-foreground">{[data.student.roll, data.student.institute, data.student.course, data.student.branch].filter(Boolean).join(" · ")}</div>
+              <div className="mt-1 text-xs text-muted-foreground">{[data.student.roll, data.student.institute, data.student.course, data.student.branch, data.attempt_no > 1 ? `Attempt ${data.attempt_no}` : ""].filter(Boolean).join(" · ")}</div>
             </div>
             <div className="flex-none text-right">
               <span className={cn("rounded-full px-2.5 py-[3px] text-[11px] font-semibold", sessionTone(data.status))}>{sessionLabel(data.status)}</span>

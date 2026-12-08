@@ -6,7 +6,8 @@ import { NotFoundError, BusinessRuleError } from '../../shared/errors';
 import { fetchAllStudents, attrsOf, inScopeStudent, recomputeStudentReadiness } from '../pr-readiness/pr-readiness.service';
 import type { UserScope } from '../../shared/utils/user-scope';
 import { notifyStaff, notifyStudents, studentName } from '../pr-notifications/pr-notifications.service';
-import { loadStudentStageState } from '../pr-drives/stage-lock';
+import { loadLatestResets, loadStudentStageState, ruleScore } from '../pr-drives/stage-lock';
+import { attemptsAllowed } from '../pr-assessments/pr-assessment.service';
 import type { CreateInterviewInput, UpdateInterviewInput, CommentInput, ReviewInput } from './pr-mock-interview.schema';
 
 export type MockInterviewType = 'practice' | 'communication';
@@ -19,8 +20,41 @@ async function linkedStage(tenantId: string, interview: { id: string; drive_id: 
   if (!interview.drive_id) return null;
   return prisma.prDriveModule.findFirst({
     where: { tenant_id: tenantId, drive_id: interview.drive_id, mock_interview_id: interview.id, kind: 'mock', enabled: true },
-    select: { key: true, is_gate: true, gate_threshold: true },
+    select: { key: true, is_gate: true, gate_threshold: true, attempts: true, score_rule: true },
   });
+}
+type LinkedStage = NonNullable<Awaited<ReturnType<typeof linkedStage>>>;
+
+/**
+ * SR 54: a drive stage's result from all of the student's attempts at its communication test — the module's
+ * score rule over the reviewed attempts (oldest → newest). A gate passes at its threshold; while an attempt
+ * is awaiting review and the gate isn't cleared yet, the stage shows "Awaiting review".
+ */
+async function recomputeMockStage(tenantId: string, driveId: string, studentId: string, interviewId: string, stage: LinkedStage) {
+  const sessions = await prisma.prMockSession.findMany({
+    where: { tenant_id: tenantId, interview_id: interviewId, student_id: studentId, status: { in: ['submitted', 'reviewed'] } },
+    orderBy: { attempt_no: 'asc' },
+    select: { status: true, overall_score: true },
+  });
+  const scores = sessions.filter((x) => x.status === 'reviewed' && x.overall_score !== null).map((x) => x.overall_score as number);
+  const pending = sessions.some((x) => x.status === 'submitted');
+  if (!scores.length && !pending) return null;
+  const score = ruleScore(stage.score_rule, scores);
+  const status = stage.is_gate
+    ? score !== null && score >= stage.gate_threshold
+      ? 'passed'
+      : pending
+        ? 'pending_review'
+        : 'failed'
+    : score !== null
+      ? 'completed'
+      : 'pending_review';
+  await prisma.prStageResult.upsert({
+    where: { drive_id_student_id_stage_key: { drive_id: driveId, student_id: studentId, stage_key: stage.key } },
+    create: { tenant_id: tenantId, drive_id: driveId, student_id: studentId, stage_key: stage.key, status, score },
+    update: { status, score },
+  });
+  return { status, score };
 }
 
 // ---------------------------------------------------------------------------
@@ -162,6 +196,7 @@ export async function listReviewQueue(tenantId: string, scope: UserScope | null,
           student_roll: at.roll,
           branch: at.branch,
           status: s.status,
+          attempt_no: s.attempt_no,
           answer_count: s._count.answers,
           overall_score: s.overall_score,
           submitted_at: s.submitted_at,
@@ -192,6 +227,7 @@ export async function listSessions(tenantId: string, token: string, interviewId:
         student_name: at.name,
         student_roll: at.roll,
         status: s.status,
+        attempt_no: s.attempt_no,
         answer_count: s._count.answers,
         overall_score: s.overall_score,
         submitted_at: s.submitted_at,
@@ -238,6 +274,7 @@ export async function getSession(tenantId: string, token: string, sessionId: str
     interview: session.interview,
     student: { id: session.student_id, name: at.name, roll: at.roll, institute: at.institute, course: at.course, branch: at.branch },
     status: session.status,
+    attempt_no: session.attempt_no,
     overall_score: session.overall_score,
     submitted_at: session.submitted_at,
     reviewed_at: session.reviewed_at,
@@ -287,17 +324,20 @@ export async function reviewSession(tenantId: string, userId: string, reviewerNa
   });
 
   const driveId = session.interview.drive_id;
-  // SR 54: a drive stage gates on its threshold (passed / failed); other stages and legacy drive-linked
-  // interviews record a flat "completed".
+  // SR 54: a drive stage scores all the student's attempts by its score rule and gates on its threshold;
+  // legacy drive-linked interviews record a flat "completed".
   const stage = await linkedStage(tenantId, session.interview);
-  const stageKey = stage?.key ?? session.interview.module_key;
-  const stageStatus = stage?.is_gate ? (input.overall_score >= stage.gate_threshold ? 'passed' : 'failed') : 'completed';
   if (driveId) {
-    await prisma.prStageResult.upsert({
-      where: { drive_id_student_id_stage_key: { drive_id: driveId, student_id: session.student_id, stage_key: stageKey } },
-      create: { tenant_id: tenantId, drive_id: driveId, student_id: session.student_id, stage_key: stageKey, status: stageStatus, score: input.overall_score },
-      update: { status: stageStatus, score: input.overall_score },
-    });
+    if (stage) {
+      await recomputeMockStage(tenantId, driveId, session.student_id, session.interview.id, stage);
+    } else {
+      const stageKey = session.interview.module_key;
+      await prisma.prStageResult.upsert({
+        where: { drive_id_student_id_stage_key: { drive_id: driveId, student_id: session.student_id, stage_key: stageKey } },
+        create: { tenant_id: tenantId, drive_id: driveId, student_id: session.student_id, stage_key: stageKey, status: 'completed', score: input.overall_score },
+        update: { status: 'completed', score: input.overall_score },
+      });
+    }
     try {
       await recomputeStudentReadiness(tenantId, session.student_id);
     } catch {
@@ -337,7 +377,7 @@ export async function listMine(tenantId: string, studentId: string) {
       orderBy: { created_at: 'desc' },
       include: {
         _count: { select: { questions: true } },
-        sessions: { where: { student_id: studentId }, select: { id: true, status: true, overall_score: true }, take: 1 },
+        sessions: { where: { student_id: studentId }, orderBy: { attempt_no: 'desc' }, select: { id: true, status: true, overall_score: true }, take: 1 },
       },
     }),
     prisma.prDriveRegistration.findMany({ where: { tenant_id: tenantId, student_id: studentId, excluded: false }, select: { drive_id: true } }),
@@ -360,21 +400,29 @@ export async function listMine(tenantId: string, studentId: string) {
 
 /**
  * Start (or resume) a session for a published interview; returns the ordered question list plus any
- * answers already recorded (so a returning student resumes where they left off). A student who already
- * has a session can always reopen it — the status tells the app whether it's still recordable.
+ * answers already recorded (so a returning student resumes where they left off). An in-progress attempt is
+ * always resumed; otherwise the student's latest attempt is returned (its status tells the app whether it's
+ * still recordable). SR 54: `retake` starts a new attempt of a drive-stage communication test, within the
+ * module's attempt budget (attempts before an admin reset don't count) and only once the last one is reviewed.
  */
-export async function startSession(tenantId: string, studentId: string, interviewId: string) {
+export async function startSession(tenantId: string, studentId: string, interviewId: string, opts: { retake?: boolean } = {}) {
   const interview = await prisma.prMockInterview.findFirst({
     where: { id: interviewId, tenant_id: tenantId },
     include: { questions: { orderBy: { sort_order: 'asc' }, select: { id: true, prompt: true, sort_order: true } } },
   });
   if (!interview) throw new NotFoundError('Mock interview', 'PR_MOCK_NOT_FOUND');
 
-  const existing = await prisma.prMockSession.findUnique({
-    where: { interview_id_student_id: { interview_id: interviewId, student_id: studentId } },
-    select: { id: true, status: true },
+  const mine = await prisma.prMockSession.findMany({
+    where: { tenant_id: tenantId, interview_id: interviewId, student_id: studentId },
+    orderBy: { attempt_no: 'desc' },
+    select: { id: true, status: true, attempt_no: true, started_at: true },
   });
-  if (!existing) {
+  const open = mine.find((x) => x.status === 'in_progress');
+  const latest = mine[0];
+  const stage = await linkedStage(tenantId, interview);
+
+  let session: { id: string; status: string; attempt_no: number } | undefined = open ?? (opts.retake ? undefined : latest);
+  if (!session) {
     if (interview.status !== 'Published') throw new BusinessRuleError('This interview is not open', 'PR_MOCK_NOT_PUBLISHED');
     if (interview.drive_id) {
       const reg = await prisma.prDriveRegistration.findFirst({
@@ -383,13 +431,12 @@ export async function startSession(tenantId: string, studentId: string, intervie
       });
       if (!reg) throw new BusinessRuleError('This interview is only for students registered to its drive', 'PR_MOCK_NOT_ELIGIBLE');
       // SR 54: as a drive stage it honours the drive's gates / manual unlocks like any other stage.
-      const stage = await linkedStage(tenantId, interview);
       if (stage) {
         const state = await loadStudentStageState(tenantId, interview.drive_id, studentId);
-        const mine = state.stages.find((x) => x.key === stage.key);
-        if (mine?.locked) {
+        const st = state.stages.find((x) => x.key === stage.key);
+        if (st?.locked) {
           throw new BusinessRuleError(
-            mine.lock_reason === 'manual'
+            st.lock_reason === 'manual'
               ? 'This interview is locked until your TPO unlocks it for you.'
               : 'This interview is locked until you clear the gate stage before it.',
             'PR_STAGE_LOCKED',
@@ -399,15 +446,26 @@ export async function startSession(tenantId: string, studentId: string, intervie
     } else if (interview.type === 'communication') {
       throw new BusinessRuleError('This interview is not part of a drive yet', 'PR_MOCK_NOT_ELIGIBLE');
     }
+    if (latest) {
+      // A retake: only drive-stage communication tests have an attempt budget.
+      if (!stage || !interview.drive_id) throw new BusinessRuleError('This interview can be recorded once', 'PR_ATTEMPTS_EXHAUSTED');
+      if (mine.some((x) => x.status === 'submitted')) {
+        throw new BusinessRuleError('Your previous attempt is still being reviewed. You can retake once it is reviewed.', 'PR_ATTEMPT_PENDING_REVIEW');
+      }
+      const allowed = attemptsAllowed(stage.attempts);
+      if (allowed !== null) {
+        const reset = (await loadLatestResets(tenantId, interview.drive_id, studentId)).get(stage.key);
+        const used = mine.filter((x) => !reset || x.started_at > reset).length;
+        if (used >= allowed) {
+          throw new BusinessRuleError(`You've used all ${allowed} attempt${allowed === 1 ? '' : 's'} for this interview.`, 'PR_ATTEMPTS_EXHAUSTED');
+        }
+      }
+    }
+    session = await prisma.prMockSession.create({
+      data: { tenant_id: tenantId, interview_id: interviewId, student_id: studentId, status: 'in_progress', attempt_no: (latest?.attempt_no ?? 0) + 1 },
+      select: { id: true, status: true, attempt_no: true },
+    });
   }
-  const session =
-    existing ??
-    (await prisma.prMockSession.upsert({
-      where: { interview_id_student_id: { interview_id: interviewId, student_id: studentId } },
-      create: { tenant_id: tenantId, interview_id: interviewId, student_id: studentId, status: 'in_progress' },
-      update: {},
-      select: { id: true, status: true },
-    }));
   const answers = await prisma.prMockAnswer.findMany({
     where: { session_id: session.id },
     select: { question_id: true, media_url: true, media_kind: true, duration_sec: true },
@@ -415,6 +473,7 @@ export async function startSession(tenantId: string, studentId: string, intervie
   return {
     session_id: session.id,
     status: session.status,
+    attempt_no: session.attempt_no,
     interview_status: interview.status,
     time_limit_sec: interview.time_limit_sec,
     questions: interview.questions,
@@ -480,14 +539,10 @@ export async function submitSession(tenantId: string, studentId: string, session
   if (session._count.answers === 0) throw new BusinessRuleError('Record at least one answer before submitting', 'PR_MOCK_NO_ANSWERS');
   await prisma.prMockSession.update({ where: { id: sessionId }, data: { status: 'submitted', submitted_at: new Date() } });
   // SR 54: a drive stage shows "Awaiting review" (and a gate holds) until a reviewer scores it.
+  // A retake doesn't take away a gate an earlier attempt already cleared (recomputeMockStage keeps "passed").
   const stage = await linkedStage(tenantId, session.interview);
   if (stage && session.interview.drive_id) {
-    const driveId = session.interview.drive_id;
-    await prisma.prStageResult.upsert({
-      where: { drive_id_student_id_stage_key: { drive_id: driveId, student_id: studentId, stage_key: stage.key } },
-      create: { tenant_id: tenantId, drive_id: driveId, student_id: studentId, stage_key: stage.key, status: 'pending_review', score: null },
-      update: { status: 'pending_review', score: null },
-    });
+    await recomputeMockStage(tenantId, session.interview.drive_id, studentId, session.interview.id, stage);
   }
   // Batch J: reviewers (TPO + faculty whose scope covers the student) get a review-pending alert.
   void (async () => {
@@ -540,6 +595,7 @@ export async function getMySession(tenantId: string, studentId: string, sessionI
     id: session.id,
     interview: session.interview,
     status: session.status,
+    attempt_no: session.attempt_no,
     overall_score: reviewed ? session.overall_score : null,
     reviewed_at: session.reviewed_at,
     answers,

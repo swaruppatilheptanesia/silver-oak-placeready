@@ -766,12 +766,14 @@ model PrMockSession {
   reviewed_by      String?
   reviewed_by_name String?   @db.VarChar(160)
   overall_score    Int? // 0..100 rating given at review time
+  attempt_no       Int       @default(1) // SR 54: re-records of a drive-stage communication test (1, 2, …)
 
   interview PrMockInterview @relation(fields: [interview_id], references: [id], onDelete: Cascade)
   answers   PrMockAnswer[]
   comments  PrMockComment[]
 
-  @@unique([interview_id, student_id])
+  @@unique([interview_id, student_id, attempt_no])
+  @@index([tenant_id, interview_id, student_id])
   @@index([tenant_id, interview_id])
   @@index([tenant_id, student_id])
   @@map("pr_mock_sessions")

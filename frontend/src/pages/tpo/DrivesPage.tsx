@@ -244,6 +244,9 @@ interface BuilderModule {
 
 /** SR 54 — the kind badge shown on builder / detail module rows. */
 const KIND_LABEL: Record<DriveModuleKind, string> = { auto: "Auto", ai: "AI", manual: "Manual", mock: "Communication" };
+/** SR 54 — the Add-module option for a recorded communication test (and the placeholder stage name). */
+const MOCK_MODULE_LABEL = "TPO Communication Practice";
+const MOCK_OPTION = "__mock__";
 
 /**
  * SR 54 — a communication stage scores into the Communication readiness pillar, which is decided by the
@@ -681,25 +684,29 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
   };
 
   // SR 54 — communication tests not closed, not a stage of another drive, not already added here.
-  const [addingMock, setAddingMock] = useState(false);
   const commTests: MockInterview[] = commTestsQuery.data ?? [];
   const availableCommTests = commTests.filter(
     (t) => t.status !== "Closed" && (!t.drive || t.drive.id === baseId) && !mods.some((m) => m.mockInterviewId === t.id),
   );
-  const addMockModule = (testId: string) => {
-    const t = commTests.find((x) => x.id === testId);
-    if (!t) return;
-    const key = mockStageKey(t.name);
-    if (mods.some((m) => m.key === key)) { toast.error(`A module named "${key}" is already in this drive.`); return; }
-    setAddingMock(false);
+  // "TPO Communication Practice" in the Add-module list adds a stage whose test is picked in its card.
+  const addMockModule = () => {
+    let key = MOCK_MODULE_LABEL;
+    for (let n = 2; mods.some((m) => m.key === key); n++) key = `${MOCK_MODULE_LABEL} ${n}`;
     setMods((prev) => [
       ...prev,
       {
         key, kind: "mock", on: true, gate: false, threshold: 60, timeMin: 0, sources: [], attempts: 1,
         mix: { ...DEFAULT_MIX }, autoOnly: true, unlockMode: "auto", scoreRule: "highest",
-        maxViolations: DEFAULT_MAX_VIOLATIONS, mockInterviewId: t.id,
+        maxViolations: DEFAULT_MAX_VIOLATIONS,
       },
     ]);
+  };
+  const pickMockTest = (idx: number, testId: string) => {
+    const pick = commTests.find((x) => x.id === testId);
+    if (!pick) return;
+    const key = mockStageKey(pick.name);
+    if (key !== mods[idx]?.key && mods.some((o, i) => i !== idx && o.key === key)) { toast.error(`A module named "${key}" is already in this drive.`); return; }
+    patch(idx, { mockInterviewId: pick.id, key });
   };
 
   const activeMods = mods.filter((m) => m.on);
@@ -812,8 +819,8 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
       num_questions: m.kind === "auto" ? totalQuestions(m) : null,
       time_min: m.kind === "manual" || m.kind === "mock" ? null : m.timeMin,
       bank_sources: m.kind === "auto" ? m.sources.filter((s) => s.bankId).map((s) => ({ bank_id: s.bankId, num_questions: s.numQ })) : [],
-      // attempts are enforced server-side for auto tests AND ai interviews (99 = legacy unlimited, old drives only).
-      attempts: m.kind === "manual" || m.kind === "mock" ? null : m.attempts,
+      // attempts are enforced server-side for auto tests, ai interviews and communication tests (99 = legacy unlimited, old drives only).
+      attempts: m.kind === "manual" ? null : m.attempts,
       mix: m.kind === "auto" ? m.mix : null,
       // manual (GD) modules must surface in the manual-grading workspace (auto_only=false);
       // auto modules honour their toggle; ai rounds are never manually graded.
@@ -848,7 +855,7 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
     mutationFn: ({ publish }: { publish: boolean }) => {
       const noTest = publish && activeMods.find((m) => m.kind === "mock" && !m.mockInterviewId);
       if (noTest) throw new Error(`Pick a TPO Communication Practice test for "${noTest.key}".`);
-      const noAttempts = activeMods.find((m) => m.kind !== "manual" && m.kind !== "mock" && m.attempts < 1);
+      const noAttempts = activeMods.find((m) => m.kind !== "manual" && m.attempts < 1);
       if (noAttempts) throw new Error(`Enter the number of attempts for "${noAttempts.key}" (1–${MAX_ATTEMPTS}).`);
       const noCount = activeMods.find((m) => m.kind === "auto" && m.sources.some((s) => s.bankId && s.numQ < 1));
       if (noCount) throw new Error(`Enter the number of questions for each bank of "${noCount.key}".`);
@@ -877,10 +884,10 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
     else if (m.kind === "ai") bits.push(`${m.timeMin} min`, "Uses drive JD + candidate resume");
     else if (m.kind === "mock") {
       const t = commTests.find((x) => x.id === m.mockInterviewId);
-      bits.push(t ? `${t.question_count} recorded answer${t.question_count === 1 ? "" : "s"} · ${Math.round(t.time_limit_sec / 60) || 1} min each` : "No test picked", "Reviewed by staff");
+      bits.push(t ? `${t.name} · ${t.question_count} recorded answer${t.question_count === 1 ? "" : "s"} · ${Math.round(t.time_limit_sec / 60) || 1} min each` : "No test picked", `${m.attempts} attempt${m.attempts === 1 ? "" : "s"}`, "Reviewed by staff");
     }
     else bits.push("Manual scoring");
-    if (m.kind !== "manual" && m.kind !== "mock") bits.push(`${SCORE_RULE_LABEL[m.scoreRule]} score counts`);
+    if (m.kind !== "manual") bits.push(`${SCORE_RULE_LABEL[m.scoreRule]} score counts`);
     bits.push(m.kind === "ai" || m.unlockMode === "manual" ? "Manual unlock" : "Opens automatically");
     if (m.gate) bits.push(`Gate ≥ ${m.threshold}%`);
     return { key: m.key, detail: bits.join("  ·  ") };
@@ -1097,46 +1104,19 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
               <span className="text-[12.5px] font-semibold text-foreground">Add module</span>
               <select
                 value=""
-                onChange={(e) => { if (e.target.value) addModule(e.target.value); }}
-                disabled={testTypesQuery.isLoading || availableTestTypes.length === 0}
+                onChange={(e) => { const v = e.target.value; if (v === MOCK_OPTION) addMockModule(); else if (v) addModule(v); }}
+                disabled={testTypesQuery.isLoading}
                 className="h-9 min-w-[220px] rounded-[10px] border-[1.5px] border-input bg-background px-2.5 text-[13px] text-foreground outline-none disabled:opacity-50"
               >
-                <option value="">
-                  {testTypesQuery.isLoading ? "Loading test types…" : availableTestTypes.length === 0 ? "All test types added" : "Select a test type…"}
-                </option>
+                <option value="">{testTypesQuery.isLoading ? "Loading test types…" : "Select a test type…"}</option>
                 {availableTestTypes.map((t) => (
                   <option key={t.id} value={t.id}>{t.label} · {t.evaluation === "ai" ? "AI" : t.evaluation === "manual" ? "Manual" : "Auto"}</option>
                 ))}
+                {/* SR 54 — a recorded communication test from Mock Interviews → TPO Communication Practice. */}
+                <option value={MOCK_OPTION}>{MOCK_MODULE_LABEL} · Recorded</option>
               </select>
-              <span className="text-[11.5px] text-muted-foreground">Manage the master in Content → Test Types.</span>
-              <button
-                onClick={() => setAddingMock((v) => !v)}
-                className="h-9 rounded-[10px] border-[1.5px] border-input bg-background px-3 text-[12.5px] font-semibold text-foreground"
-              >
-                + TPO Communication Practice
-              </button>
+              <span className="text-[11.5px] text-muted-foreground">Manage the master in Content → Test Types; communication tests in Mock Interviews.</span>
             </div>
-            {addingMock && (
-              <div className="mb-4 flex flex-wrap items-center gap-2.5 rounded-[11px] border border-border bg-accent px-3.5 py-3">
-                <span className="text-[12.5px] font-semibold text-foreground">Communication test</span>
-                <select
-                  aria-label="Communication test"
-                  value=""
-                  onChange={(e) => { if (e.target.value) addMockModule(e.target.value); }}
-                  disabled={commTestsQuery.isLoading || availableCommTests.length === 0}
-                  className="h-9 min-w-[260px] rounded-[10px] border-[1.5px] border-input bg-background px-2.5 text-[13px] text-foreground outline-none disabled:opacity-50"
-                >
-                  <option value="">
-                    {commTestsQuery.isLoading ? "Loading tests…" : availableCommTests.length === 0 ? "No free communication tests" : "Select a test…"}
-                  </option>
-                  {availableCommTests.map((t) => (
-                    <option key={t.id} value={t.id}>{t.name} · {t.question_count} question{t.question_count === 1 ? "" : "s"}{t.status === "Draft" ? " · draft" : ""}</option>
-                  ))}
-                </select>
-                <span className="text-[11.5px] text-muted-foreground">Create tests in Mock Interviews → TPO Communication Practice. A test can be a stage of one drive only.</span>
-              </div>
-            )}
-
             {mods.length === 0 && (
               <div className="mb-4 rounded-[13px] border border-dashed border-border bg-background p-6 text-center text-[12.5px] text-muted-foreground">
                 No modules yet — add one from the test-type master above.
@@ -1200,35 +1180,34 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
                         })()}
                         {m.kind === "mock" && (() => {
                           const t = commTests.find((x) => x.id === m.mockInterviewId);
+                          const options = t ? [t, ...availableCommTests] : availableCommTests;
                           return (
                             <>
-                              {t ? (
-                                <span>
-                                  {t.name} · {t.question_count} question{t.question_count === 1 ? "" : "s"} · {Math.round(t.time_limit_sec / 60) || 1} min each
+                              <span className={cn("flex items-center gap-1.5", !t && "font-semibold text-destructive")}>Communication test
+                                <select
+                                  aria-label="Communication test"
+                                  value={t?.id ?? ""}
+                                  onChange={(e) => pickMockTest(idx, e.target.value)}
+                                  disabled={commTestsQuery.isLoading}
+                                  className={cn(smallSelectCls, "min-w-[200px]")}
+                                >
+                                  <option value="">{commTestsQuery.isLoading ? "Loading tests…" : options.length ? "Pick a test…" : "No free tests — create one in Mock Interviews"}</option>
+                                  {options.map((x) => (
+                                    <option key={x.id} value={x.id}>{x.name} · {x.question_count} q{x.status === "Draft" ? " · draft" : ""}</option>
+                                  ))}
+                                </select>
+                              </span>
+                              <span className="flex items-center gap-1.5">Attempts
+                                <AttemptsInput value={m.attempts} onChange={(attempts) => patch(idx, { attempts })} />
+                              </span>
+                              <ScoreRuleSelect value={m.scoreRule} onChange={(scoreRule) => patch(idx, { scoreRule })} />
+                              <UnlockModeSelect value={m.unlockMode} onChange={(unlockMode) => patch(idx, { unlockMode })} />
+                              {t && (
+                                <span className="basis-full">
+                                  {t.question_count} recorded answer{t.question_count === 1 ? "" : "s"} · {Math.round(t.time_limit_sec / 60) || 1} min each · scored by a staff review (Mock Interviews → TPO Communication Practice → Review)
                                   {t.status === "Draft" && <span className="ml-1.5 font-semibold text-[hsl(var(--chart-3))]">· test is a draft — publish it before publishing the drive</span>}
                                 </span>
-                              ) : (
-                                <span className="flex items-center gap-1.5 font-semibold text-destructive">
-                                  No test picked
-                                  <select
-                                    aria-label="Pick a communication test"
-                                    value=""
-                                    onChange={(e) => {
-                                      const pick = commTests.find((x) => x.id === e.target.value);
-                                      if (!pick) return;
-                                      const key = mockStageKey(pick.name);
-                                      if (key !== m.key && mods.some((o) => o.key === key)) { toast.error(`A module named "${key}" is already in this drive.`); return; }
-                                      patch(idx, { mockInterviewId: pick.id, key });
-                                    }}
-                                    className={smallSelectCls}
-                                  >
-                                    <option value="">{availableCommTests.length ? "Pick a test…" : "No free tests"}</option>
-                                    {availableCommTests.map((x) => <option key={x.id} value={x.id}>{x.name}{x.status === "Draft" ? " · draft" : ""}</option>)}
-                                  </select>
-                                </span>
                               )}
-                              <span>Recorded answers · reviewed by staff (score vs the gate)</span>
-                              <UnlockModeSelect value={m.unlockMode} onChange={(unlockMode) => patch(idx, { unlockMode })} />
                             </>
                           );
                         })()}
@@ -1614,13 +1593,13 @@ function DriveDetail({ id, initialTab, onBack, onEdit, onGd, onDone }: {
                 {m.key}
                 {m.kind === "mock" && (
                   <span className="mt-0.5 block text-[11.5px] font-normal text-muted-foreground">
-                    TPO Communication Practice · {m.mock_interview ? `${m.mock_interview.name} · ${m.mock_interview.question_count} question${m.mock_interview.question_count === 1 ? "" : "s"}` : "no test linked"}
+                    TPO Communication Practice · {m.mock_interview ? `${m.mock_interview.name} · ${m.mock_interview.question_count} question${m.mock_interview.question_count === 1 ? "" : "s"}` : "no test linked"} · {m.attempts ?? 1} attempt{(m.attempts ?? 1) === 1 ? "" : "s"}
                   </span>
                 )}
               </span>
               <span className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs text-muted-foreground">
                 {m.web_only && <span className="font-semibold text-primary" title="Contains coding / SQL questions — taken in the student web app">Web only · coding</span>}
-                {m.kind !== "manual" && m.kind !== "mock" && <span>{SCORE_RULE_LABEL[m.score_rule ?? "highest"]} score counts</span>}
+                {m.kind !== "manual" && <span>{SCORE_RULE_LABEL[m.score_rule ?? "highest"]} score counts</span>}
                 <span>{m.kind === "ai" || m.unlock_mode === "manual" ? "Manual unlock" : "Opens automatically"}</span>
                 <span className={cn("font-medium", m.is_gate ? "text-secondary" : "text-muted-foreground")}>{m.is_gate ? `Gated · pass ≥ ${m.gate_threshold}%` : "Not gated"}</span>
               </span>
@@ -1862,8 +1841,8 @@ function StudentAttemptsDialog({ driveId, student, onClose }: { driveId: string;
                       {st.score != null && <> · <strong className="font-mono text-foreground">{st.score}%</strong></>}
                     </span>
                   </div>
-                  {st.kind === "mock" && <div className="mt-1.5 text-[11.5px] text-muted-foreground">One recorded session · score from the staff review (Mock Interviews → Review).</div>}
-                  {st.kind !== "manual" && st.kind !== "mock" && (
+                  {st.kind === "mock" && <div className="mt-1.5 text-[11.5px] text-muted-foreground">Each attempt is a recorded session scored by a staff review (Mock Interviews → Review).</div>}
+                  {st.kind !== "manual" && (
                     <div className="mt-1.5 text-[11.5px] text-muted-foreground">
                       {st.attempts_allowed === null ? `${st.attempts_used} used · unlimited (old drive)` : `${st.attempts_used} of ${st.attempts_allowed} attempts used`}
                       {" · "}{SCORE_RULE_LABEL[st.score_rule]} score counts
@@ -1917,7 +1896,7 @@ function StudentAttemptsDialog({ driveId, student, onClose }: { driveId: string;
                       {st.resets.map((r, i) => <div key={i}>Reset {fmtWhen(r.at)}{r.by ? ` by ${r.by}` : ""} — {r.reason}</div>)}
                     </div>
                   )}
-                  {st.kind !== "manual" && st.kind !== "mock" && !aiLocked && (
+                  {st.kind !== "manual" && !aiLocked && (
                     resetFor === st.stage_key ? (
                       <div className="mt-2.5 flex flex-wrap items-center gap-2">
                         <input autoFocus value={resetReason} onChange={(e) => setResetReason(e.target.value)} placeholder="Reason for the reset (logged to audit)"
