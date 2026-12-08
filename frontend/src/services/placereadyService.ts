@@ -976,7 +976,13 @@ export interface SouEvent {
   date: string | null;
   venue: string | null;
   company: { id: string; name: string } | null;
-  posting: { id: string; title: string } | null;
+  /** `type` = the posting's posting-type master value (SOU flattens it). */
+  posting: { id: string; title: string; type?: string } | null;
+}
+/** SOU posting-type master (Masters → posting_type), used to filter campus drives (SR 45). */
+export interface SouPostingType {
+  id: string;
+  value: string;
 }
 export interface SouStudent {
   student_id: string;
@@ -994,8 +1000,13 @@ export interface SouStudent {
 
 export const souSharedService = {
   /** Campus-drive events — proxied from SOU by the PlaceReady backend (service-account). Paginated. */
-  listEvents: (params: { page?: number; limit?: number; search?: string; type?: string } = {}) =>
+  listEvents: (params: { page?: number; limit?: number; search?: string; type?: string; posting_type_master_id?: string } = {}) =>
     apiClient.get<PrPaginated<SouEvent>>(`/pr/sou/events${toQuery(params)}`).then((r) => unwrap(r, "Failed to load campus drives")),
+  /** Active SOU posting types — the Create Drive "Posting Type / Program" filter (SR 45). */
+  listPostingTypes: () =>
+    apiClient
+      .get<{ data: SouPostingType[] }>(`/pr/sou/posting-types`)
+      .then((r) => unwrap(r, "Failed to load posting types").data),
   /** Global SOU admin students roster. Paginated; supports search. */
   listAdminStudents: (
     params: { page?: number; limit?: number; search?: string; batch?: string; min_cgpa?: number; verification_status?: string } = {},

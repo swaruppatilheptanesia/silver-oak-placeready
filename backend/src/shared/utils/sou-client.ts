@@ -142,6 +142,10 @@ export function souGetEvents(query?: Query): Promise<unknown> {
   return souGet('/events', query);
 }
 
+export function souGetMasters(query?: Query): Promise<unknown> {
+  return souGet('/masters', query);
+}
+
 export function souGetEvent(id: string): Promise<unknown> {
   return souGet(`/events/${id}`);
 }

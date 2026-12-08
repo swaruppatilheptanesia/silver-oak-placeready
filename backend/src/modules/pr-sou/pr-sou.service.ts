@@ -1,4 +1,4 @@
-import { souGetEvents, souGetAdminStudents, souGetEvent } from '../../shared/utils/sou-client';
+import { souGetEvents, souGetAdminStudents, souGetEvent, souGetMasters } from '../../shared/utils/sou-client';
 
 /**
  * PlaceReady-owned backends for the two reads the TPO Drives page needs. With independent PlaceReady
@@ -10,7 +10,7 @@ import { souGetEvents, souGetAdminStudents, souGetEvent } from '../../shared/uti
  *    hydrated from SOU by id in pr-drive.service `fetchStudents`.
  */
 
-type EventsQuery = { page?: number; limit?: number; search?: string; type?: string };
+type EventsQuery = { page?: number; limit?: number; search?: string; type?: string; posting_type_master_id?: string };
 
 /**
  * Campus-drive events, proxied from the SOU backend with the service-account token. SOU already
@@ -23,7 +23,21 @@ export async function listEvents(query: EventsQuery): Promise<unknown> {
   if (query.limit) params.limit = query.limit;
   if (query.search) params.search = query.search;
   if (query.type) params.type = query.type;
+  // SR 45: SOU filters events by the linked posting's posting-type master.
+  if (query.posting_type_master_id) params.posting_type_master_id = query.posting_type_master_id;
   return souGetEvents(params);
+}
+
+/**
+ * Active SOU posting types (Masters → posting_type) for the Create Drive "Posting Type / Program"
+ * filter (SR 45). Returns `[{ id, value }]` sorted by value.
+ */
+export async function listPostingTypes(): Promise<{ id: string; value: string }[]> {
+  const resp = (await souGetMasters({ category: 'posting_type' })) as { data?: { id: string; value: string; category?: string }[] } | null;
+  return (resp?.data ?? [])
+    .filter((m) => !m.category || m.category === 'posting_type')
+    .map((m) => ({ id: m.id, value: m.value }))
+    .sort((a, b) => a.value.localeCompare(b.value));
 }
 
 type StudentsQuery = { page?: number; limit?: number; search?: string };

@@ -24,8 +24,18 @@ export async function events(req: Request, res: Response, next: NextFunction) {
         limit: intParam(req, 'limit'),
         search: strParam(req, 'search'),
         type: strParam(req, 'type'),
+        posting_type_master_id: strParam(req, 'posting_type_master_id'),
       }),
     );
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** GET /pr/sou/posting-types — SOU posting-type masters for the Create Drive filter (SR 45). */
+export async function postingTypes(_req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json({ data: await service.listPostingTypes() });
   } catch (err) {
     next(err);
   }

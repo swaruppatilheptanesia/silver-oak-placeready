@@ -489,7 +489,14 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
     enabled: isEdit,
   });
   // live campus drives (SOU events) + audience students + banks + video library
-  const eventsQuery = useQuery({ queryKey: ["sou", "events"], queryFn: () => souSharedService.listEvents({ limit: 100 }) });
+  // SR 45: the campus-drive list can be narrowed to one SOU posting type / program.
+  const [postingTypeId, setPostingTypeId] = useState("");
+  const postingTypesQuery = useQuery({ queryKey: ["sou", "posting-types"], queryFn: () => souSharedService.listPostingTypes(), staleTime: 5 * 60_000 });
+  const eventsQuery = useQuery({
+    queryKey: ["sou", "events", { postingTypeId }],
+    queryFn: () => souSharedService.listEvents({ limit: 100, posting_type_master_id: postingTypeId || undefined }),
+    placeholderData: (prev) => prev,
+  });
   const banksQuery = useQuery({ queryKey: ["pr", "banks"], queryFn: () => questionBankService.listBanks() });
   // Modules are sourced from the Test-Type master (active types only).
   const testTypesQuery = useQuery({ queryKey: ["pr", "test-types", "active"], queryFn: () => testTypeService.list({ active: "true" }) });
@@ -712,6 +719,26 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
     if (id) setJdStep("extracting");
   };
 
+  // Edit: preselect the posting type of the drive's linked campus drive (once), so it stays listed.
+  const postingTypePrefilled = useRef(false);
+  useEffect(() => {
+    if (!isEdit || postingTypePrefilled.current || !souEventId || postingTypeId) return;
+    const types = postingTypesQuery.data;
+    const ev = eventsQuery.data?.data.find((e) => e.id === souEventId);
+    if (!types || !ev || eventsQuery.isPlaceholderData) return;
+    postingTypePrefilled.current = true;
+    const t = ev.posting?.type?.trim().toLowerCase();
+    const match = t ? types.find((p) => p.value.trim().toLowerCase() === t) : undefined;
+    if (match) setPostingTypeId(match.id);
+  }, [isEdit, souEventId, postingTypeId, postingTypesQuery.data, eventsQuery.data, eventsQuery.isPlaceholderData]);
+
+  // A posting-type change that filters out the selected campus drive clears it (and its audience).
+  useEffect(() => {
+    if (!postingTypeId || !souEventId || !eventsQuery.isSuccess || eventsQuery.isPlaceholderData) return;
+    if (!eventsQuery.data.data.some((e) => e.id === souEventId)) onSelectEvent("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [postingTypeId, eventsQuery.data, eventsQuery.isPlaceholderData]);
+
   // build the create/update payload from local builder state
   const buildPayload = (publish: boolean) => {
     const modules: BuilderModulePayload[] = activeMods.map((m, i) => ({
@@ -832,10 +859,22 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
                 ))}
               </div>
 
-              <select value={souEventId} onChange={(e) => onSelectEvent(e.target.value)} className={cn(inputCls, "h-11 w-full max-w-[520px]")}>
-                <option value="">{eventsQuery.isLoading ? "Loading campus drives…" : "Select a campus drive…"}</option>
+              <div className="grid max-w-[900px] gap-3 md:grid-cols-2">
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Posting Type / Program</span>
+                  <select value={postingTypeId} onChange={(e) => setPostingTypeId(e.target.value)} className={cn(inputCls, "h-11 w-full")}>
+                    <option value="">{postingTypesQuery.isLoading ? "Loading posting types…" : "All posting types"}</option>
+                    {(postingTypesQuery.data ?? []).map((p) => <option key={p.id} value={p.id}>{p.value.replace(/_/g, " ")}</option>)}
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Campus drive</span>
+              <select value={souEventId} onChange={(e) => onSelectEvent(e.target.value)} className={cn(inputCls, "h-11 w-full")}>
+                <option value="">{eventsQuery.isLoading || eventsQuery.isPlaceholderData ? "Loading campus drives…" : events.length === 0 ? (postingTypeId ? "No campus drives for this posting type" : "No campus drives") : "Select a campus drive…"}</option>
                 {events.map((c) => <option key={c.id} value={c.id}>{(c.company?.name ? `${c.company.name} · ` : "") + c.title}</option>)}
               </select>
+                </label>
+              </div>
 
               {/* Audience: searchable SOU students */}
               <div className="mt-4 border-t border-border pt-4">
