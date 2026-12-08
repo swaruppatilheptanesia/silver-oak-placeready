@@ -13,6 +13,7 @@ import {
   ScrollText,
   Trash2,
   SquarePen,
+  BadgeCheck,
   type LucideIcon,
 } from "lucide-react";
 import type { AuthRole } from "@/services/authService";
@@ -47,6 +48,7 @@ export const ADMIN_NAV: NavItem[] = [
   { label: "User Management", to: "/admin/users", icon: Users, module: "users" },
   { label: "Role Assignment", to: "/admin/roles", icon: KeyRound, module: "permissions" },
   { label: "System Config", to: "/admin/config", icon: Settings, module: "pr_config" },
+  { label: "AI Round Approvals", to: "/admin/ai-approvals", icon: BadgeCheck, module: "pr_overrides" },
   { label: "Audit Log", to: "/admin/audit", icon: ScrollText, module: "audit_logs" },
   { label: "Data Deletion", to: "/admin/deletion", icon: Trash2, module: "pr_data_deletion" },
 ];
@@ -77,6 +79,11 @@ export function landingForRole(role: AuthRole): string {
 /** TPO Head vs Coordinator: only the Head (tpo_admin) sees Overrides. */
 export function isHead(role: AuthRole): boolean {
   return role === "tpo_admin" || role === "super_admin";
+}
+
+/** SR 48: AI rounds (they spend AI credits) are approved only by the Super Admin — not the TPO Head. */
+export function canApproveAiRounds(role: AuthRole | null | undefined): boolean {
+  return role === "super_admin";
 }
 
 /** Human-readable role labels (mirrors the SOU portal's getRoleLabel). */

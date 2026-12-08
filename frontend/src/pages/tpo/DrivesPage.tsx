@@ -20,7 +20,7 @@ import {
   assessmentService, type CodeAnswer,
 } from "@/services/placereadyService";
 import { useAuth } from "@/contexts/AuthContext";
-import { isHead } from "@/lib/consoleNav";
+import { canApproveAiRounds } from "@/lib/consoleNav";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 
@@ -1117,8 +1117,8 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
                                 <AttemptsInput value={m.attempts} onChange={(attempts) => patch(idx, { attempts })} />
                               </span>
                               <ScoreRuleSelect value={m.scoreRule} onChange={(scoreRule) => patch(idx, { scoreRule })} />
-                              <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--secondary)/0.12)] px-2 py-0.5 text-[10.5px] font-bold text-secondary" title="Every AI round stays locked for a student until the TPO Head unlocks it (saves AI credits).">
-                                <Lock size={11} /> Manual unlock · TPO Head
+                              <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--secondary)/0.12)] px-2 py-0.5 text-[10.5px] font-bold text-secondary" title="Every AI round stays locked for a student until the Super Admin approves it in AI Round Approvals (saves AI credits).">
+                                <Lock size={11} /> Approval · Super Admin
                               </span>
                               <span className="inline-flex items-center gap-1.5">AI voice interview · {tt?.ai_model ?? "default model"} · {src}</span>
                             </>
@@ -1549,7 +1549,7 @@ function FunnelTab({ id }: { id: string }) {
 function StudentsMatrixTab({ id, eligible, threshold, registered, modules }: { id: string; eligible: string; threshold: number; registered: number; modules: DriveModule[] }) {
   const qc = useQueryClient();
   const { user } = useAuth();
-  const head = !!user && isHead(user.role);
+  const head = !!user && canApproveAiRounds(user.role);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [reason, setReason] = useState("");
   // "" = each student's next locked stage ("Allow to next gate"); else a specific stage.
@@ -1584,7 +1584,7 @@ function StudentsMatrixTab({ id, eligible, threshold, registered, modules }: { i
       setReason("");
       const extra = [
         r.skipped ? `${r.skipped} had nothing locked` : "",
-        r.skipped_ai ? `${r.skipped_ai} waiting on an AI round (TPO Head only)` : "",
+        r.skipped_ai ? `${r.skipped_ai} waiting on an AI round (approved by the Super Admin)` : "",
       ].filter(Boolean).join(" · ");
       toast.success(`Unlocked for ${r.unlocked} student${r.unlocked === 1 ? "" : "s"}${extra ? ` · ${extra}` : ""}`);
     },
@@ -1698,7 +1698,7 @@ const fmtWhen = (iso: string | null) => (iso ? new Date(iso).toLocaleString(unde
 /**
  * One student's attempts on a drive, per stage: every attempt (kept as history), the score rule and the
  * resulting stage score, the unlock, and "Reset attempts" (gives the full budget again — audited). AI
- * rounds are managed by the TPO Head only.
+ * rounds are approved and reset by the Super Admin only.
  */
 function StudentAttemptsDialog({ driveId, student, onClose }: { driveId: string; student: { id: string; name: string }; onClose: () => void }) {
   const qc = useQueryClient();
@@ -1764,7 +1764,7 @@ function StudentAttemptsDialog({ driveId, student, onClose }: { driveId: string;
                           {!aiLocked && <button onClick={() => revokeMut.mutate(st.stage_key)} disabled={revokeMut.isPending} className="font-semibold text-destructive">Revoke</button>}
                         </>
                       ) : (
-                        <span className="text-muted-foreground">Awaiting unlock{st.kind === "ai" ? " by the TPO Head" : ""} — unlock it from the Students list.</span>
+                        <span className="text-muted-foreground">{st.kind === "ai" ? "Awaiting approval by the Super Admin (AI Round Approvals)." : "Awaiting unlock — unlock it from the Students list."}</span>
                       )}
                     </div>
                   )}
@@ -1817,7 +1817,7 @@ function StudentAttemptsDialog({ driveId, student, onClose }: { driveId: string;
                       </button>
                     )
                   )}
-                  {aiLocked && <div className="mt-2 text-[11px] text-muted-foreground">Only the TPO Head can unlock or reset AI rounds.</div>}
+                  {aiLocked && <div className="mt-2 text-[11px] text-muted-foreground">AI rounds are approved and reset by the Super Admin.</div>}
                 </div>
               );
             })}

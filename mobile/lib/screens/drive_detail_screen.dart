@@ -328,7 +328,7 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
                 ? 'All ${iv.attemptsAllowed} attempt${iv.attemptsAllowed == 1 ? '' : 's'} used — contact your TPO for another try.'
                 : 'TPO action required — no self-retry on a graded drive.',
             StageStatus.locked => s.lockReason == 'manual'
-                ? (s.kind == 'ai' ? 'Waiting for your TPO to unlock this interview for you.' : 'Waiting for your TPO to unlock this stage for you.')
+                ? (s.kind == 'ai' ? 'Waiting for approval to start this interview.' : 'Waiting for your TPO to unlock this stage for you.')
                 : 'Clears when you pass the gate.',
             StageStatus.pendingReview => s.isGate
                 ? 'Submitted — your written answers are being graded. The next stages unlock once you pass.'

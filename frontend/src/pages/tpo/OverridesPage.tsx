@@ -5,13 +5,15 @@ import { toast } from "sonner";
 import { Shield, Search, RotateCcw, X, Loader2, Ban, Check } from "lucide-react";
 import { PageContainer, Chip, EmptyState } from "@/components/pr/kit";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { useAuth } from "@/contexts/AuthContext";
+import { canApproveAiRounds } from "@/lib/consoleNav";
 import {
   driveService,
   type MatrixRow,
   type EligAction,
 } from "@/services/placereadyService";
 
-/** TPO-Head override console — drive-scoped stage unlocks (incl. AI rounds), eligibility decisions, stage reopen, cancel. */
+/** TPO-Head override console — drive-scoped stage unlocks (AI rounds: Super Admin only, SR 48), eligibility decisions, stage reopen, cancel. */
 
 const BUCKETS: { key: string; label: string }[] = [
   { key: "", label: "All" },
@@ -60,6 +62,8 @@ export default function OverridesPage() {
   const selectedDrive = drives.find((d) => d.id === driveId) ?? null;
   const driveClosed = !!selectedDrive && /clos|cancel/i.test(selectedDrive.status);
 
+  const { user } = useAuth();
+  const canAi = !!user && canApproveAiRounds(user.role);
   const debouncedSearch = useDebouncedValue(search.trim());
   const matrixPg = usePagination(20, [driveId, debouncedSearch, bucket]);
   const eligPg = usePagination(20, driveId);
@@ -89,6 +93,7 @@ export default function OverridesPage() {
     mutationFn: (v: { sid: string; reason: string }) => driveService.unlockStages(driveId, { student_ids: [v.sid], stage_key: grantStage || null, reason: v.reason }),
     onSuccess: (r) => {
       if (r.unlocked) toast.success("Stage unlocked for the student");
+      else if (r.skipped_ai) toast.info("The next locked stage is an AI round — the Super Admin approves those in AI Round Approvals.");
       else toast.info("Nothing to unlock — this student has no locked stage.");
       setGrantFor(null); setReason(""); setGrantStage(""); invalidateMatrix();
     },
@@ -133,13 +138,13 @@ export default function OverridesPage() {
       <div className="mb-[22px]">
         <h1 className="font-serif text-[27px] font-semibold leading-tight text-foreground">Overrides</h1>
         <p className="mt-[7px] max-w-[620px] text-sm leading-relaxed text-muted-foreground">
-          TPO Head only — unlock stages (incl. AI rounds), decide eligibility, reopen a stuck stage, or cancel a drive. Actions apply to the selected drive and take effect immediately in the student app.
+          TPO Head only — unlock stages, decide eligibility, reopen a stuck stage, or cancel a drive. Actions apply to the selected drive and take effect immediately in the student app.
         </p>
       </div>
 
       <div className="mb-[18px] flex gap-2.5 rounded-[12px] border border-[hsl(var(--secondary)/0.3)] bg-[hsl(var(--secondary)/0.08)] px-4 py-3.5">
         <Shield size={18} className="flex-none text-secondary" />
-        <span className="text-[13px] leading-relaxed text-foreground">Unlocking a stage opens it for that student — AI rounds stay locked until you unlock them (saves AI credits), and an unlock also lets a student past a gate they didn't clear. Every unlock is scoped to one drive and needs a reason.</span>
+        <span className="text-[13px] leading-relaxed text-foreground">Unlocking a stage opens it for that student — AI rounds stay locked until the Super Admin approves them in AI Round Approvals (saves AI credits), and an unlock also lets a student past a gate they didn't clear. Every unlock is scoped to one drive and needs a reason.</span>
       </div>
 
       {/* Drive picker */}
@@ -252,6 +257,7 @@ export default function OverridesPage() {
                       onReopenCancel={() => setReopenFor(null)}
                       onReopenStage={(stage) => reopenMut.mutate({ sid: r.student_id, stage })}
                       reopenBusy={reopenMut.isPending && reopenFor === r.student_id}
+                      canAi={canAi}
                     />
                   ))}
                 </div>
@@ -343,8 +349,9 @@ export default function OverridesPage() {
 function StudentRow({
   row, stages, expandGrant, expandReopen, reason, onReason, grantStage, onGrantStage,
   onGrantOpen, onGrantCancel, onGrantSubmit, grantBusy,
-  onRevoke, onReopenOpen, onReopenCancel, onReopenStage, reopenBusy,
+  onRevoke, onReopenOpen, onReopenCancel, onReopenStage, reopenBusy, canAi,
 }: {
+  canAi: boolean;
   row: MatrixRow;
   stages: string[];
   expandGrant: boolean;
@@ -363,17 +370,22 @@ function StudentRow({
   onReopenStage: (stage: string) => void;
   reopenBusy: boolean;
 }) {
+  const aiStages = new Set(row.cells.filter((c) => c.kind === "ai").map((c) => c.stage));
   return (
     <div className="rounded-[13px] border border-border bg-card p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-[180px] flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[13.5px] font-semibold text-foreground">{row.name}</span>
-            {row.unlocks.map((u) => (
+            {row.unlocks.map((u) => (canAi || !aiStages.has(u.stage) ? (
               <button key={u.stage} onClick={() => onRevoke(u.stage)} title={`${u.reason} — click to revoke`}>
                 <Chip tone="primary"><Check size={11} /> {u.stage} unlocked <X size={11} /></Chip>
               </button>
-            ))}
+            ) : (
+              <span key={u.stage} title="AI round — approved by the Super Admin">
+                <Chip tone="primary"><Check size={11} /> {u.stage} approved</Chip>
+              </span>
+            )))}
           </div>
           <div className="mt-0.5 text-[11.5px] text-muted-foreground">{row.roll} · {row.branch} · {row.cohort} · {row.statusLabel}</div>
           <div className="mt-2 flex flex-wrap gap-1.5">
@@ -398,8 +410,9 @@ function StudentRow({
           <div className="mb-1.5 text-[12px] font-semibold text-foreground">Stage</div>
           <select value={grantStage} onChange={(e) => onGrantStage(e.target.value)} className="mb-2.5 h-9 rounded-[9px] border-[1.5px] border-input bg-background px-2.5 text-[12.5px] text-foreground outline-none">
             <option value="">Next locked stage</option>
-            {row.cells.map((c) => <option key={c.stage} value={c.stage}>{c.stage}{c.kind === "ai" ? " (AI)" : ""} · {c.label}</option>)}
+            {row.cells.filter((c) => canAi || c.kind !== "ai").map((c) => <option key={c.stage} value={c.stage}>{c.stage}{c.kind === "ai" ? " (AI)" : ""} · {c.label}</option>)}
           </select>
+          {!canAi && aiStages.size > 0 && <div className="-mt-1 mb-2.5 text-[11.5px] text-muted-foreground">AI rounds are approved by the Super Admin.</div>}
           <div className="mb-1.5 text-[12px] font-semibold text-foreground">Reason <span className="text-destructive">*</span></div>
           <textarea
             value={reason}

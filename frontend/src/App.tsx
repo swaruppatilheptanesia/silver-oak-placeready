@@ -26,6 +26,7 @@ import RoleAssignment from "@/pages/admin/RoleAssignment";
 import SystemConfig from "@/pages/admin/SystemConfig";
 import AuditLog from "@/pages/admin/AuditLog";
 import DataDeletion from "@/pages/admin/DataDeletion";
+import AiApprovals from "@/pages/admin/AiApprovals";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },
@@ -73,6 +74,7 @@ export default function App() {
               <Route path="/admin/config" element={<SystemConfig />} />
               <Route path="/admin/audit" element={<AuditLog />} />
               <Route path="/admin/deletion" element={<DataDeletion />} />
+              <Route path="/admin/ai-approvals" element={<AiApprovals />} />
 
               {/* Faculty console */}
               <Route path="/faculty" element={<FacultyOverview />} />

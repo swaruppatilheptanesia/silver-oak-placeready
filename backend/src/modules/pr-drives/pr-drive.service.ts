@@ -2,7 +2,6 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { AppError, AuthorizationError, BusinessRuleError, NotFoundError } from '../../shared/errors';
 import { writeAudit } from '../../shared/utils/audit';
-import { getDefaultPermissionFlags } from '../../shared/permissions';
 import { paginate, buildPrismaQuery } from '../../shared/utils/pagination';
 import { souGetEvent, souGetPosting, souGetAdminStudent } from '../../shared/utils/sou-client';
 import { logger } from '../../config/logger';
@@ -740,11 +739,11 @@ export interface StaffActor {
 }
 
 /**
- * AI rounds cost AI credits, so only the TPO Head may unlock or reset them — the `pr_overrides:approve`
- * permission (TPO Admin + Super Admin by default; TPO Coordinators don't have it).
+ * AI rounds cost AI credits, so only the Super Admin approves (unlocks), revokes or resets them — SR 48
+ * moved this from the TPO Head (SR 40) to the Super Admin's "AI Round Approvals" section.
  */
 export function canManageAiRounds(role: string): boolean {
-  return role === 'super_admin' || getDefaultPermissionFlags(role, 'pr_overrides').can_approve;
+  return role === 'super_admin';
 }
 
 async function auditBestEffort(tenantId: string, actor: StaffActor, action: string, target: string, reason: string, meta: Record<string, unknown>) {
@@ -766,7 +765,7 @@ async function auditBestEffort(tenantId: string, actor: StaffActor, action: stri
  * Unlock a stage for each supplied student (PrStageUnlock upsert). With `stage_key` every student gets that
  * stage; without it each student's NEXT LOCKED stage is unlocked ("Allow to next gate") and students with
  * nothing locked are skipped. An unlock also lets the student past an uncleared gate before it.
- * AI stages need the TPO Head (`canManageAiRounds`): an explicit AI `stage_key` is rejected with 403;
+ * AI stages need the Super Admin (`canManageAiRounds`): an explicit AI `stage_key` is rejected with 403;
  * in "next locked stage" mode a non-Head's AI targets are skipped and counted in `skipped_ai`.
  * @throws NotFoundError PR_DRIVE_NOT_FOUND / PR_STAGE_NOT_FOUND
  * @throws AuthorizationError PR_AI_UNLOCK_HEAD_ONLY
@@ -779,7 +778,7 @@ export async function unlockStages(id: string, tenantId: string, actor: StaffAct
     const m = moduleByKey.get(data.stage_key);
     if (!m) throw new NotFoundError('Stage', 'PR_STAGE_NOT_FOUND');
     if (m.kind === 'ai' && !headOk) {
-      throw new AuthorizationError('Only the TPO Head can unlock AI rounds.', 'PR_AI_UNLOCK_HEAD_ONLY');
+      throw new AuthorizationError('AI rounds are approved by the Super Admin (AI Round Approvals).', 'PR_AI_UNLOCK_HEAD_ONLY');
     }
   }
 
@@ -850,11 +849,11 @@ export async function revokeUnlock(id: string, studentId: string, stageKey: stri
   const drive = await requireDrive(id, tenantId);
   const m = drive.modules.find((x) => x.key === stageKey);
   if (m?.kind === 'ai' && !canManageAiRounds(actor.role)) {
-    throw new AuthorizationError('Only the TPO Head can manage AI round unlocks.', 'PR_AI_UNLOCK_HEAD_ONLY');
+    throw new AuthorizationError('AI round approvals are managed by the Super Admin.', 'PR_AI_UNLOCK_HEAD_ONLY');
   }
   const res = await prisma.prStageUnlock.deleteMany({ where: { tenant_id: tenantId, drive_id: id, student_id: studentId, stage_key: stageKey } });
   if (res.count) await auditBestEffort(tenantId, actor, 'stage.unlock_revoke', id, 'Unlock revoked', { student_id: studentId, stage_key: stageKey });
-  return { success: true };
+  return { success: true, revoked: res.count };
 }
 
 /**
@@ -878,7 +877,7 @@ export async function resetAttempts(
   if (!m) throw new NotFoundError('Stage', 'PR_STAGE_NOT_FOUND');
   if (m.kind === 'manual') throw new BusinessRuleError('This stage is scored manually and has no attempts.', 'PR_STAGE_NO_ATTEMPTS');
   if (m.kind === 'ai' && !canManageAiRounds(actor.role)) {
-    throw new AuthorizationError('Only the TPO Head can reset AI round attempts.', 'PR_AI_UNLOCK_HEAD_ONLY');
+    throw new AuthorizationError('Only the Super Admin can reset AI round attempts.', 'PR_AI_UNLOCK_HEAD_ONLY');
   }
   const registration = await prisma.prDriveRegistration.findFirst({ where: { drive_id: id, student_id: studentId, excluded: false }, select: { id: true } });
   if (!registration) throw new NotFoundError('Student', 'PR_STUDENT_NOT_IN_DRIVE');

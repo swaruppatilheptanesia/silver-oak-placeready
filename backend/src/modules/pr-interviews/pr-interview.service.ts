@@ -319,7 +319,7 @@ export async function startInterviewSession(tenantId: string, studentId: string,
   const results = await prisma.prStageResult.findMany({
     where: { tenant_id: tenantId, student_id: studentId, drive_id: drive.id },
   });
-  // Every AI round needs a TPO Head unlock for this student (saves AI credits) — see stage-lock.ts.
+  // Every AI round needs a Super Admin approval (unlock) for this student (saves AI credits) — see stage-lock.ts.
   const [unlocks, latestResets] = await Promise.all([
     loadUnlocks(tenantId, drive.id, studentId),
     loadLatestResets(tenantId, drive.id, studentId),
@@ -334,7 +334,7 @@ export async function startInterviewSession(tenantId: string, studentId: string,
   if (stage?.locked) {
     throw new BusinessRuleError(
       stage.lock_reason === 'manual'
-        ? "Your TPO Head hasn't unlocked this interview for you yet."
+        ? "This AI interview hasn't been approved for you yet."
         : 'This stage is locked until you clear the gate stage before it.',
       'PR_INTERVIEW_STAGE_LOCKED',
     );

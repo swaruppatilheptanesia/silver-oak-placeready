@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { Shield, Lock } from "lucide-react";
 import { PageContainer } from "@/components/pr/kit";
-import { adminService } from "@/services/placereadyService";
+import { adminService, aiApprovalService } from "@/services/placereadyService";
 
 /** SOU role key → display label (the 5 fixed roles + the two non-console roles for completeness). */
 export const ROLE_LABEL: Record<string, string> = {
@@ -44,11 +45,16 @@ export function relTime(iso?: string | null) {
 export default function AdminDashboard() {
   const { data, isLoading } = useQuery({ queryKey: ["pr", "admin-dashboard"], queryFn: () => adminService.getDashboard() });
 
-  const kpis = [
+  const aiQ = useQuery({
+    queryKey: ["pr", "ai-approvals", "dashboard-count"],
+    queryFn: () => aiApprovalService.list({ status: "pending", limit: 1 }),
+  });
+
+  const kpis: { label: string; value: number; sub: string; to?: string }[] = [
     { label: "Platform users", value: data?.kpis.platform_users ?? 0, sub: "students + operators" },
     { label: "Pending deletions", value: data?.kpis.pending_deletions ?? 0, sub: "requested / approved" },
     { label: "Audit events", value: data?.kpis.audit_events ?? 0, sub: "immutable" },
-    { label: "Fixed roles", value: data?.kpis.fixed_roles ?? 5, sub: "no custom roles" },
+    { label: "Pending AI approvals", value: aiQ.data?.counts.pending ?? 0, sub: "open AI Round Approvals →", to: "/admin/ai-approvals" },
   ];
   const byRole = Object.entries(data?.users_by_role ?? {});
   const health = [
@@ -64,18 +70,26 @@ export default function AdminDashboard() {
       <div className="mb-[18px] flex gap-[11px] rounded-[12px] border border-border bg-popover px-4 py-3.5">
         <Shield size={18} className="flex-none text-muted-foreground" />
         <span className="text-[13px] leading-relaxed text-foreground">
-          <strong>Admin / operator wall.</strong> No readiness scores, student performance, drives or JD content appear on any admin screen — by design. Admin manages accounts, config, audit and deletion execution only.
+          <strong>Admin / operator wall.</strong> No readiness scores, student performance or JD content appear on admin screens — by design. Admin manages accounts, config, audit and deletion execution, plus one exception: approving AI interview rounds (AI Round Approvals), which shows each student's drive and stage progress.
         </span>
       </div>
 
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        {kpis.map((k) => (
-          <div key={k.label} className="rounded-[var(--radius)] border border-border bg-card p-[18px] shadow-sm">
-            <div className="text-[11.5px] font-semibold uppercase tracking-wide text-muted-foreground">{k.label}</div>
-            <div className="mt-2 font-mono text-3xl font-bold leading-none text-foreground">{isLoading ? "—" : k.value}</div>
-            <div className="mt-1.5 text-[11.5px] text-muted-foreground">{k.sub}</div>
-          </div>
-        ))}
+        {kpis.map((k) => {
+          const body = (
+            <>
+              <div className="text-[11.5px] font-semibold uppercase tracking-wide text-muted-foreground">{k.label}</div>
+              <div className="mt-2 font-mono text-3xl font-bold leading-none text-foreground">{isLoading ? "—" : k.value}</div>
+              <div className="mt-1.5 text-[11.5px] text-muted-foreground">{k.sub}</div>
+            </>
+          );
+          const cls = "rounded-[var(--radius)] border border-border bg-card p-[18px] shadow-sm";
+          return k.to ? (
+            <Link key={k.label} to={k.to} className={`${cls} block transition-colors hover:border-primary`}>{body}</Link>
+          ) : (
+            <div key={k.label} className={cls}>{body}</div>
+          );
+        })}
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">

@@ -1673,6 +1673,52 @@ export const configService = {
     apiClient.put<SystemConfigData>("/pr/config", { feature_flags }).then((r) => unwrap(r, "Failed to update configuration")),
 };
 
+// ============================ SR 48: AI Round Approvals (Super Admin) ============================
+
+export interface AiApprovalRow {
+  drive_id: string;
+  drive_name: string;
+  company: string;
+  student_id: string;
+  name: string;
+  enrollment: string;
+  branch: string | null;
+  stage_key: string;
+  cleared_before: number;
+  total_before: number;
+  last_gate: { key: string; score: number | null } | null;
+  registered_at: string;
+  approved_by: string | null;
+  approved_at: string | null;
+  stage_status: string | null;
+}
+
+export interface AiApprovalList extends PrPaginated<AiApprovalRow> {
+  counts: { pending: number; approved: number };
+  drives: { id: string; name: string; company: string }[];
+}
+
+export type AiApprovalKey = Pick<AiApprovalRow, "drive_id" | "student_id" | "stage_key">;
+
+/** Display labels for an AI round's stage status (AI Round Approvals page + Excel). */
+export const AI_STAGE_STATUS_LABEL: Record<string, string> = {
+  notStarted: "Not started",
+  active: "In progress",
+  passed: "Passed",
+  completed: "Completed",
+  failed: "Failed",
+  pending_review: "Awaiting review",
+};
+
+export const aiApprovalService = {
+  list: (params: { status: "pending" | "approved"; drive_id?: string; search?: string; page?: number; limit?: number }) =>
+    apiClient.get<AiApprovalList>(`/pr/ai-approvals${toQuery(params)}`).then((r) => unwrap(r, "Failed to load AI round approvals")),
+  approve: (items: AiApprovalKey[], reason?: string) =>
+    apiClient.post<{ approved: number }>("/pr/ai-approvals/approve", { items, reason }).then((r) => unwrap(r, "Failed to approve")),
+  revoke: (item: AiApprovalKey) =>
+    apiClient.post<{ success: boolean; revoked: number }>("/pr/ai-approvals/revoke", item).then((r) => unwrap(r, "Failed to undo approval")),
+};
+
 export const adminService = {
   getDashboard: () => apiClient.get<AdminDashboardData>("/pr/admin/dashboard").then((r) => unwrap(r, "Failed to load dashboard")),
   getUsers: (params: { page?: number; limit?: number; role?: string; search?: string } = {}) =>
