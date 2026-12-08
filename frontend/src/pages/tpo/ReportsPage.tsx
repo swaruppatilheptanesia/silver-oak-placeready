@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { ChevronRight, Download, FileSpreadsheet, FileText, History, Info, Link2, Loader2 } from "lucide-react";
 import { PageContainer, EmptyState } from "@/components/pr/kit";
 import { IcbCascade, type IcbSelection } from "@/components/shared/IcbCascade";
-import { useDebouncedValue } from "@/components/pr/Pager";
+import { Pager, useDebouncedValue, usePagination } from "@/components/pr/Pager";
 import { StudentReportCard } from "@/components/reports/StudentReportCard";
 import { AiSummaryPanel } from "@/components/reports/AiSummaryPanel";
 import { bandColor, scoreColor } from "@/lib/readinessColors";
@@ -417,6 +417,7 @@ function DrillDown({ report, params, url }: { report: EmployabilityReport; param
   const cohortMeans = Object.fromEntries(report.cohort.pillar_means.map((p) => [p.label, p.mean]));
   const card = studentId ? report.report_cards.find((c) => c.student_id === studentId) : undefined;
   const students = report.report_cards.filter((c) => !branch || (c.branch || "—") === branch);
+  const drillPg = usePagination(20, branch);
   const location = useLocation();
   const historyBase = location.pathname.startsWith("/faculty") ? "/faculty/students" : "/students";
 
@@ -505,7 +506,7 @@ function DrillDown({ report, params, url }: { report: EmployabilityReport; param
               </tr>
             </thead>
             <tbody>
-              {students.map((c) => (
+              {drillPg.slice(students).map((c) => (
                 <tr key={c.student_id} onClick={() => url.set({ s: c.student_id })} className="cursor-pointer border-b border-border/60 hover:bg-accent">
                   <td className="py-2 font-mono text-muted-foreground">#{c.rank}</td>
                   <td className="py-2 font-semibold text-primary">{c.name}</td>
@@ -517,6 +518,7 @@ function DrillDown({ report, params, url }: { report: EmployabilityReport; param
               ))}
             </tbody>
           </table>
+          <Pager page={drillPg.page} total={students.length} pageSize={drillPg.pageSize} onPage={drillPg.setPage} onPageSize={drillPg.setPageSize} noun="students" />
         </div>
       )}
     </div>
@@ -550,6 +552,7 @@ function PracticeReportView({ scope }: { scope: Record<string, string | number |
     }
   };
   const rows = (r?.students ?? []).filter((s) => !search || `${s.name} ${s.roll}`.toLowerCase().includes(search.toLowerCase()));
+  const studentsPg = usePagination(20, [search, debounced]);
 
   if (q.isLoading) return <div className="mt-5 text-[13px] text-muted-foreground">Computing practice activity…</div>;
   if (forbidden) return <div className="mt-5"><EmptyState title="Reports not allowed for your role" /></div>;
@@ -639,7 +642,7 @@ function PracticeReportView({ scope }: { scope: Record<string, string | number |
               </tr>
             </thead>
             <tbody>
-              {rows.slice(0, 300).map((s) => (
+              {studentsPg.slice(rows).map((s) => (
                 <tr key={s.student_id} className={cn("border-b border-border/60", !s.active && "text-muted-foreground")}>
                   <td className="py-2"><div className="font-semibold">{s.name}</div><div className="font-mono text-[11px] text-muted-foreground">{s.roll}</div></td>
                   <td className="max-w-[220px] truncate py-2">{s.branch}</td>
@@ -654,7 +657,7 @@ function PracticeReportView({ scope }: { scope: Record<string, string | number |
               ))}
             </tbody>
           </table>
-          {rows.length > 300 && <p className="mt-2 text-[11.5px] text-muted-foreground">Showing 300 of {rows.length} — the Excel export has everyone.</p>}
+          <Pager page={studentsPg.page} total={rows.length} pageSize={studentsPg.pageSize} onPage={studentsPg.setPage} onPageSize={studentsPg.setPageSize} noun="students" />
         </div>
       </div>
     </>

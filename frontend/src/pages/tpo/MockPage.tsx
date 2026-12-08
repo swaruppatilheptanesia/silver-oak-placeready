@@ -14,6 +14,7 @@ import {
   type MockSessionAnswer,
 } from "@/services/placereadyService";
 import { cn } from "@/lib/utils";
+import { Pager, usePagination } from "@/components/pr/Pager";
 
 const inputCls = "h-[42px] rounded-[10px] border-[1.5px] border-input bg-background px-3 text-[13.5px] text-foreground outline-none";
 const selectCls = "h-10 min-w-[160px] rounded-[11px] border-[1.5px] border-input bg-card px-2.5 text-[13px] text-foreground outline-none";
@@ -88,6 +89,7 @@ function PracticeInterviewsTab() {
     if (statusF !== "all" && p.status !== statusF) return false;
     return true;
   });
+  const listPg = usePagination(20, [query.trim(), statusF]);
 
   if (editing) return <PiBuilder existing={editing === "new" ? null : editing} onDone={() => setEditing(null)} />;
 
@@ -110,7 +112,7 @@ function PracticeInterviewsTab() {
         <div className="rounded-[13px] border border-dashed border-border bg-card p-9 text-center text-[13px] text-muted-foreground">No practice interviews yet. Create one to get started.</div>
       ) : (
         <div className="flex flex-col gap-2.5">
-          {filtered.map((p) => (
+          {listPg.slice(filtered).map((p) => (
             <div key={p.id} className="flex flex-wrap items-center gap-4 rounded-[13px] border border-border bg-card px-[18px] py-4">
               <span className="flex h-[42px] w-[42px] flex-none items-center justify-center rounded-[11px] bg-[hsl(var(--secondary)/0.12)] text-secondary"><Mic size={18} /></span>
               <div className="min-w-[220px] flex-1">
@@ -133,6 +135,7 @@ function PracticeInterviewsTab() {
           ))}
         </div>
       )}
+      <Pager page={listPg.page} total={filtered.length} pageSize={listPg.pageSize} onPage={listPg.setPage} onPageSize={listPg.setPageSize} noun="practice interviews" />
     </>
   );
 }
@@ -276,6 +279,7 @@ function ReviewsTab() {
   const rows = sessions.filter((s) =>
     (statusF === "all" || s.status === statusF) &&
     `${s.student_name} ${s.student_roll}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const sessPg = usePagination(20, [groupId, statusF, query.trim()]);
 
   if (openId) return <SessionReview sid={openId} onBack={() => setOpenId(null)} />;
 
@@ -316,7 +320,7 @@ function ReviewsTab() {
               <div className="rounded-[14px] border border-dashed border-border bg-card p-10 text-center text-[13px] text-muted-foreground">No submissions for this interview match the search.</div>
             ) : (
               <div className="flex flex-col gap-2.5">
-                {rows.map((m) => (
+                {sessPg.slice(rows).map((m) => (
                   <button key={m.id} onClick={() => setOpenId(m.id)} className="flex flex-wrap items-center gap-4 rounded-[14px] border border-border bg-card px-[17px] py-4 text-left transition-colors hover:bg-accent">
                     <span className="flex h-[42px] w-[42px] flex-none items-center justify-center rounded-[11px] bg-accent text-accent-foreground font-mono text-sm font-bold">{m.student_name.slice(0, 1).toUpperCase()}</span>
                     <span className="min-w-[190px] flex-1"><span className="block text-sm font-semibold text-foreground">{m.student_name}</span><span className="mt-1 block text-[11.5px] text-muted-foreground">{m.student_roll}</span></span>
@@ -326,6 +330,7 @@ function ReviewsTab() {
                 ))}
               </div>
             )}
+            <Pager page={sessPg.page} total={rows.length} pageSize={sessPg.pageSize} onPage={sessPg.setPage} onPageSize={sessPg.setPageSize} noun="sessions" />
           </div>
         </div>
       )}

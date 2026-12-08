@@ -6,6 +6,7 @@ import { PageContainer } from "@/components/pr/kit";
 import { AdminHeader, relTime } from "./AdminDashboard";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { adminService, type DeletionRow } from "@/services/placereadyService";
+import { Pager, usePagination } from "@/components/pr/Pager";
 
 const CHAIN = [
   { n: "1", label: "Student requests", note: "(mobile)", strong: false },
@@ -27,6 +28,7 @@ export default function DataDeletion() {
   const [toExecute, setToExecute] = useState<DeletionRow | null>(null);
 
   const { data: rows = [], isLoading } = useQuery({ queryKey: ["pr", "admin-deletions"], queryFn: () => adminService.listDeletions() });
+  const pg = usePagination(20);
   const invalidate = () => { qc.invalidateQueries({ queryKey: ["pr", "admin-deletions"] }); qc.invalidateQueries({ queryKey: ["pr", "admin-dashboard"] }); qc.invalidateQueries({ queryKey: ["pr", "admin-audit"] }); };
 
   const approveMut = useMutation({
@@ -74,7 +76,7 @@ export default function DataDeletion() {
         <div className="rounded-[14px] border border-dashed border-border bg-card p-9 text-center text-[13px] text-muted-foreground">No deletion requests. Requests appear here after a student submits one from the app.</div>
       ) : (
         <div className="flex flex-col gap-3">
-          {rows.map((d) => (
+          {pg.slice(rows).map((d) => (
             <div key={d.id} className="rounded-[14px] border border-border bg-card p-[18px]">
               <div className="flex flex-wrap items-start justify-between gap-3.5">
                 <div className="min-w-0 flex-1">
@@ -106,6 +108,7 @@ export default function DataDeletion() {
           ))}
         </div>
       )}
+      <Pager page={pg.page} total={rows.length} pageSize={pg.pageSize} onPage={pg.setPage} onPageSize={pg.setPageSize} noun="requests" />
 
       <ConfirmDialog
         open={!!toExecute}

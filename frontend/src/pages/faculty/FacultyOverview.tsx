@@ -9,26 +9,30 @@ import { SessionReview } from "@/pages/tpo/MockPage";
 import FacultyStudentDetail from "./FacultyStudentDetail";
 import { cn } from "@/lib/utils";
 
-const AT_RISK = new Set(["Developing", "Beginner"]);
+// SR 51: the at-risk bands are fetched directly (was: the top 100 by score, which missed them).
+const AT_RISK_BANDS = ["Beginner", "Developing"] as const;
 
 export default function FacultyOverview() {
   const [studentId, setStudentId] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const overviewQ = useQuery({ queryKey: ["pr", "faculty", "overview"], queryFn: () => readinessService.getOverview() });
-  const attentionQ = useQuery({ queryKey: ["pr", "faculty", "attention"], queryFn: () => readinessService.getStudents({ limit: 100 }) });
+  const attentionQ = useQuery({
+    queryKey: ["pr", "faculty", "attention"],
+    queryFn: () => Promise.all(AT_RISK_BANDS.map((band) => readinessService.getStudents({ band, limit: 100 }))),
+  });
   const queueQ = useQuery({ queryKey: ["pr", "faculty", "review-queue", "submitted"], queryFn: () => mockService.reviewQueue("submitted") });
 
   if (studentId) return <FacultyStudentDetail studentId={studentId} onBack={() => setStudentId(null)} />;
   if (sessionId) return <SessionReview sid={sessionId} onBack={() => setSessionId(null)} />;
 
   const o = overviewQ.data;
-  const roster = attentionQ.data?.data ?? [];
-  const atRisk = roster.filter((s) => AT_RISK.has(s.band)).sort((a, b) => a.overall - b.overall);
+  const atRisk = (attentionQ.data ?? []).flatMap((r) => r.data).sort((a, b) => a.overall - b.overall);
+  const atRiskTotal = (attentionQ.data ?? []).reduce((n, r) => n + (r.pagination?.total ?? r.data.length), 0);
   const pending = queueQ.data ?? [];
   const stats = [
     { label: "Assessed students", value: o?.total_assessed ?? "—", sub: "with a scored drive stage", warn: false },
     { label: "Avg readiness", value: o?.avg_overall ?? "—", sub: "across your students", warn: false },
-    { label: "Needs attention", value: atRisk.length, sub: "Developing or Beginner", warn: atRisk.length > 0 },
+    { label: "Needs attention", value: attentionQ.data ? atRiskTotal : "—", sub: "Developing or Beginner", warn: atRiskTotal > 0 },
     { label: "Pending reviews", value: pending.length, sub: "mock interviews to review", warn: pending.length > 0 },
   ];
 
@@ -80,8 +84,8 @@ export default function FacultyOverview() {
                     <span className="text-[11px] font-semibold text-muted-foreground">{s.band}</span>
                   </button>
                 ))}
-                {atRisk.length === 0 && <div className="px-0.5 py-2 text-[12.5px] text-muted-foreground">No one below Job Ready. 🎉</div>}
-                {atRisk.length > 8 && <Link to="/faculty/students" className="text-[12.5px] font-semibold text-primary">See all {atRisk.length} →</Link>}
+                {attentionQ.data && atRisk.length === 0 && <div className="px-0.5 py-2 text-[12.5px] text-muted-foreground">No one below Job Ready. 🎉</div>}
+                {atRiskTotal > 8 && <Link to="/faculty/students" className="text-[12.5px] font-semibold text-primary">See all {atRiskTotal} →</Link>}
               </div>
             </div>
 

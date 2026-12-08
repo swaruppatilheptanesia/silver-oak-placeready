@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { PageContainer } from "@/components/pr/kit";
 import { ProctorViolations } from "@/components/pr/ProctorViolations";
-import { Pager, useDebouncedValue } from "@/components/pr/Pager";
+import { Pager, useDebouncedValue, usePagination } from "@/components/pr/Pager";
 import { JD_FIELD_DEFS, SAMPLE_JD_TEXT, type JdConfidence } from "@/mock/drivesFixtures";
 import {
   driveService, souSharedService, questionBankService, videoService, testTypeService, interviewService,
@@ -122,16 +122,21 @@ function DriveList({ savedBanner, onNew, onOpen, onEdit }: {
   const [query, setQuery] = useState("");
   const [type, setType] = useState("all");
   const [status, setStatus] = useState("all");
+  const search = useDebouncedValue(query.trim());
+  const { page, setPage, pageSize, setPageSize } = usePagination(20, [search, type, status]);
 
   const drivesQuery = useQuery({
-    queryKey: ["pr", "drives", { query, type, status }],
+    queryKey: ["pr", "drives", { search, type, status, page, pageSize }],
     queryFn: () => driveService.list({
-      search: query.trim() || undefined,
+      search: search || undefined,
       type: type === "all" ? undefined : type,
       status: status === "all" ? undefined : status,
-      limit: 100,
+      page,
+      limit: pageSize,
     }),
+    placeholderData: keepPreviousData,
   });
+  const totalDrives = drivesQuery.data?.pagination?.total ?? 0;
   // Default view shows every status (incl. Draft/Closed so just-saved drafts are visible); the status
   // dropdown narrows to one status.
   const drives = (drivesQuery.data?.data ?? []).filter((d) => (status === "all" ? true : d.status === status));
@@ -173,7 +178,7 @@ function DriveList({ savedBanner, onNew, onOpen, onEdit }: {
           <option value="all">All statuses</option><option>Draft</option><option>Published</option><option>Registration open</option><option>Closed</option>
         </select>
         {isFiltered && <button onClick={() => { setQuery(""); setType("all"); setStatus("all"); }} className="text-[12.5px] font-semibold text-primary">Clear</button>}
-        <span className="ml-auto text-xs text-muted-foreground">{drivesQuery.isLoading ? "Loading…" : `${drives.length} drives`}</span>
+        <span className="ml-auto text-xs text-muted-foreground">{drivesQuery.isLoading ? "Loading…" : `${totalDrives} drive${totalDrives === 1 ? "" : "s"}`}</span>
       </div>
 
       {drivesQuery.isError && (
@@ -207,7 +212,7 @@ function DriveList({ savedBanner, onNew, onOpen, onEdit }: {
           </div>
         ))}
       </div>
-
+      <Pager page={page} total={totalDrives} pageSize={pageSize} onPage={setPage} onPageSize={setPageSize} noun="drives" />
     </PageContainer>
   );
 }

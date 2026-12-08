@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
+import { Pager, useDebouncedValue, usePagination } from "@/components/pr/Pager";
 import { toast } from "sonner";
 import { Shield, Search, RotateCcw, X, Loader2, Ban, Check } from "lucide-react";
 import { PageContainer, Chip, EmptyState } from "@/components/pr/kit";
@@ -59,15 +60,26 @@ export default function OverridesPage() {
   const selectedDrive = drives.find((d) => d.id === driveId) ?? null;
   const driveClosed = !!selectedDrive && /clos|cancel/i.test(selectedDrive.status);
 
+  const debouncedSearch = useDebouncedValue(search.trim());
+  const matrixPg = usePagination(20, [driveId, debouncedSearch, bucket]);
+  const eligPg = usePagination(20, driveId);
   const matrixQ = useQuery({
-    queryKey: ["pr", "drive-matrix", driveId, { search, bucket }],
-    queryFn: () => driveService.getStudentsMatrix(driveId, { search: search || undefined, bucket: bucket || undefined, limit: 100 }),
+    queryKey: ["pr", "drive-matrix", driveId, { search: debouncedSearch, bucket, page: matrixPg.page, pageSize: matrixPg.pageSize }],
+    queryFn: () =>
+      driveService.getStudentsMatrix(driveId, {
+        search: debouncedSearch || undefined,
+        bucket: bucket || undefined,
+        page: matrixPg.page,
+        limit: matrixPg.pageSize,
+      }),
     enabled: !!driveId && tab === "overrides",
+    placeholderData: keepPreviousData,
   });
   const eligQ = useQuery({
-    queryKey: ["pr", "drive-elig", driveId],
-    queryFn: () => driveService.getEligibility(driveId, {}),
+    queryKey: ["pr", "drive-elig", driveId, { page: eligPg.page, pageSize: eligPg.pageSize }],
+    queryFn: () => driveService.getEligibility(driveId, { page: eligPg.page, limit: eligPg.pageSize }),
     enabled: !!driveId && tab === "eligibility",
+    placeholderData: keepPreviousData,
   });
 
   const invalidateMatrix = () => qc.invalidateQueries({ queryKey: ["pr", "drive-matrix", driveId] });
@@ -200,7 +212,9 @@ export default function OverridesPage() {
               {/* Active overrides strip */}
               {granted.length > 0 && (
                 <div className="mb-3.5 rounded-[12px] border border-[hsl(var(--primary)/0.3)] bg-[hsl(var(--primary)/0.06)] p-3.5">
-                  <div className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-primary">Active unlocks · {granted.length} student{granted.length === 1 ? "" : "s"}</div>
+                  <div className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-primary">Active unlocks · {granted.length} student{granted.length === 1 ? "" : "s"}
+                    {(matrixQ.data?.pagination?.total_pages ?? 1) > 1 && <span className="ml-1 font-medium normal-case tracking-normal text-muted-foreground">(on this page)</span>}
+                  </div>
                   <div className="flex flex-col gap-1">
                     {granted.flatMap((r) => r.unlocks.map((u) => (
                       <div key={`${r.student_id}-${u.stage}`} className="text-[12px] text-foreground">
@@ -242,6 +256,14 @@ export default function OverridesPage() {
                   ))}
                 </div>
               )}
+              <Pager
+                page={matrixPg.page}
+                total={matrixQ.data?.pagination?.total ?? 0}
+                pageSize={matrixPg.pageSize}
+                onPage={matrixPg.setPage}
+                onPageSize={matrixPg.setPageSize}
+                noun="students"
+              />
             </>
           ) : (
             <>
@@ -283,6 +305,14 @@ export default function OverridesPage() {
                   ))}
                 </div>
               )}
+              <Pager
+                page={eligPg.page}
+                total={eligQ.data?.pagination?.total ?? 0}
+                pageSize={eligPg.pageSize}
+                onPage={eligPg.setPage}
+                onPageSize={eligPg.setPageSize}
+                noun="students"
+              />
             </>
           )}
         </>

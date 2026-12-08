@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { ShieldCheck } from "lucide-react";
 import { PageContainer } from "@/components/pr/kit";
 import { adminService, type DeletionRow } from "@/services/placereadyService";
+import { Pager, usePagination } from "@/components/pr/Pager";
 
 function relTime(iso?: string | null) {
   if (!iso) return "";
@@ -30,6 +31,7 @@ export default function DataDeletionApprovals() {
   const [tab, setTab] = useState<"pending" | "all">("pending");
 
   const { data: rows = [], isLoading } = useQuery({ queryKey: ["pr", "tpo-deletions"], queryFn: () => adminService.listDeletions() });
+  const pg = usePagination(20, tab);
   const invalidate = () => qc.invalidateQueries({ queryKey: ["pr", "tpo-deletions"] });
 
   const approveMut = useMutation({
@@ -71,7 +73,7 @@ export default function DataDeletionApprovals() {
         <div className="rounded-[14px] border border-dashed border-border bg-card p-9 text-center text-[13px] text-muted-foreground">{tab === "pending" ? "No requests awaiting your approval." : "No deletion requests yet."}</div>
       ) : (
         <div className="flex flex-col gap-3">
-          {shown.map((d) => (
+          {pg.slice(shown).map((d) => (
             <div key={d.id} className="rounded-[14px] border border-border bg-card p-[18px]">
               <div className="flex flex-wrap items-center gap-2.5">
                 <span className="text-sm font-semibold text-foreground">{d.student_label ?? d.student_id}</span>
@@ -90,6 +92,7 @@ export default function DataDeletionApprovals() {
           ))}
         </div>
       )}
+      <Pager page={pg.page} total={shown.length} pageSize={pg.pageSize} onPage={pg.setPage} onPageSize={pg.setPageSize} noun="requests" />
     </PageContainer>
   );
 }

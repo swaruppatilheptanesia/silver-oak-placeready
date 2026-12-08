@@ -5,6 +5,7 @@ import { PageContainer, EmptyState } from "@/components/pr/kit";
 import { mockService } from "@/services/placereadyService";
 import { SessionReview } from "@/pages/tpo/MockPage";
 import { cn } from "@/lib/utils";
+import { Pager, usePagination } from "@/components/pr/Pager";
 
 type Filter = "submitted" | "reviewed" | "all";
 
@@ -12,6 +13,7 @@ export default function FacultyReviewPage() {
   const [filter, setFilter] = useState<Filter>("submitted");
   const [open, setOpen] = useState<string | null>(null);
   const q = useQuery({ queryKey: ["pr", "faculty", "review-queue", filter], queryFn: () => mockService.reviewQueue(filter) });
+  const pg = usePagination(20, filter);
 
   if (open) return <SessionReview sid={open} onBack={() => { setOpen(null); q.refetch(); }} />;
   const rows = q.data ?? [];
@@ -43,7 +45,7 @@ export default function FacultyReviewPage() {
         <EmptyState title={filter === "submitted" ? "Queue is clear" : "Nothing here yet"} hint="Sessions appear when your students submit a mock interview." />
       ) : (
         <div className="flex flex-col gap-2.5">
-          {rows.map((r) => (
+          {pg.slice(rows).map((r) => (
             <button key={r.id} onClick={() => setOpen(r.id)} className="flex items-center gap-4 rounded-[12px] border border-border bg-card px-4 py-3.5 text-left shadow-sm hover:bg-accent">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -67,6 +69,7 @@ export default function FacultyReviewPage() {
           ))}
         </div>
       )}
+      <Pager page={pg.page} total={rows.length} pageSize={pg.pageSize} onPage={pg.setPage} onPageSize={pg.setPageSize} noun="sessions" />
     </PageContainer>
   );
 }

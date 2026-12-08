@@ -312,6 +312,18 @@ export const videoService = {
     params: { category_id?: string; sub_category_id?: string; company_id?: string; search?: string; active?: string } = {},
   ) =>
     apiClient.get<{ data: PracticeVideo[] }>(`/pr/videos${toQuery(params)}`).then((r) => unwrap(r, "Failed to load videos").data),
+  /** SR 51: one page of the library (the unpaged `listVideos` stays for the drive builder's picker). */
+  listVideosPaged: (
+    params: {
+      category_id?: string;
+      sub_category_id?: string;
+      company_id?: string;
+      search?: string;
+      active?: string;
+      page: number;
+      limit: number;
+    },
+  ) => apiClient.get<PrPaginated<PracticeVideo>>(`/pr/videos${toQuery(params)}`).then((r) => unwrap(r, "Failed to load videos")),
   createVideo: (body: Partial<PracticeVideo>) =>
     apiClient.post<PracticeVideo>("/pr/videos", body).then((r) => unwrap(r, "Failed to add video")),
   updateVideo: (id: string, body: Partial<PracticeVideo>) =>

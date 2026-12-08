@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
+import { Pager, usePagination } from "@/components/pr/Pager";
 import { toast } from "sonner";
 import { Plus, Pencil, Trash2, ExternalLink, Building2, Check, X } from "lucide-react";
 import {
@@ -65,14 +66,20 @@ export default function VideosPage() {
 
   const { data: categories = [] } = useQuery({ queryKey: ["pr", "video-categories"], queryFn: () => videoService.listCategories() });
   const { data: companies = [] } = useQuery({ queryKey: ["pr", "video-companies"], queryFn: () => videoService.listCompanies() });
-  const { data: videos = [], isLoading } = useQuery({
-    queryKey: ["pr", "videos", { categoryFilter, companyFilter }],
+  const { page, setPage, pageSize, setPageSize } = usePagination(20, [categoryFilter, companyFilter]);
+  const videosQ = useQuery({
+    queryKey: ["pr", "videos", { categoryFilter, companyFilter, page, pageSize }],
     queryFn: () =>
-      videoService.listVideos({
+      videoService.listVideosPaged({
         category_id: categoryFilter === "all" ? undefined : categoryFilter,
         company_id: companyFilter === "all" ? undefined : companyFilter,
+        page,
+        limit: pageSize,
       }),
+    placeholderData: keepPreviousData,
   });
+  const videos = videosQ.data?.data ?? [];
+  const isLoading = videosQ.isLoading;
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ["pr", "videos"] });
   const selectedCategory = categories.find((c) => c.id === form.category_id);
@@ -276,6 +283,7 @@ export default function VideosPage() {
           </div>
         ))}
       </div>
+      <Pager page={page} total={videosQ.data?.pagination?.total ?? 0} pageSize={pageSize} onPage={setPage} onPageSize={setPageSize} noun="videos" />
 
       {/* Video add/edit */}
       <Dialog open={videoDialog} onOpenChange={setVideoDialog}>

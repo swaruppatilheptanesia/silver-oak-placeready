@@ -5,6 +5,7 @@ import { Check, Pencil, Plus, Search, Tag, Trash2, X } from "lucide-react";
 import { skillService, type Skill } from "@/services/placereadyService";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { cn } from "@/lib/utils";
+import { Pager, usePagination } from "@/components/pr/Pager";
 
 /**
  * Skill master (SR 38). Questions are tagged from this list so reports can show skill-wise results.
@@ -41,6 +42,7 @@ export default function SkillsTab() {
     return q ? skills.filter((s) => s.name.toLowerCase().includes(q)) : skills;
   }, [skills, query]);
   const activeCount = skills.filter((s) => s.is_active).length;
+  const pg = usePagination(20, query.trim());
 
   const add = () => {
     const name = newName.trim();
@@ -85,7 +87,7 @@ export default function SkillsTab() {
         </div>
       ) : (
         <div className="overflow-hidden rounded-xl border border-border bg-card">
-          {filtered.map((s, i) => {
+          {pg.slice(filtered).map((s, i) => {
             const isEditing = editing?.id === s.id;
             return (
               <div key={s.id} className={cn("flex items-center gap-3 px-4 py-3", i > 0 && "border-t border-border", !s.is_active && "opacity-60")}>
@@ -122,6 +124,7 @@ export default function SkillsTab() {
           })}
         </div>
       )}
+      <Pager page={pg.page} total={filtered.length} pageSize={pg.pageSize} onPage={pg.setPage} onPageSize={pg.setPageSize} noun="skills" />
 
       <ConfirmDialog
         open={!!toDelete}
