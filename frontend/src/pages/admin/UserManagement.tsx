@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Search, Lock } from "lucide-react";
 import { PageContainer } from "@/components/pr/kit";
+import { Pager, useDebouncedValue, usePagination } from "@/components/pr/Pager";
 import { AdminHeader, ROLE_LABEL } from "./AdminDashboard";
 import { adminService, type AdminUserRow } from "@/services/placereadyService";
 import { cn } from "@/lib/utils";
@@ -23,13 +24,14 @@ function scopeOf(u: AdminUserRow): string {
 export default function UserManagement() {
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("all");
-  const [page, setPage] = useState(1);
-
-  useEffect(() => setPage(1), [search, roleFilter]);
+  const debouncedSearch = useDebouncedValue(search.trim());
+  const { page, setPage, pageSize, setPageSize } = usePagination(20, [debouncedSearch, roleFilter]);
 
   const { data, isLoading, isError } = useQuery({
-    queryKey: ["pr", "admin-users", { search, roleFilter, page }],
-    queryFn: () => adminService.getUsers({ page, limit: 20, search: search || undefined, role: roleFilter === "all" ? undefined : roleFilter }),
+    queryKey: ["pr", "admin-users", { search: debouncedSearch, roleFilter, page, pageSize }],
+    queryFn: () =>
+      adminService.getUsers({ page, limit: pageSize, search: debouncedSearch || undefined, role: roleFilter === "all" ? undefined : roleFilter }),
+    placeholderData: keepPreviousData,
   });
   const users = data?.data ?? [];
   const pagination = data?.pagination;
@@ -83,16 +85,7 @@ export default function UserManagement() {
         </div>
       )}
 
-      <div className="mt-3 flex items-center justify-between gap-3">
-        <span className="text-xs text-muted-foreground">{pagination?.total ?? users.length} users · read-only</span>
-        {(pagination?.total_pages ?? 1) > 1 && (
-          <div className="flex items-center gap-1.5">
-            <button onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={!pagination?.has_prev} className="h-8 rounded-[9px] border border-border bg-card px-3 text-xs font-semibold text-foreground disabled:opacity-40">Prev</button>
-            <span className="px-1 text-xs text-muted-foreground">{page} / {pagination?.total_pages ?? 1}</span>
-            <button onClick={() => setPage((p) => p + 1)} disabled={!pagination?.has_next} className="h-8 rounded-[9px] border border-border bg-card px-3 text-xs font-semibold text-foreground disabled:opacity-40">Next</button>
-          </div>
-        )}
-      </div>
+      <Pager page={page} total={pagination?.total ?? users.length} pageSize={pageSize} onPage={setPage} onPageSize={setPageSize} noun="users · read-only" />
     </PageContainer>
   );
 }

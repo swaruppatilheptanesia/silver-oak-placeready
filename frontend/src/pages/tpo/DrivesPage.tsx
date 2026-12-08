@@ -1556,12 +1556,13 @@ function StudentsMatrixTab({ id, eligible, threshold, registered, modules }: { i
   const [bucket, setBucket] = useState<"all" | MatrixBucket>("all");
   const [branch, setBranch] = useState("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
   const search = useDebouncedValue(query.trim());
   useEffect(() => setPage(1), [search, bucket, branch]);
 
   const matrixQuery = useQuery({
-    queryKey: ["pr", "matrix", id, { search, bucket, branch, page }],
-    queryFn: () => driveService.getStudentsMatrix(id, { search: search || undefined, bucket, branch: branch || undefined, page, limit: PAGE_SIZE }),
+    queryKey: ["pr", "matrix", id, { search, bucket, branch, page, pageSize }],
+    queryFn: () => driveService.getStudentsMatrix(id, { search: search || undefined, bucket, branch: branch || undefined, page, limit: pageSize }),
     placeholderData: keepPreviousData,
   });
   const rows: MatrixRow[] = matrixQuery.data?.data ?? [];
@@ -1677,7 +1678,7 @@ function StudentsMatrixTab({ id, eligible, threshold, registered, modules }: { i
           ))}
         </div>
       )}
-      <Pager page={page} total={total} pageSize={PAGE_SIZE} onPage={setPage} noun="students" />
+      <Pager page={page} total={total} pageSize={pageSize} onPage={setPage} onPageSize={(n) => { setPageSize(n); setPage(1); }} noun="students" />
       {attemptsFor && <StudentAttemptsDialog driveId={id} student={attemptsFor} onClose={() => setAttemptsFor(null)} />}
     </>
   );
@@ -1830,11 +1831,12 @@ function EligibilityTab({ id }: { id: string }) {
   const [query, setQuery] = useState("");
   const [branch, setBranch] = useState("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
   const search = useDebouncedValue(query.trim());
   useEffect(() => setPage(1), [search, bucket, branch]);
   const q = useQuery({
-    queryKey: ["pr", "eligibility", id, { bucket, search, branch, page }],
-    queryFn: () => driveService.getEligibility(id, { bucket, search: search || undefined, branch: branch || undefined, page, limit: PAGE_SIZE }),
+    queryKey: ["pr", "eligibility", id, { bucket, search, branch, page, pageSize }],
+    queryFn: () => driveService.getEligibility(id, { bucket, search: search || undefined, branch: branch || undefined, page, limit: pageSize }),
     placeholderData: keepPreviousData,
   });
   const decideMut = useMutation({
@@ -1941,7 +1943,7 @@ function EligibilityTab({ id }: { id: string }) {
           {shown.length === 0 && <div className="rounded-[14px] border border-dashed border-border bg-card p-8 text-center text-[13px] text-muted-foreground">{search || branch ? "No students match that search or filter." : "No students in this bucket."}</div>}
         </div>
       )}
-      <Pager page={page} total={total} pageSize={PAGE_SIZE} onPage={setPage} noun="students" />
+      <Pager page={page} total={total} pageSize={pageSize} onPage={setPage} onPageSize={(n) => { setPageSize(n); setPage(1); }} noun="students" />
     </>
   );
 }
@@ -1955,6 +1957,7 @@ function GradingTab({ id, modules }: { id: string; modules: string[] }) {
   const [query, setQuery] = useState("");
   const [moduleFilter, setModuleFilter] = useState("all");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
   const search = useDebouncedValue(query.trim());
   useEffect(() => setPage(1), [search, statusFilter, moduleFilter]);
   const [selStu, setSelStu] = useState<string | null>(null);
@@ -1962,8 +1965,8 @@ function GradingTab({ id, modules }: { id: string; modules: string[] }) {
   const [drafts, setDrafts] = useState<Record<string, Record<string, string>>>({});
 
   const q = useQuery({
-    queryKey: ["pr", "grading", id, { statusFilter, search, blind, moduleFilter, page }],
-    queryFn: () => driveService.getGrading(id, { status: statusFilter, search: search || undefined, blind, module: moduleFilter, page, limit: PAGE_SIZE }),
+    queryKey: ["pr", "grading", id, { statusFilter, search, blind, moduleFilter, page, pageSize }],
+    queryFn: () => driveService.getGrading(id, { status: statusFilter, search: search || undefined, blind, module: moduleFilter, page, limit: pageSize }),
     placeholderData: keepPreviousData,
   });
   const total = q.data?.pagination.total ?? 0;
@@ -2063,7 +2066,7 @@ function GradingTab({ id, modules }: { id: string; modules: string[] }) {
             })}
             {rows.length === 0 && <div className="rounded-[11px] border border-dashed border-border p-6 text-center text-[12.5px] text-muted-foreground">No students in this view.</div>}
           </div>
-          <Pager page={page} total={total} pageSize={PAGE_SIZE} onPage={setPage} noun="students" />
+          <Pager page={page} total={total} pageSize={pageSize} onPage={setPage} onPageSize={(n) => { setPageSize(n); setPage(1); }} noun="students" />
         </div>
 
         {/* grading workspace */}
@@ -2178,13 +2181,14 @@ function AiInterviewsTab({ id, aiModules }: { id: string; aiModules: string[] })
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<"" | InterviewSessionRow["status"]>("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
   const search = useDebouncedValue(query.trim());
   useEffect(() => setPage(1), [search, status, moduleKey]);
 
   const listQ = useQuery({
-    queryKey: ["pr", "interviews", id, { moduleKey, search, status, page }],
+    queryKey: ["pr", "interviews", id, { moduleKey, search, status, page, pageSize }],
     queryFn: () =>
-      interviewService.list({ drive_id: id, module_key: moduleKey || undefined, search: search || undefined, status: status || undefined, page, limit: PAGE_SIZE }),
+      interviewService.list({ drive_id: id, module_key: moduleKey || undefined, search: search || undefined, status: status || undefined, page, limit: pageSize }),
     placeholderData: keepPreviousData,
   });
   const total = listQ.data?.pagination.total ?? 0;
@@ -2268,7 +2272,7 @@ function AiInterviewsTab({ id, aiModules }: { id: string; aiModules: string[] })
           </table>
         </div>
       )}
-      <Pager page={page} total={total} pageSize={PAGE_SIZE} onPage={setPage} noun="attempts" />
+      <Pager page={page} total={total} pageSize={pageSize} onPage={setPage} onPageSize={(n) => { setPageSize(n); setPage(1); }} noun="attempts" />
 
       {/* Transcript + score breakdown panel */}
       {openId && (

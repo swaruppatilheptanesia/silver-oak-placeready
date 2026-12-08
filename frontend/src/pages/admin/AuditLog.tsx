@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Search, Lock } from "lucide-react";
 import { PageContainer } from "@/components/pr/kit";
+import { Pager, useDebouncedValue, usePagination } from "@/components/pr/Pager";
 import { AdminHeader, relTime } from "./AdminDashboard";
 import { adminService } from "@/services/placereadyService";
 import { cn } from "@/lib/utils";
@@ -16,13 +17,14 @@ const TIERS = [
 export default function AuditLog() {
   const [search, setSearch] = useState("");
   const [tier, setTier] = useState<"all" | "standard" | "privileged">("all");
-  const [page, setPage] = useState(1);
-
-  useEffect(() => setPage(1), [search, tier]);
+  const debouncedSearch = useDebouncedValue(search.trim());
+  const { page, setPage, pageSize, setPageSize } = usePagination(20, [debouncedSearch, tier]);
 
   const { data, isLoading } = useQuery({
-    queryKey: ["pr", "admin-audit", { search, tier, page }],
-    queryFn: () => adminService.getAudit({ page, limit: 20, search: search || undefined, tier: tier === "all" ? undefined : tier }),
+    queryKey: ["pr", "admin-audit", { search: debouncedSearch, tier, page, pageSize }],
+    queryFn: () =>
+      adminService.getAudit({ page, limit: pageSize, search: debouncedSearch || undefined, tier: tier === "all" ? undefined : tier }),
+    placeholderData: keepPreviousData,
   });
   const rows = data?.data ?? [];
   const pagination = data?.pagination;
@@ -71,16 +73,8 @@ export default function AuditLog() {
         </div>
       )}
 
-      <div className="mt-3 flex items-center justify-between gap-3">
-        <span className="text-xs text-muted-foreground">Read-only · append-only. {pagination?.total ?? rows.length} entries.</span>
-        {(pagination?.total_pages ?? 1) > 1 && (
-          <div className="flex items-center gap-1.5">
-            <button onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={!pagination?.has_prev} className="h-8 rounded-[9px] border border-border bg-card px-3 text-xs font-semibold text-foreground disabled:opacity-40">Prev</button>
-            <span className="px-1 text-xs text-muted-foreground">{page} / {pagination?.total_pages ?? 1}</span>
-            <button onClick={() => setPage((p) => p + 1)} disabled={!pagination?.has_next} className="h-8 rounded-[9px] border border-border bg-card px-3 text-xs font-semibold text-foreground disabled:opacity-40">Next</button>
-          </div>
-        )}
-      </div>
+      <p className="mt-3 text-xs text-muted-foreground">Read-only · append-only.</p>
+      <Pager className="mt-1.5 flex flex-wrap items-center justify-between gap-3" page={page} total={pagination?.total ?? rows.length} pageSize={pageSize} onPage={setPage} onPageSize={setPageSize} noun="entries" />
     </PageContainer>
   );
 }

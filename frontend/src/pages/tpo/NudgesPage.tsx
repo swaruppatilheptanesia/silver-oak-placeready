@@ -47,6 +47,7 @@ export default function NudgesPage() {
 
   // Sent list (the page body): server-paged + searchable.
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(SENT_PAGE_SIZE);
   const [search, setSearch] = useState("");
   const q = useDebouncedValue(search.trim());
   useEffect(() => setPage(1), [q]);
@@ -68,8 +69,8 @@ export default function NudgesPage() {
   const label = reachQ.isFetching ? "Computing…" : reachQ.data?.label ?? "—";
 
   const sentQ = useQuery({
-    queryKey: ["pr", "nudge-sent", { page, q }],
-    queryFn: () => nudgeService.listSent({ page, limit: SENT_PAGE_SIZE, search: q || undefined }),
+    queryKey: ["pr", "nudge-sent", { page, pageSize, q }],
+    queryFn: () => nudgeService.listSent({ page, limit: pageSize, search: q || undefined }),
     placeholderData: (prev) => prev,
   });
   const sent = sentQ.data?.data ?? [];
@@ -152,7 +153,7 @@ export default function NudgesPage() {
             ))}
           </div>
         )}
-        <Pager page={page} total={total} pageSize={SENT_PAGE_SIZE} onPage={setPage} noun="nudges" />
+        <Pager page={page} total={total} pageSize={pageSize} onPage={setPage} onPageSize={(n) => { setPageSize(n); setPage(1); }} noun="nudges" />
       </div>
 
       {/* Composer */}

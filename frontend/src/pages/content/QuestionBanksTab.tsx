@@ -42,7 +42,7 @@ import { Pager } from "@/components/pr/Pager";
 const DIFFICULTIES = ["easy", "medium", "hard", "open"];
 const DIFF_FILTERS = ["all", ...DIFFICULTIES];
 const BANK_PAGE_SIZE = 12;
-const Q_PAGE_SIZE = 8;
+const Q_PAGE_SIZE = 10;
 
 const SAMPLE_CSV = [
   "Question,Question Type,Difficulty,Marks,Options,Correct,Reference / Extra,Language,Skills,Mandatory",
@@ -189,6 +189,7 @@ function BankList({ onOpen }: { onOpen: (id: string) => void }) {
   const [testTypeFilter, setTestTypeFilter] = useState<string>("all");
   const [sort, setSort] = useState<string>("updated");
   const [page, setPage] = useState(1);
+  const [bankPageSize, setBankPageSize] = useState(BANK_PAGE_SIZE);
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
   const [testTypeId, setTestTypeId] = useState("");
@@ -229,9 +230,9 @@ function BankList({ onOpen }: { onOpen: (id: string) => void }) {
   useEffect(() => setPage(1), [search, testTypeFilter, sort]);
 
   const total = sorted.length;
-  const totalPages = Math.max(1, Math.ceil(total / BANK_PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(total / bankPageSize));
   const currentPage = Math.min(page, totalPages);
-  const pageRows = sorted.slice((currentPage - 1) * BANK_PAGE_SIZE, currentPage * BANK_PAGE_SIZE);
+  const pageRows = sorted.slice((currentPage - 1) * bankPageSize, currentPage * bankPageSize);
 
   const isFiltered = search !== "" || testTypeFilter !== "all" || sort !== "updated";
   const clear = () => {
@@ -382,7 +383,7 @@ function BankList({ onOpen }: { onOpen: (id: string) => void }) {
               ))}
             </div>
           </div>
-          <Pager page={currentPage} total={total} pageSize={BANK_PAGE_SIZE} onPage={setPage} noun="banks" />
+          <Pager page={currentPage} total={total} pageSize={bankPageSize} onPage={setPage} onPageSize={(n) => { setBankPageSize(n); setPage(1); }} pageSizeOptions={[12, 24, 48, 96]} noun="banks" />
         </>
       )}
     </div>
@@ -485,6 +486,7 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
   const [mandatoryOnly, setMandatoryOnly] = useState(false);
   const [copyOpen, setCopyOpen] = useState(false);
   const [qPage, setQPage] = useState(1);
+  const [qPageSize, setQPageSize] = useState(Q_PAGE_SIZE);
 
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ["pr", "bank", bankId] });
@@ -561,9 +563,9 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
     reorderMandatory.mutate(ids);
   };
 
-  const qTotalPages = Math.max(1, Math.ceil(filteredQuestions.length / Q_PAGE_SIZE));
+  const qTotalPages = Math.max(1, Math.ceil(filteredQuestions.length / qPageSize));
   const qCurrentPage = Math.min(qPage, qTotalPages);
-  const qPageRows = filteredQuestions.slice((qCurrentPage - 1) * Q_PAGE_SIZE, qCurrentPage * Q_PAGE_SIZE);
+  const qPageRows = filteredQuestions.slice((qCurrentPage - 1) * qPageSize, qCurrentPage * qPageSize);
 
   if (isLoading || !bank) return <p className="text-muted-foreground">Loading…</p>;
 
@@ -778,7 +780,7 @@ function BankEditor({ bankId, onBack }: { bankId: string; onBack: () => void }) 
                   </div>
                 );
               })}
-              <Pager page={qCurrentPage} total={filteredQuestions.length} pageSize={Q_PAGE_SIZE} onPage={setQPage} noun="questions" />
+              <Pager page={qCurrentPage} total={filteredQuestions.length} pageSize={qPageSize} onPage={setQPage} onPageSize={(n) => { setQPageSize(n); setQPage(1); }} noun="questions" />
             </div>
           )}
         </>
@@ -1489,6 +1491,7 @@ function CopyFromBankPanel({
   const [types, setTypes] = useState<Set<string>>(new Set());
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(Q_PAGE_SIZE);
 
   const banksQ = useQuery({ queryKey: ["pr", "banks", "all"], queryFn: () => questionBankService.listBanks() });
   const banks: QuestionBankListItem[] = (banksQ.data ?? []).filter((b) => b.id !== bankId && b.questions_count > 0);
@@ -1517,7 +1520,7 @@ function CopyFromBankPanel({
     );
   }, [sourceQuestions, search, diff, types]);
   const typeOptions = useMemo(() => typeOptionsFor(sourceQuestions, catalog), [sourceQuestions, catalog]);
-  const pageRows = shown.slice((page - 1) * Q_PAGE_SIZE, page * Q_PAGE_SIZE);
+  const pageRows = shown.slice((page - 1) * pageSize, page * pageSize);
   const allShownPicked = shown.length > 0 && shown.every((q) => picked.has(q.id));
 
   const toggle = (id: string) =>
@@ -1620,7 +1623,7 @@ function CopyFromBankPanel({
                   </button>
                 );
               })}
-              <Pager page={page} total={shown.length} pageSize={Q_PAGE_SIZE} onPage={setPage} noun="questions" />
+              <Pager page={page} total={shown.length} pageSize={pageSize} onPage={setPage} onPageSize={(n) => { setPageSize(n); setPage(1); }} noun="questions" />
             </div>
           )}
         </>

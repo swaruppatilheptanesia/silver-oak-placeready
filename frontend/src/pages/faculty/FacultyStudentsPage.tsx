@@ -16,12 +16,13 @@ export default function FacultyStudentsPage() {
   const [search, setSearch] = useState("");
   const [band, setBand] = useState("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
   const debounced = useDebouncedValue(search, 300);
   useEffect(() => setPage(1), [debounced, band]);
 
   const q = useQuery({
-    queryKey: ["pr", "faculty", "students", debounced, band, page],
-    queryFn: () => readinessService.getStudents({ page, limit: PAGE_SIZE, search: debounced || undefined, band: band || undefined }),
+    queryKey: ["pr", "faculty", "students", debounced, band, page, pageSize],
+    queryFn: () => readinessService.getStudents({ page, limit: pageSize, search: debounced || undefined, band: band || undefined }),
     placeholderData: (prev) => prev,
   });
   const overviewQ = useQuery({ queryKey: ["pr", "faculty", "overview"], queryFn: () => readinessService.getOverview() });
@@ -68,7 +69,7 @@ export default function FacultyStudentsPage() {
           ))}
         </div>
       )}
-      <Pager page={page} total={q.data?.pagination.total ?? 0} pageSize={PAGE_SIZE} onPage={setPage} noun="students" />
+      <Pager page={page} total={q.data?.pagination.total ?? 0} pageSize={pageSize} onPage={setPage} onPageSize={(n) => { setPageSize(n); setPage(1); }} noun="students" />
     </PageContainer>
   );
 }
