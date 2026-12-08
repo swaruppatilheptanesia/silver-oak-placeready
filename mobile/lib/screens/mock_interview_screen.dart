@@ -13,8 +13,11 @@ import '../theme.dart';
 import '../widgets/ui.dart';
 import 'mock_review_screen.dart';
 
-/// Practice interview — records one real video answer per question (camera + mic), uploads each to
-/// the PlaceReady backend, then submits the session for staff review. Requires a published interview.
+/// Mock interview — the whole interview is ONE continuous video (camera + mic). The questions come in a
+/// random order (set per student by the backend); the student taps "Next question" after each answer,
+/// which marks where the next question starts in the video. After the last one the recording stops, the
+/// student sees the question list with timestamps (no playback before submitting) and submits — the
+/// video + segment marks are uploaded together and the session goes to staff review.
 class MockInterviewScreen extends StatefulWidget {
   final String interviewId;
   final String interviewName;
@@ -25,11 +28,9 @@ class MockInterviewScreen extends StatefulWidget {
   State<MockInterviewScreen> createState() => _MockInterviewScreenState();
 }
 
-enum _Phase { loading, denied, error, record, submitting, done }
-enum _RecState { idle, recording, uploading, recorded }
+enum _Phase { loading, denied, error, intro, recording, finished, uploading, done }
 
 class _MockInterviewScreenState extends State<MockInterviewScreen> {
-  bool _savedNoticeShown = false; // one "saved to gallery" confirmation per session
   late final PrService _pr;
   _Phase _phase = _Phase.loading;
   String _error = '';
@@ -39,15 +40,18 @@ class _MockInterviewScreenState extends State<MockInterviewScreen> {
 
   CameraController? _cam;
   String _sessionId = '';
-  int _timeLimit = 120;
+  int _timeLimit = 120; // suggested seconds per answer; the whole video is capped at questions × this
   List<MockQuestionDto> _qs = const [];
-  final Set<int> _uploaded = {};
-  final Map<int, String> _durations = {};
 
-  int _idx = 0;
-  _RecState _rec = _RecState.idle;
-  int _elapsed = 0;
-  Timer? _timer;
+  // The one recording.
+  int _idx = 0; // question on screen
+  final List<int> _marks = []; // second (into the video) each question started at, in order answered
+  final Stopwatch _clock = Stopwatch();
+  Timer? _ticker;
+  int _durationSec = 0;
+  XFile? _file;
+  bool _busy = false; // start/stop in flight
+  double _progress = 0; // upload 0..1
 
   @override
   void initState() {
@@ -95,24 +99,14 @@ class _MockInterviewScreenState extends State<MockInterviewScreen> {
         Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => MockReviewScreen(sessionId: session.sessionId, interviewName: widget.interviewName)));
         return;
       }
-      final indexById = {for (var i = 0; i < session.questions.length; i++) session.questions[i].id: i};
       setState(() {
         _cam = controller;
         _sessionId = session.sessionId;
         _timeLimit = session.timeLimitSec;
-        _qs = session.questions;
-        // Resume: mark questions already recorded in an earlier visit.
-        _uploaded.clear();
-        _durations.clear();
-        for (final a in session.answers) {
-          final i = indexById[a.questionId];
-          if (i == null) continue;
-          _uploaded.add(i);
-          if (a.durationSec != null) _durations[i] = _fmt(a.durationSec!);
-        }
-        _idx = _qs.isEmpty ? 0 : List.generate(_qs.length, (i) => i).firstWhere((i) => !_uploaded.contains(i), orElse: () => 0);
-        _rec = _uploaded.contains(_idx) ? _RecState.recorded : _RecState.idle;
-        _phase = session.questions.isEmpty ? _Phase.error : _Phase.record;
+        _qs = session.questions; // already in this student's random order
+        _file = null;
+        _marks.clear();
+        _phase = session.questions.isEmpty ? _Phase.error : _Phase.intro;
         if (session.questions.isEmpty) {
           _errorTitle = 'No questions';
           _error = 'This interview has no questions yet.';
@@ -164,57 +158,152 @@ class _MockInterviewScreenState extends State<MockInterviewScreen> {
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _ticker?.cancel();
     _cam?.dispose();
     super.dispose();
   }
 
   String _fmt(int s) => '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
+  int get _now => _clock.elapsed.inSeconds;
+  int get _cap => _qs.length * _timeLimit;
 
-  Future<void> _startRec() async {
+  Future<void> _start() async {
     final cam = _cam;
-    if (cam == null || !cam.value.isInitialized || cam.value.isRecordingVideo) return;
+    if (_busy || cam == null || !cam.value.isInitialized || cam.value.isRecordingVideo) return;
+    _busy = true;
     try {
       await cam.startVideoRecording();
+      _clock
+        ..reset()
+        ..start();
       if (!mounted) return;
-      setState(() { _rec = _RecState.recording; _elapsed = 0; });
-      _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      setState(() {
+        _idx = 0;
+        _marks
+          ..clear()
+          ..add(0);
+        _file = null;
+        _phase = _Phase.recording;
+      });
+      _ticker = Timer.periodic(const Duration(milliseconds: 500), (_) {
         if (!mounted) return;
-        setState(() => _elapsed++);
-        if (_elapsed >= _timeLimit) _stopRec();
+        setState(() {});
+        if (_cap > 0 && _now >= _cap) _finish(auto: true);
       });
     } catch (e) {
       _toast('Could not start recording: $e');
+    } finally {
+      _busy = false;
     }
   }
 
-  Future<void> _stopRec() async {
-    _timer?.cancel();
+  /// "Next question" — the next answer starts now.
+  void _next() {
+    if (_phase != _Phase.recording || _idx >= _qs.length - 1) return;
+    setState(() {
+      _idx++;
+      _marks.add(math.max(_now, _marks.last));
+    });
+  }
+
+  /// Stop the one recording (after the last question, or at the overall time cap).
+  Future<void> _finish({bool auto = false}) async {
     final cam = _cam;
-    if (cam == null || !cam.value.isRecordingVideo) return;
-    final seconds = _elapsed;
-    setState(() => _rec = _RecState.uploading);
+    if (_busy || _phase != _Phase.recording || cam == null) return;
+    _busy = true;
+    _ticker?.cancel();
+    _clock.stop();
     try {
       final file = await cam.stopVideoRecording();
       unawaited(_saveToGallery(file)); // SR 35 — keep a copy on the phone; never blocks the upload
-      await _pr.uploadMockAnswer(_sessionId, _qs[_idx].id, file, durationSec: seconds);
       if (!mounted) return;
-      setState(() { _rec = _RecState.recorded; _uploaded.add(_idx); _durations[_idx] = _fmt(seconds); });
+      setState(() {
+        // A time-capped stop can land before every question was reached; the rest start at the end.
+        while (_marks.length < _qs.length) {
+          _marks.add(_now);
+        }
+        _durationSec = math.max(1, math.max(_now, _marks.last));
+        _file = file;
+        _phase = _Phase.finished;
+      });
+      if (auto) _toast('Time is up — your recording was stopped.');
     } catch (e) {
       if (!mounted) return;
-      setState(() => _rec = _RecState.idle);
-      _toast(e is PrApiException ? 'Upload failed: ${e.message}' : 'Upload failed — check your connection and record again.');
+      setState(() => _phase = _Phase.intro);
+      _toast('Recording failed — please record again.');
+    } finally {
+      _busy = false;
     }
   }
 
-  void _goto(int i) {
-    _timer?.cancel();
-    setState(() { _idx = i; _rec = _uploaded.contains(i) ? _RecState.recorded : _RecState.idle; });
+  /// Throw away the current recording (mid-way, or after finishing) and go back to the start.
+  Future<void> _discard({required String title, required String body, required String confirm}) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text(confirm)),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    _ticker?.cancel();
+    _clock
+      ..stop()
+      ..reset();
+    final cam = _cam;
+    if (cam != null && cam.value.isRecordingVideo) {
+      try {
+        await cam.stopVideoRecording();
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    setState(() {
+      _file = null;
+      _marks.clear();
+      _idx = 0;
+      _phase = _Phase.intro;
+    });
+  }
+
+  Future<void> _close() async {
+    if (_phase == _Phase.recording || _phase == _Phase.finished) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Leave the interview?'),
+          content: const Text('Your recording will be discarded. You can record it again later.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Stay')),
+            TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Leave')),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
+    if (mounted) Navigator.pop(context);
   }
 
   Future<void> _submit() async {
-    setState(() => _phase = _Phase.submitting);
+    final file = _file;
+    if (file == null) return;
+    setState(() {
+      _phase = _Phase.uploading;
+      _progress = 0;
+    });
     try {
+      await _pr.uploadMockVideo(
+        _sessionId,
+        file,
+        durationSec: _durationSec,
+        segments: [for (var i = 0; i < _qs.length; i++) (questionId: _qs[i].id, startSec: _marks[i])],
+        onProgress: (p) {
+          if (mounted) setState(() => _progress = p);
+        },
+      );
       await _pr.submitMockSession(_sessionId);
       await _cam?.dispose(); // done recording — release the camera light
       _cam = null;
@@ -222,21 +311,18 @@ class _MockInterviewScreenState extends State<MockInterviewScreen> {
       setState(() => _phase = _Phase.done);
     } catch (e) {
       if (!mounted) return;
-      setState(() => _phase = _Phase.record);
-      _toast(e is PrApiException ? e.message : 'Could not submit — try again.');
+      setState(() => _phase = _Phase.finished);
+      _toast(e is PrApiException ? 'Upload failed: ${e.message}' : 'Upload failed — check your connection and tap Submit again.');
     }
   }
 
-  /// Best-effort copy of the recorded answer to the phone gallery ("PlaceReady" album), if enabled.
+  /// Best-effort copy of the recording to the phone gallery ("PlaceReady" album), if enabled.
   Future<void> _saveToGallery(XFile file) async {
     if (!await MediaSaver.isEnabled()) return;
     final err = await MediaSaver.saveVideo(file.path);
     if (!mounted) return;
     if (err == null) {
-      if (!_savedNoticeShown) {
-        _savedNoticeShown = true;
-        _toast('Saved to your gallery (${MediaSaver.album} album)');
-      }
+      _toast('Saved to your gallery (${MediaSaver.album} album)');
     } else if (err != 'unsupported') {
       _toast("Couldn't save a copy to your gallery: $err");
     }
@@ -259,7 +345,8 @@ class _MockInterviewScreenState extends State<MockInterviewScreen> {
       body: DefaultTextStyle.merge(
         style: const TextStyle(color: Colors.white),
         child: switch (_phase) {
-          _Phase.loading || _Phase.submitting => _loadingView(_phase == _Phase.submitting ? 'Submitting your answers…' : 'Opening the camera…'),
+          _Phase.loading => _loadingView('Opening the camera…'),
+          _Phase.uploading => _uploadingView(),
           _Phase.denied => _message(
               Icons.videocam_off_outlined,
               'Camera & microphone needed',
@@ -274,7 +361,9 @@ class _MockInterviewScreenState extends State<MockInterviewScreen> {
             ),
           _Phase.error => _message(Icons.error_outline_rounded, _errorTitle, _error, action: ('Try again', _init), secondary: ('Go back', () async => Navigator.pop(context))),
           _Phase.done => _done(),
-          _Phase.record => _record(),
+          _Phase.intro => _intro(),
+          _Phase.recording => _recording(),
+          _Phase.finished => _finished(),
         },
       ),
     );
@@ -285,7 +374,7 @@ class _MockInterviewScreenState extends State<MockInterviewScreen> {
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
           child: Row(children: [
-            _glass(Icons.close_rounded, 'Close', () => Navigator.pop(context), size: 40),
+            _glass(Icons.close_rounded, 'Close', _close, size: 40),
             const SizedBox(width: 12),
             Expanded(child: middle ?? Text(widget.interviewName, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Colors.white))),
             if (trailing != null) ...[const SizedBox(width: 12), trailing],
@@ -309,19 +398,20 @@ class _MockInterviewScreenState extends State<MockInterviewScreen> {
         ),
       );
 
-  Widget _whiteButton(String label, VoidCallback? onTap, {IconData? trailing, double height = 54}) => SizedBox(
+  Widget _whiteButton(String label, VoidCallback? onTap, {IconData? trailing, IconData? leading, double height = 54, bool red = false}) => SizedBox(
         width: double.infinity,
         height: height,
         child: FilledButton(
           onPressed: onTap,
           style: FilledButton.styleFrom(
-            backgroundColor: Colors.white,
-            foregroundColor: _bg,
+            backgroundColor: red ? _recRed : Colors.white,
+            foregroundColor: red ? Colors.white : _bg,
             disabledBackgroundColor: Colors.white.withValues(alpha: 0.16),
             disabledForegroundColor: Colors.white.withValues(alpha: 0.55),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
           ),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (leading != null) ...[Icon(leading, size: 18), const SizedBox(width: 8)],
             Flexible(child: Text(label, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600))),
             if (trailing != null) ...[const SizedBox(width: 8), Icon(trailing, size: 18)],
           ]),
@@ -410,7 +500,7 @@ class _MockInterviewScreenState extends State<MockInterviewScreen> {
                   Text('Submitted for review', textAlign: TextAlign.center, style: PR.serif(38, color: Colors.white)),
                   const SizedBox(height: 10),
                   const Text(
-                    'Your coordinator will review your answers and leave comments. Open this interview again any time to see the score and comments once it\'s reviewed.',
+                    'Your coordinator will watch your interview question by question and score it. Open this interview again any time to see your score and feedback once it\'s reviewed.',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 15, height: 1.5, color: _white70),
                   ),
@@ -449,110 +539,96 @@ class _MockInterviewScreenState extends State<MockInterviewScreen> {
     );
   }
 
-  Widget _record() {
-    final allDone = _uploaded.length == _qs.length;
-    final recording = _rec == _RecState.recording;
-    final uploading = _rec == _RecState.uploading;
-    final recorded = _rec == _RecState.recorded;
-    final hint = switch (_rec) {
-      _RecState.idle => 'Tap to record · ${_fmt(_timeLimit)} max',
-      _RecState.recording => 'Tap to stop',
-      _RecState.uploading => 'Uploading…',
-      _RecState.recorded => 'Answer saved${_durations[_idx] != null ? ' · ${_durations[_idx]}' : ''}',
-    };
-    final canSubmit = _uploaded.isNotEmpty && !recording && !uploading;
-    return Stack(children: [
-      Positioned.fill(child: _cameraLayer()),
-      // Legibility scrims top and bottom.
-      const Positioned.fill(
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [Color(0x99000000), Color(0x00000000), Color(0x00000000), Color(0xB3000000)],
-              stops: [0, 0.32, 0.55, 1],
-            ),
+  Widget _uploadingView() => Column(children: [
+        _topBar(),
+        Expanded(
+          child: Center(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              SizedBox(
+                width: 64,
+                height: 64,
+                child: CircularProgressIndicator(strokeWidth: 4, value: _progress > 0 && _progress < 1 ? _progress : null, color: Colors.white, backgroundColor: Colors.white.withValues(alpha: 0.12)),
+              ),
+              const SizedBox(height: 18),
+              Text(_progress >= 1 ? 'Submitting…' : 'Uploading your interview… ${(_progress * 100).round()}%', style: const TextStyle(fontSize: 15, color: _white70)),
+              const SizedBox(height: 6),
+              const Text('Keep the app open until this finishes.', style: TextStyle(fontSize: 13, color: Color(0x80FFFFFF))),
+            ]),
           ),
+        ),
+      ]);
+
+  Widget _glassCard({required Widget child, EdgeInsets padding = const EdgeInsets.fromLTRB(18, 16, 18, 16)}) => ClipRRect(
+        borderRadius: BorderRadius.circular(22),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: Container(
+            width: double.infinity,
+            padding: padding,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.1),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+              borderRadius: BorderRadius.circular(22),
+            ),
+            child: child,
+          ),
+        ),
+      );
+
+  static const _scrim = Positioned.fill(
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0x99000000), Color(0x00000000), Color(0x00000000), Color(0xB3000000)],
+          stops: [0, 0.32, 0.55, 1],
         ),
       ),
-      // Face guide.
-      if (!recorded)
-        Align(
-          alignment: const Alignment(0, 0.05),
-          child: IgnorePointer(
-            child: CustomPaint(size: const Size(210, 280), painter: _DashedOvalPainter(color: Colors.white.withValues(alpha: recording ? 0.18 : 0.3))),
-          ),
-        ),
-      Column(children: [
-        _topBar(
-          middle: Row(children: [
-            for (var i = 0; i < _qs.length; i++) ...[
-              if (i > 0) const SizedBox(width: 5),
-              Expanded(
-                child: Semantics(
-                  button: true,
-                  label: 'Question ${i + 1}${_uploaded.contains(i) ? ', recorded' : ''}',
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: recording || uploading ? null : () => _goto(i),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 10),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 400),
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: _uploaded.contains(i) ? const Color(0xFF4CC47E) : (i == _idx ? Colors.white : Colors.white.withValues(alpha: 0.25)),
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
+    ),
+  );
+
+  Widget _faceGuide(double alpha) => Align(
+        alignment: const Alignment(0, 0.12),
+        child: IgnorePointer(child: CustomPaint(size: const Size(190, 250), painter: _DashedOvalPainter(color: Colors.white.withValues(alpha: alpha)))),
+      );
+
+  /// Before recording: how it works + the camera preview.
+  Widget _intro() {
+    final n = _qs.length;
+    final mins = (_timeLimit / 60).round().clamp(1, 99);
+    Widget step(int k, String text) => Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Container(
+              width: 22,
+              height: 22,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(shape: BoxShape.circle, color: _green.withValues(alpha: 0.9)),
+              child: Text('$k', style: PR.mono(11, color: Colors.white)),
+            ),
+            const SizedBox(width: 10),
+            Expanded(child: Text(text, style: const TextStyle(fontSize: 14, height: 1.35, color: Colors.white))),
           ]),
-          trailing: recording
-              ? Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(color: _recRed.withValues(alpha: 0.9), borderRadius: BorderRadius.circular(99)),
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    const PulseDot(color: Colors.white, size: 7),
-                    const SizedBox(width: 6),
-                    Text(_fmt(_elapsed), style: PR.mono(13, color: Colors.white)),
-                  ]),
-                )
-              : Text('${_uploaded.length}/${_qs.length}', style: PR.mono(13, color: _white70)),
-        ),
+        );
+    return Stack(children: [
+      Positioned.fill(child: _cameraLayer()),
+      _scrim,
+      _faceGuide(0.3),
+      Column(children: [
+        _topBar(),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(22),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.1),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
-                  borderRadius: BorderRadius.circular(22),
-                ),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Row(children: [
-                    Expanded(child: Text('Question ${_idx + 1} of ${_qs.length}'.toUpperCase(), style: PR.caps(color: _white70, size: 12))),
-                    const Icon(Icons.schedule_rounded, size: 14, color: _white70),
-                    const SizedBox(width: 4),
-                    Text('${_fmt(_timeLimit)} to answer', style: const TextStyle(fontSize: 12.5, color: _white70)),
-                  ]),
-                  const SizedBox(height: 6),
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 300),
-                    child: Text(_qs[_idx].prompt, key: ValueKey(_idx), style: PR.serif(27, color: Colors.white, height: 1.12)),
-                  ),
-                ]),
-              ),
-            ),
+          child: _glassCard(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('MOCK INTERVIEW', style: PR.caps(color: _white70, size: 12)),
+              const SizedBox(height: 4),
+              Text('$n question${n == 1 ? '' : 's'}, one video', style: PR.serif(27, color: Colors.white, height: 1.12)),
+              step(1, 'Questions come in a random order, different for every student.'),
+              step(2, 'Start recording once and answer every question in the same video.'),
+              step(3, 'When you finish an answer, tap Next question.'),
+              step(4, 'After the last question, tap Finish recording and submit.'),
+            ]),
           ),
         ),
         const Spacer(),
@@ -561,30 +637,92 @@ class _MockInterviewScreenState extends State<MockInterviewScreen> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
             child: Column(children: [
-              Semantics(liveRegion: true, child: Text(hint, style: const TextStyle(fontSize: 14, color: _white70))),
+              Text('About $mins min per answer · front camera and mic on', textAlign: TextAlign.center, style: const TextStyle(fontSize: 13.5, color: _white70)),
               const SizedBox(height: 14),
-              Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                recorded
-                    ? _glass(Icons.replay_rounded, 'Re-record', () => setState(() => _rec = _RecState.idle))
-                    : _glass(Icons.chevron_left_rounded, 'Previous question', _idx > 0 && !recording && !uploading ? () => _goto(_idx - 1) : null),
-                const SizedBox(width: 30),
-                _RecordButton(
-                  state: _rec,
-                  progress: _timeLimit == 0 ? 0 : _elapsed / _timeLimit,
-                  onTap: switch (_rec) {
-                    _RecState.idle => _startRec,
-                    _RecState.recording => _stopRec,
-                    _ => null,
-                  },
+              _whiteButton('Start recording', _start, leading: Icons.fiber_manual_record_rounded, red: true),
+            ]),
+          ),
+        ),
+      ]),
+    ]);
+  }
+
+  /// Recording: one question at a time over the live camera; Next marks where the next answer starts.
+  Widget _recording() {
+    final last = _idx == _qs.length - 1;
+    final answerSec = _now - (_marks.isEmpty ? 0 : _marks.last);
+    final over = answerSec > _timeLimit;
+    return Stack(children: [
+      Positioned.fill(child: _cameraLayer()),
+      _scrim,
+      Column(children: [
+        _topBar(
+          middle: Row(children: [
+            for (var i = 0; i < _qs.length; i++) ...[
+              if (i > 0) const SizedBox(width: 5),
+              Expanded(
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 400),
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: i < _idx ? const Color(0xFF4CC47E) : (i == _idx ? Colors.white : Colors.white.withValues(alpha: 0.25)),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
                 ),
-                const SizedBox(width: 30),
-                _glass(Icons.chevron_right_rounded, 'Next question', _idx < _qs.length - 1 && !recording && !uploading ? () => _goto(_idx + 1) : null),
+              ),
+            ],
+          ]),
+          trailing: Semantics(
+            label: 'Recording, ${_fmt(_now)}',
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(color: _recRed.withValues(alpha: 0.9), borderRadius: BorderRadius.circular(99)),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                const PulseDot(color: Colors.white, size: 7),
+                const SizedBox(width: 6),
+                Text(_fmt(_now), style: PR.mono(13, color: Colors.white)),
               ]),
-              const SizedBox(height: 18),
-              _whiteButton(
-                allDone ? 'Submit for review' : 'Submit ${_uploaded.length} of ${_qs.length} for review',
-                canSubmit ? _submit : null,
-                trailing: Icons.arrow_forward_rounded,
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          child: _glassCard(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Question ${_idx + 1} of ${_qs.length}'.toUpperCase(), style: PR.caps(color: _white70, size: 12)),
+              const SizedBox(height: 6),
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 300),
+                child: Text(_qs[_idx].prompt, key: ValueKey(_idx), style: PR.serif(27, color: Colors.white, height: 1.12)),
+              ),
+            ]),
+          ),
+        ),
+        const Spacer(),
+        SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+            child: Column(children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.45), borderRadius: BorderRadius.circular(12)),
+                child: Row(children: [
+                  const Text('This answer ', style: TextStyle(fontSize: 13, color: _white70)),
+                  Text(_fmt(answerSec), style: PR.mono(13, color: over ? const Color(0xFFF2B33D) : Colors.white)),
+                  const Spacer(),
+                  Text('Suggested ≤ ${_fmt(_timeLimit)}', style: TextStyle(fontSize: 12.5, color: over ? const Color(0xFFF2B33D) : _white70)),
+                ]),
+              ),
+              const SizedBox(height: 14),
+              last
+                  ? _whiteButton('Finish recording', _busy ? null : () => _finish(), leading: Icons.stop_rounded, red: true)
+                  : _whiteButton('Next question', _next, trailing: Icons.arrow_forward_rounded),
+              const SizedBox(height: 4),
+              TextButton(
+                onPressed: () => _discard(title: 'Discard and restart?', body: 'This recording will be thrown away and you start again from the first question.', confirm: 'Discard'),
+                style: TextButton.styleFrom(foregroundColor: _white70),
+                child: const Text('Discard & restart'),
               ),
             ]),
           ),
@@ -592,80 +730,74 @@ class _MockInterviewScreenState extends State<MockInterviewScreen> {
       ]),
     ]);
   }
-}
 
-/// The big record control: red dot → rounded square while recording (ring fills to the time limit),
-/// spinner while uploading, green check once saved.
-class _RecordButton extends StatelessWidget {
-  final _RecState state;
-  final double progress;
-  final VoidCallback? onTap;
-  const _RecordButton({required this.state, required this.progress, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    final label = switch (state) {
-      _RecState.idle => 'Start recording',
-      _RecState.recording => 'Stop and upload',
-      _RecState.uploading => 'Uploading',
-      _RecState.recorded => 'Answer saved',
-    };
-    const red = Color(0xFFC9403A);
-    return Semantics(
-      button: true,
-      label: label,
-      child: GestureDetector(
-        onTap: onTap,
-        child: SizedBox(
-          width: 92,
-          height: 92,
-          child: Stack(alignment: Alignment.center, children: [
-            CustomPaint(size: const Size(92, 92), painter: _RecRingPainter(progress: state == _RecState.recording ? progress : 0)),
-            switch (state) {
-              _RecState.uploading => const SizedBox(width: 30, height: 30, child: CircularProgressIndicator(strokeWidth: 3, color: Colors.white)),
-              _RecState.recorded => Container(
-                  width: 66,
-                  height: 66,
-                  decoration: const BoxDecoration(shape: BoxShape.circle, color: Color(0xFF2FA862)),
-                  child: const Icon(Icons.check_rounded, size: 30, color: Colors.white),
-                ),
-              _ => AnimatedContainer(
-                  duration: const Duration(milliseconds: 250),
-                  curve: Curves.easeOutBack,
-                  width: state == _RecState.recording ? 30 : 66,
-                  height: state == _RecState.recording ? 30 : 66,
-                  decoration: BoxDecoration(color: red, borderRadius: BorderRadius.circular(state == _RecState.recording ? 8 : 33)),
-                ),
-            },
-          ]),
+  /// After recording: the question list with timestamps (no playback before submitting) + Submit.
+  Widget _finished() {
+    final n = _qs.length;
+    return Stack(children: [
+      Positioned.fill(
+        child: DecoratedBox(
+          decoration: BoxDecoration(gradient: RadialGradient(center: const Alignment(0, -0.6), radius: 1.1, colors: [_green.withValues(alpha: 0.2), _bg])),
         ),
       ),
-    );
+      Column(children: [
+        _topBar(),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
+            children: [
+              Center(
+                child: Container(
+                  width: 64,
+                  height: 64,
+                  decoration: BoxDecoration(shape: BoxShape.circle, color: Colors.white.withValues(alpha: 0.1)),
+                  child: const Icon(Icons.videocam_rounded, size: 30, color: Colors.white),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text('Recording complete', textAlign: TextAlign.center, style: PR.serif(32, color: Colors.white)),
+              const SizedBox(height: 8),
+              Text('${_fmt(_durationSec)} · $n question${n == 1 ? '' : 's'} in one video. Submit it for review — your coordinator will watch it question by question.',
+                  textAlign: TextAlign.center, style: const TextStyle(fontSize: 14.5, height: 1.45, color: _white70)),
+              const SizedBox(height: 20),
+              _glassCard(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('YOUR ANSWERS IN THIS VIDEO', style: PR.caps(color: _white70, size: 11.5)),
+                  for (var i = 0; i < n; i++)
+                    Container(
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      decoration: BoxDecoration(border: i < n - 1 ? Border(bottom: BorderSide(color: Colors.white.withValues(alpha: 0.1))) : null),
+                      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        SizedBox(width: 28, child: Text('#${i + 1}', style: PR.mono(12, color: const Color(0xFF4CC47E)))),
+                        Expanded(child: Text(_qs[i].prompt, style: const TextStyle(fontSize: 14, height: 1.35, color: Colors.white))),
+                        const SizedBox(width: 8),
+                        Text('${_fmt(_marks[i])}–${_fmt(i < n - 1 ? _marks[i + 1] : _durationSec)}', style: PR.mono(11.5, weight: FontWeight.w500, color: _white70)),
+                      ]),
+                    ),
+                ]),
+              ),
+            ],
+          ),
+        ),
+        SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
+            child: Column(children: [
+              _whiteButton('Submit for review', _submit, trailing: Icons.arrow_forward_rounded),
+              const SizedBox(height: 6),
+              TextButton(
+                onPressed: () => _discard(title: 'Record again?', body: 'This recording will be thrown away and you record the interview again.', confirm: 'Re-record'),
+                style: TextButton.styleFrom(foregroundColor: _white70),
+                child: const Text('Re-record'),
+              ),
+            ]),
+          ),
+        ),
+      ]),
+    ]);
   }
-}
-
-class _RecRingPainter extends CustomPainter {
-  final double progress;
-  _RecRingPainter({required this.progress});
-  @override
-  void paint(Canvas canvas, Size size) {
-    final c = size.center(Offset.zero);
-    final r = size.width / 2 - 3;
-    canvas.drawCircle(c, r, Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 4
-      ..color = Colors.white.withValues(alpha: 0.85));
-    if (progress > 0) {
-      canvas.drawArc(Rect.fromCircle(center: c, radius: r), -math.pi / 2, 2 * math.pi * progress.clamp(0, 1), false, Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 4
-        ..strokeCap = StrokeCap.round
-        ..color = const Color(0xFFC9403A));
-    }
-  }
-
-  @override
-  bool shouldRepaint(_RecRingPainter old) => old.progress != progress;
 }
 
 class _DashedOvalPainter extends CustomPainter {

@@ -6,8 +6,9 @@ import '../core/pr_service.dart';
 import '../theme.dart';
 import '../widgets/ui.dart';
 
-/// A student's submitted practice interview — their recordings, and once the coordinator has reviewed
-/// it, the overall score and per-answer comments. Read-only.
+/// A student's submitted mock interview — the recording (one video with question segments; older
+/// sessions: one clip per question), and once the coordinator has reviewed it, the readiness score, the
+/// 5-criterion rubric and the feedback (older sessions: per-answer comments). Read-only.
 class MockReviewScreen extends StatefulWidget {
   final String sessionId;
   final String interviewName;
@@ -84,13 +85,22 @@ class _MockReviewScreenState extends State<MockReviewScreen> {
                           padding: EdgeInsets.fromLTRB(16, 18, 16, 24 + MediaQuery.paddingOf(context).bottom),
                           children: [
                             FadeUp(child: _banner(s)),
-                            SectionHeader('Your answers', trailing: '${s.answers.length}', padding: const EdgeInsets.fromLTRB(4, 24, 4, 10)),
-                            for (var i = 0; i < s.answers.length; i++)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 12),
-                                child: FadeUp(delay: Duration(milliseconds: 40 * (i + 1).clamp(0, 6)), child: _answerCard(i, s.answers[i], s.reviewed)),
-                              ),
-                            if (s.answers.isEmpty)
+                            if (s.isSingleVideo) ...[
+                              if (s.reviewed && s.rubric.any((r) => r.score != null)) ...[
+                                SectionHeader('Your scores', trailing: '${s.rubric.fold<int>(0, (n, r) => n + (r.score ?? 0))}/${s.rubric.length * 10}', padding: const EdgeInsets.fromLTRB(4, 24, 4, 10)),
+                                FadeUp(delay: const Duration(milliseconds: 40), child: _rubricCard(s)),
+                              ],
+                              SectionHeader('Your interview', trailing: '1 video', padding: const EdgeInsets.fromLTRB(4, 24, 4, 10)),
+                              FadeUp(delay: const Duration(milliseconds: 80), child: _videoCard(s)),
+                            ] else ...[
+                              SectionHeader('Your answers', trailing: '${s.answers.length}', padding: const EdgeInsets.fromLTRB(4, 24, 4, 10)),
+                              for (var i = 0; i < s.answers.length; i++)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  child: FadeUp(delay: Duration(milliseconds: 40 * (i + 1).clamp(0, 6)), child: _answerCard(i, s.answers[i], s.reviewed)),
+                                ),
+                            ],
+                            if (!s.isSingleVideo && s.answers.isEmpty)
                               Padding(
                                 padding: const EdgeInsets.all(20),
                                 child: Text('No recordings in this session.', textAlign: TextAlign.center, style: TextStyle(fontSize: 14, color: pr.ink3)),
@@ -115,7 +125,7 @@ class _MockReviewScreenState extends State<MockReviewScreen> {
           const SizedBox(height: 16),
           Text('Awaiting review', style: PR.serif(32, color: pr.ink)),
           const SizedBox(height: 8),
-          Text('Submitted. Your coordinator\'s score and comments will appear here.', style: TextStyle(fontSize: 15, height: 1.45, color: pr.ink2)),
+          Text('Submitted. Your coordinator\'s score and feedback will appear here.', style: TextStyle(fontSize: 15, height: 1.45, color: pr.ink2)),
           const SizedBox(height: 14),
           StatusChip('Submitted', tone: PrTone.amber, icon: Icons.schedule_rounded),
         ]),
@@ -130,7 +140,7 @@ class _MockReviewScreenState extends State<MockReviewScreen> {
           value: score,
           size: 150,
           stroke: 11,
-          color: score == null ? pr.ink3 : pr.band(score).solid,
+          color: score == null ? pr.ink3 : pr.tone(_readiness(score).$2).solid,
           sub: 'out of 100',
           numberStyle: PR.mono(44, color: pr.ink),
         ),
@@ -138,9 +148,100 @@ class _MockReviewScreenState extends State<MockReviewScreen> {
         Text('Reviewed', textAlign: TextAlign.center, style: PR.serif(32, color: pr.ink)),
         const SizedBox(height: 10),
         Wrap(alignment: WrapAlignment.center, spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-          if (score != null) StatusChip(pr.band(score).label, tone: PrTone.pri),
+          if (score != null) StatusChip(_readiness(score).$1, tone: _readiness(score).$2),
           if (s.reviewedAt != null) Text('Reviewed ${_date(s.reviewedAt!)}', style: TextStyle(fontSize: 13, color: pr.ink3)),
         ]),
+      ]),
+    );
+  }
+
+  /// The mock-interview readiness bands (same as the reviewer's console).
+  (String, PrTone) _readiness(int pct) => pct >= 80
+      ? ('Interview Ready', PrTone.pri)
+      : pct >= 60
+          ? ('Almost Ready', PrTone.pri)
+          : pct >= 40
+              ? ('Needs Practice', PrTone.amber)
+              : ('Not Ready Yet', PrTone.red);
+
+  /// The 5 rubric criteria as bars, then the reviewer's overall feedback.
+  Widget _rubricCard(MockSessionDetailDto s) {
+    final pr = context.pr;
+    return PrCard(
+      shadow: false,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        for (var i = 0; i < s.rubric.length; i++) ...[
+          if (i > 0) const SizedBox(height: 14),
+          ScoreBar(
+            label: s.rubric[i].label,
+            value: s.rubric[i].score,
+            max: 10,
+            valueText: s.rubric[i].score == null ? '—' : '${s.rubric[i].score}/10',
+            color: (s.rubric[i].score ?? 0) >= 7 ? pr.pri : ((s.rubric[i].score ?? 0) >= 5 ? pr.amber : pr.red),
+          ),
+        ],
+        const SizedBox(height: 18),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          decoration: BoxDecoration(color: pr.priSoft, borderRadius: BorderRadius.circular(PR.radius)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Icon(Icons.chat_bubble_outline_rounded, size: 14, color: pr.priText),
+              const SizedBox(width: 6),
+              Text('Coordinator feedback', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: pr.priText)),
+            ]),
+            const SizedBox(height: 4),
+            Text((s.feedback ?? '').trim().isEmpty ? 'No written feedback.' : s.feedback!.trim(), style: TextStyle(fontSize: 14.5, height: 1.45, color: pr.ink)),
+          ]),
+        ),
+        if (s.avLimited) ...[
+          const SizedBox(height: 10),
+          Text('Your coordinator noted that the audio/video quality limited this assessment.', style: TextStyle(fontSize: 13, height: 1.4, color: pr.ink3)),
+        ],
+      ]),
+    );
+  }
+
+  /// The one recording + where each question starts in it.
+  Widget _videoCard(MockSessionDetailDto s) {
+    final pr = context.pr;
+    return PrCard(
+      shadow: false,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Pressable(
+          onTap: () => _play(s.videoUrl!),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(8, 8, 14, 8),
+            decoration: BoxDecoration(color: pr.surface2, borderRadius: BorderRadius.circular(PR.radius)),
+            child: Row(children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(color: pr.pri, shape: BoxShape.circle),
+                child: Icon(s.videoKind == 'audio' ? Icons.headphones_rounded : Icons.play_arrow_rounded, size: 22, color: pr.priInk),
+              ),
+              const SizedBox(width: 12),
+              Expanded(child: Text('Play my interview', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: pr.ink))),
+              if (s.durationSec != null) Text(_fmt(s.durationSec!), style: PR.mono(13, color: pr.ink3)),
+              const SizedBox(width: 6),
+              Icon(Icons.open_in_new_rounded, size: 16, color: pr.ink3),
+            ]),
+          ),
+        ),
+        const SizedBox(height: 14),
+        CapsLabel('Questions in this video', color: pr.priText),
+        for (var i = 0; i < s.segments.length; i++)
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            decoration: BoxDecoration(border: i < s.segments.length - 1 ? Border(bottom: BorderSide(color: pr.line)) : null),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              SizedBox(width: 30, child: Text('#${i + 1}', style: PR.mono(12.5, color: pr.priText))),
+              Expanded(child: Text(s.segments[i].prompt, style: TextStyle(fontSize: 14.5, height: 1.35, color: pr.ink))),
+              const SizedBox(width: 8),
+              Text('${_fmt(s.segments[i].startSec)}–${_fmt(s.segments[i].endSec)}', style: PR.mono(12, weight: FontWeight.w500, color: pr.ink3)),
+            ]),
+          ),
       ]),
     );
   }

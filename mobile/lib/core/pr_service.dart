@@ -1,5 +1,8 @@
+import 'dart:convert';
+
 import 'package:camera/camera.dart' show XFile;
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 
 import '../mock/assessment_fixtures.dart';
 import 'platform_info.dart';
@@ -334,6 +337,35 @@ class PrService {
       ),
     });
     final res = await _dio.post('/pr/mock-interviews/sessions/$sessionId/answers', data: form);
+    _ensureOk(res);
+  }
+
+  /// Upload the whole interview as ONE continuous video, with the second each question started at (in
+  /// the order answered). `POST /pr/mock-interviews/sessions/:sid/video`. Phones stream the file from
+  /// disk (a long recording never sits in memory); web sends the blob's bytes. [onProgress] gets 0..1.
+  Future<void> uploadMockVideo(
+    String sessionId,
+    XFile file, {
+    required int durationSec,
+    required List<({String questionId, int startSec})> segments,
+    void Function(double)? onProgress,
+  }) async {
+    final (mime, ext) = _recordingType(file);
+    final slash = mime.indexOf('/');
+    final type = DioMediaType(mime.substring(0, slash), mime.substring(slash + 1));
+    final part = kIsWeb
+        ? MultipartFile.fromBytes(await file.readAsBytes(), filename: 'interview$ext', contentType: type)
+        : await MultipartFile.fromFile(file.path, filename: 'interview$ext', contentType: type);
+    final form = FormData.fromMap({
+      'duration_sec': durationSec,
+      'segments': jsonEncode([for (final x in segments) {'question_id': x.questionId, 'start_sec': x.startSec}]),
+      'file': part,
+    });
+    final res = await _dio.post(
+      '/pr/mock-interviews/sessions/$sessionId/video',
+      data: form,
+      onSendProgress: onProgress == null ? null : (sent, total) => onProgress(total > 0 ? sent / total : 0),
+    );
     _ensureOk(res);
   }
 
@@ -1169,7 +1201,36 @@ class MockSessionAnswerDto {
       );
 }
 
-/// A student's own session — answers always; score + comments only once reviewed.
+/// One question's part of a single-video session (seconds into the video, in the order answered).
+class MockSegmentDto {
+  final String prompt;
+  final int startSec;
+  final int endSec;
+  MockSegmentDto({required this.prompt, required this.startSec, required this.endSec});
+  factory MockSegmentDto.fromJson(Map<String, dynamic> j) => MockSegmentDto(
+        prompt: (j['prompt'] as String?) ?? '',
+        startSec: (j['start_sec'] as num?)?.toInt() ?? 0,
+        endSec: (j['end_sec'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// One rubric criterion the reviewer scored (1–10).
+class MockRubricItemDto {
+  final String key;
+  final String label;
+  final String hint;
+  final int? score;
+  MockRubricItemDto({required this.key, required this.label, this.hint = '', this.score});
+  factory MockRubricItemDto.fromJson(Map<String, dynamic> j) => MockRubricItemDto(
+        key: (j['key'] as String?) ?? '',
+        label: (j['label'] as String?) ?? '',
+        hint: (j['hint'] as String?) ?? '',
+        score: (j['score'] as num?)?.toInt(),
+      );
+}
+
+/// A student's own session — the recording always; score, rubric and feedback only once reviewed.
+/// Current sessions are ONE video with question [segments]; older builds recorded per-question [answers].
 class MockSessionDetailDto {
   final String id;
   final String interviewName;
@@ -1177,17 +1238,45 @@ class MockSessionDetailDto {
   final int? overallScore;
   final DateTime? reviewedAt;
   final List<MockSessionAnswerDto> answers;
-  MockSessionDetailDto({required this.id, required this.interviewName, required this.status, this.overallScore, this.reviewedAt, this.answers = const []});
+  final String? videoUrl;
+  final String videoKind;
+  final int? durationSec;
+  final List<MockSegmentDto> segments;
+  final List<MockRubricItemDto> rubric;
+  final String? feedback;
+  final bool avLimited;
+  MockSessionDetailDto({
+    required this.id,
+    required this.interviewName,
+    required this.status,
+    this.overallScore,
+    this.reviewedAt,
+    this.answers = const [],
+    this.videoUrl,
+    this.videoKind = 'video',
+    this.durationSec,
+    this.segments = const [],
+    this.rubric = const [],
+    this.feedback,
+    this.avLimited = false,
+  });
   bool get reviewed => status == 'reviewed';
+  bool get isSingleVideo => videoUrl != null;
+  static List<Map<String, dynamic>> _maps(Object? v) => ((v as List?) ?? const []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
   factory MockSessionDetailDto.fromJson(Map<String, dynamic> j) => MockSessionDetailDto(
         id: (j['id'] as String?) ?? '',
         interviewName: ((j['interview'] as Map?)?['name'] as String?) ?? 'Mock interview',
         status: (j['status'] as String?) ?? 'submitted',
         overallScore: (j['overall_score'] as num?)?.toInt(),
         reviewedAt: DateTime.tryParse((j['reviewed_at'] as String?) ?? ''),
-        answers: ((j['answers'] as List?) ?? const [])
-            .map((a) => MockSessionAnswerDto.fromJson(Map<String, dynamic>.from(a as Map)))
-            .toList(),
+        answers: _maps(j['answers']).map(MockSessionAnswerDto.fromJson).toList(),
+        videoUrl: j['video_url'] as String?,
+        videoKind: (j['video_kind'] as String?) ?? 'video',
+        durationSec: (j['duration_sec'] as num?)?.toInt(),
+        segments: _maps(j['segments']).map(MockSegmentDto.fromJson).toList(),
+        rubric: _maps(j['rubric']).map(MockRubricItemDto.fromJson).toList(),
+        feedback: j['feedback'] as String?,
+        avLimited: j['av_limited'] == true,
       );
 }
 

@@ -175,6 +175,7 @@ void main() {
     await shoot(t, 'drive_detail_practice', () => const DriveDetailScreen(driveId: 'd3', driveName: 'Practice'), fixtures: baseFixtures(), height: 700);
   });
   testWidgets('mock review pending', (t) async {
+    await shoot(t, 'mock_review_legacy', () => const MockReviewScreen(sessionId: 's3', interviewName: 'HR basics (older app)'), fixtures: baseFixtures(), height: 1400);
     await shoot(t, 'mock_review_pending', () => const MockReviewScreen(sessionId: 's2', interviewName: 'Infosys HR prep'), fixtures: baseFixtures(), height: 1100);
   });
   testWidgets('mock record error', (t) async {

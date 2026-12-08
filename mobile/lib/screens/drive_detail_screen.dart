@@ -358,7 +358,7 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
       } else if (mi.sessionStatus == 'in_progress') {
         mockReason = 'You have started recording — continue where you left off.';
       } else if (mi.sessionStatus == null) {
-        mockReason = '${mi.questionCount} question${mi.questionCount == 1 ? '' : 's'} · ${(mi.timeLimitSec / 60).round().clamp(1, 99)} min each. Record one answer per question; a reviewer scores it.';
+        mockReason = '${mi.questionCount} question${mi.questionCount == 1 ? '' : 's'} · ${(mi.timeLimitSec / 60).round().clamp(1, 99)} min per answer, all in one video; a reviewer scores it.';
       } else if (mockRetake) {
         final left = mi.attemptsLeft;
         mockReason = '${status == StageStatus.failed ? 'Below the ${s.gateThreshold}% needed. ' : ''}'

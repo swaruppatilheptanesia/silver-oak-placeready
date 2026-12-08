@@ -406,7 +406,7 @@ class _PracticeScreenState extends State<PracticeScreen> {
       else ...[
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-          child: Text('Record a video answer to each question, then your coordinator reviews it.',
+          child: Text('Answer every question in one video, then your coordinator watches it and scores it.',
               style: TextStyle(fontSize: 14, color: context.pr.ink2, height: 1.4)),
         ),
         ListGroup(children: [for (final it in _interviews) _interviewRow(it)]),
@@ -425,7 +425,7 @@ class _PracticeScreenState extends State<PracticeScreen> {
     return ListRow(
       leading: const IconBadge(Icons.videocam_outlined, tone: PrTone.red, size: 40),
       title: it.name,
-      subtitle: '${it.questionCount} question${it.questionCount == 1 ? '' : 's'} · ${(it.timeLimitSec / 60).round()} min each',
+      subtitle: '${it.questionCount} question${it.questionCount == 1 ? '' : 's'} · one video · ~${(it.timeLimitSec / 60).round()} min per answer',
       trailing: StatusChip(label, tone: tone, dense: true),
       onTap: () async {
         await Navigator.push(

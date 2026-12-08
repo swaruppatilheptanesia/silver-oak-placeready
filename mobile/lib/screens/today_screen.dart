@@ -196,7 +196,7 @@ class _TodayScreenState extends State<TodayScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 16),
               children: [
                 _QuickStart(icon: Icons.quiz_outlined, tone: PrTone.pri, title: 'Practice tests', sub: 'Unlimited attempts', segment: 0),
-                _QuickStart(icon: Icons.videocam_outlined, tone: PrTone.amber, title: 'Mock interview', sub: 'Record your answers', segment: 1),
+                _QuickStart(icon: Icons.videocam_outlined, tone: PrTone.amber, title: 'Mock interview', sub: 'Record one video', segment: 1),
                 _QuickStart(icon: Icons.play_circle_outline_rounded, tone: PrTone.blue, title: 'Videos', sub: 'Learn a topic', segment: 2),
               ],
             ),

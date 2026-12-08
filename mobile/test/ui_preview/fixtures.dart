@@ -187,23 +187,48 @@ final mockInterviews = {
   ],
 };
 
-Map<String, dynamic> mockSession(String status) => {
+/// A single-video mock session (current app). [legacy] = an older per-question session.
+Map<String, dynamic> mockSession(String status, {bool legacy = false}) => {
       'id': 's1',
       'interview': {'name': 'HR basics'},
       'status': status,
-      if (status == 'reviewed') 'overall_score': 76,
+      if (status == 'reviewed') 'overall_score': 74,
       if (status == 'reviewed') 'reviewed_at': '2026-11-28T10:00:00Z',
-      'answers': [
-        {
-          'prompt': 'Tell me about yourself.',
-          'media_url': '/api/pr/media/a1.mp4',
-          'media_kind': 'video',
-          'duration_sec': 94,
-          'comments': status == 'reviewed' ? [{'body': 'Good structure. Open with your strongest project, not your school.', 'author_name': 'Prof. Mehta'}] : [],
-        },
-        {'prompt': 'Why do you want to join this company?', 'media_url': '/api/pr/media/a2.mp4', 'media_kind': 'video', 'duration_sec': 71, 'comments': []},
-        {'prompt': 'Describe a time you handled a conflict in a team.', 'media_url': '/api/pr/media/a3.mp4', 'media_kind': 'audio', 'duration_sec': 112, 'comments': []},
-      ],
+      if (!legacy) ...{
+        'mode': 'single_video',
+        'video_url': '/api/pr/media/v1.mp4',
+        'video_kind': 'video',
+        'duration_sec': 412,
+        'segments': [
+          {'no': 1, 'prompt': 'Describe a time you faced a setback. How did you handle it?', 'start_sec': 0, 'end_sec': 104},
+          {'no': 2, 'prompt': 'Tell me about yourself and why this role interests you.', 'start_sec': 104, 'end_sec': 221},
+          {'no': 3, 'prompt': 'What do you know about our company and this job role?', 'start_sec': 221, 'end_sec': 318},
+          {'no': 4, 'prompt': 'Tell me about a time you worked in a team under pressure.', 'start_sec': 318, 'end_sec': 412},
+        ],
+        'rubric': status == 'reviewed'
+            ? [
+                {'key': 'soft_skills', 'label': 'Soft Skills', 'score': 8},
+                {'key': 'role_knowledge', 'label': 'Role Knowledge · Answer Accuracy', 'score': 7},
+                {'key': 'company_knowledge', 'label': 'Knowledge about Company', 'score': 6},
+                {'key': 'job_role_knowledge', 'label': 'Knowledge about Job Role', 'score': 7},
+                {'key': 'confidence', 'label': 'Confidence & Professionalism', 'score': 9},
+              ]
+            : [],
+        if (status == 'reviewed') 'feedback': 'Clear structure and good eye contact. Read up on the company before the interview — your answer to #3 stayed generic.',
+        'answers': [],
+      },
+      if (legacy)
+        'answers': [
+          {
+            'prompt': 'Tell me about yourself.',
+            'media_url': '/api/pr/media/a1.mp4',
+            'media_kind': 'video',
+            'duration_sec': 94,
+            'comments': status == 'reviewed' ? [{'body': 'Good structure. Open with your strongest project, not your school.', 'author_name': 'Prof. Mehta'}] : [],
+          },
+          {'prompt': 'Why do you want to join this company?', 'media_url': '/api/pr/media/a2.mp4', 'media_kind': 'video', 'duration_sec': 71, 'comments': []},
+          {'prompt': 'Describe a time you handled a conflict in a team.', 'media_url': '/api/pr/media/a3.mp4', 'media_kind': 'audio', 'duration_sec': 112, 'comments': []},
+        ],
     };
 
 final driveReport = {
@@ -292,6 +317,7 @@ Fixtures baseFixtures() => {
       '/pr/drives/d1/my-report': driveReport,
       '/pr/mock-interviews/sessions/s1/mine': mockSession('reviewed'),
       '/pr/mock-interviews/sessions/s2/mine': mockSession('submitted'),
+      '/pr/mock-interviews/sessions/s3/mine': mockSession('reviewed', legacy: true),
     };
 
 /// [baseFixtures] with 12 drives, so the Drives list pages (8 per page).
