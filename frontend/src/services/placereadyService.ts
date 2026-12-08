@@ -1461,7 +1461,7 @@ export const nudgeService = {
   send: (body: { title?: string; message: string; audience: NudgeAudience }) =>
     apiClient.post<{ id: string; recipient_count: number }>("/pr/nudges", body).then((r) => unwrap(r, "Failed to send nudge")),
   /** Staff "Sent" list (paginated). */
-  listSent: (params: { page?: number; limit?: number } = {}) =>
+  listSent: (params: { page?: number; limit?: number; search?: string } = {}) =>
     apiClient.get<PrPaginated<SentNudge>>(`/pr/nudges${toQuery(params)}`).then((r) => unwrap(r, "Failed to load sent nudges")),
 };
 

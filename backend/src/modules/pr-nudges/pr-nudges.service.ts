@@ -1,4 +1,5 @@
 import { prisma } from '../../config/database';
+import type { Prisma } from '@prisma/client';
 import { NotFoundError } from '../../shared/errors';
 import { paginate } from '../../shared/utils/pagination';
 import { fetchAllStudents, attrsOf, ensureTenantReadiness, type SouStudent } from '../pr-readiness/pr-readiness.service';
@@ -200,14 +201,27 @@ export async function sendNudge(tenantId: string, userId: string, token: string,
 export async function listSent(tenantId: string, query: QueryNudgesInput) {
   const page = query.page ?? 1;
   const limit = query.limit ?? 20;
+  const q = query.search?.trim();
+  const where: Prisma.PrNudgeWhereInput = {
+    tenant_id: tenantId,
+    ...(q
+      ? {
+          OR: [
+            { message: { contains: q, mode: 'insensitive' } },
+            { title: { contains: q, mode: 'insensitive' } },
+            { audience_label: { contains: q, mode: 'insensitive' } },
+          ],
+        }
+      : {}),
+  };
   const [rows, total] = await Promise.all([
     prisma.prNudge.findMany({
-      where: { tenant_id: tenantId },
+      where,
       orderBy: { created_at: 'desc' },
       skip: (page - 1) * limit,
       take: limit,
     }),
-    prisma.prNudge.count({ where: { tenant_id: tenantId } }),
+    prisma.prNudge.count({ where }),
   ]);
   const ids = rows.map((r) => r.id);
   const reads = ids.length
