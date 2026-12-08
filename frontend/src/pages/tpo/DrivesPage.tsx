@@ -1180,7 +1180,7 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
         {step === 3 && (
           <>
             <div className="text-[13px] font-bold text-foreground">Recommend practice videos</div>
-            <div className="mb-4 text-xs text-muted-foreground">Pick videos from the General Practice Videos library. Students assigned to this drive see them as targeted preparation alongside the general library.</div>
+            <div className="mb-4 text-xs text-muted-foreground">Pick videos from the Training Resources Library. Students assigned to this drive see them as targeted preparation alongside the general library.</div>
             <div className="flex max-w-[820px] flex-col gap-[18px]">
               <div className="flex flex-wrap items-center gap-2.5">
                 <div className="relative min-w-[220px] max-w-[340px] flex-1">

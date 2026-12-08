@@ -32,9 +32,9 @@ export interface NavItem {
 export const TPO_NAV: NavItem[] = [
   { label: "Dashboard", to: "/dashboard", icon: LayoutGrid, module: "pr_readiness" },
   { label: "Drives", to: "/drives", icon: Briefcase, module: "pr_drive_tests" },
-  { label: "Question Banks", to: "/content", icon: Library, module: "pr_question_banks" },
-  { label: "General Practice Videos", to: "/videos", icon: PlayCircle, module: "pr_practice_videos" },
   { label: "Mock Interviews", to: "/mock", icon: Mic, module: "pr_mock_interviews" },
+  { label: "Question Banks", to: "/content", icon: Library, module: "pr_question_banks" },
+  { label: "Training Resources Library", to: "/videos", icon: PlayCircle, module: "pr_practice_videos" },
   { label: "Students", to: "/students", icon: Users, module: "students" },
   { label: "Notifications & Nudges", to: "/nudges", icon: Bell, module: "pr_nudges" },
   { label: "Reports & Exports", to: "/reports", icon: Download, module: "pr_readiness" },

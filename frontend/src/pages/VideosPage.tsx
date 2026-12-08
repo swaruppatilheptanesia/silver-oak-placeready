@@ -143,7 +143,7 @@ export default function VideosPage() {
     <PageContainer className="max-w-[1200px] pb-14">
       <div className="mb-[22px] flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="font-serif text-[27px] font-semibold leading-tight text-foreground">General Practice Videos</h1>
+          <h1 className="font-serif text-[27px] font-semibold leading-tight text-foreground">Training Resources Library</h1>
           <p className="mt-[7px] max-w-[600px] text-sm leading-relaxed text-muted-foreground">
             Curate learning videos by category and sub-category for self-practice, and recommend them to specific drives.
           </p>
