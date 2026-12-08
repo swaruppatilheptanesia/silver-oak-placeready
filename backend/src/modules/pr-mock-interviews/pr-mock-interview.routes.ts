@@ -8,6 +8,7 @@ import {
   updateInterviewSchema,
   commentSchema,
   reviewSchema,
+  listInterviewsSchema,
   idParamSchema,
   sessionParamSchema,
   sessionCommentParamSchema,
@@ -33,7 +34,7 @@ router.delete('/sessions/:sid/comments/:cid', staff, requirePermission('pr_mock_
 router.post('/sessions/:sid/review', staff, requirePermission('pr_mock_interviews', 'approve'), validate(sessionParamSchema, 'params'), validate(reviewSchema), ctrl.review);
 
 // --- Staff: authoring ------------------------------------------------------
-router.get('/', staff, requirePermission('pr_mock_interviews', 'view'), ctrl.list);
+router.get('/', staff, requirePermission('pr_mock_interviews', 'view'), validate(listInterviewsSchema, 'query'), ctrl.list);
 router.post('/', staff, requirePermission('pr_mock_interviews', 'create'), validate(createInterviewSchema), ctrl.create);
 router.put('/:id', staff, requirePermission('pr_mock_interviews', 'edit'), validate(idParamSchema, 'params'), validate(updateInterviewSchema), ctrl.update);
 router.get('/:id/sessions', staff, requirePermission('pr_mock_interviews', 'view'), validate(idParamSchema, 'params'), ctrl.sessions);

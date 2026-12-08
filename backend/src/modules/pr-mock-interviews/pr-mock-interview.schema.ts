@@ -4,6 +4,8 @@ import { z } from 'zod';
 export const createInterviewSchema = z
   .object({
     name: z.string().trim().min(1).max(200),
+    // SR 54: practice (students take it from Practice) | communication (added to a drive as a stage).
+    type: z.enum(['practice', 'communication']).default('practice'),
     drive_id: z.string().trim().max(120).optional(),
     sou_event_id: z.string().trim().max(120).optional(),
     module_key: z.string().trim().max(60).optional(),
@@ -21,6 +23,10 @@ export const updateInterviewSchema = z.object({
   status: z.enum(['Draft', 'Published', 'Closed']).optional(),
   time_limit_sec: z.coerce.number().int().min(15).max(600).optional(),
   module_key: z.string().trim().max(60).optional(),
+});
+
+export const listInterviewsSchema = z.object({
+  type: z.enum(['practice', 'communication']).optional(),
 });
 
 export const commentSchema = z.object({
@@ -42,6 +48,7 @@ export const idParamSchema = z.object({ id: z.string().trim().min(1) });
 export const sessionParamSchema = z.object({ sid: z.string().trim().min(1) });
 export const sessionCommentParamSchema = z.object({ sid: z.string().trim().min(1), cid: z.string().trim().min(1) });
 
+export type ListInterviewsInput = z.infer<typeof listInterviewsSchema>;
 export type CreateInterviewInput = z.infer<typeof createInterviewSchema>;
 export type UpdateInterviewInput = z.infer<typeof updateInterviewSchema>;
 export type CommentInput = z.infer<typeof commentSchema>;

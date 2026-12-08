@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
-import { AppError, AuthorizationError, BusinessRuleError, NotFoundError } from '../../shared/errors';
+import { AppError, AuthorizationError, BusinessRuleError, ConflictError, NotFoundError } from '../../shared/errors';
 import { writeAudit } from '../../shared/utils/audit';
 import { paginate, buildPrismaQuery } from '../../shared/utils/pagination';
 import { souGetEvent, souGetPosting, souGetAdminStudent } from '../../shared/utils/sou-client';
@@ -19,6 +19,7 @@ import {
 import { env } from '../../config/env';
 import { buildStudentStages, loadLatestResets, loadUnlocks, needsManualUnlock, normalizeScoreRule } from './stage-lock';
 import { driveReadinessMap } from './my-drive-report';
+import { pillarFor } from '../pr-readiness/pr-readiness.service';
 import { applyManualGrades, attemptsAllowed, reopenManualGrades, violationLog, type CodeRunResults, type ProctorViolation } from '../pr-assessments/pr-assessment.service';
 import { notifyStudents } from '../pr-notifications/pr-notifications.service';
 import { languageOptions } from '../../shared/interview-languages';
@@ -189,23 +190,149 @@ function assertNoShortfall(issues: SupplyIssue[]) {
   );
 }
 
+/**
+ * SR 54: a TPO Communication Practice stage always scores into the Communication readiness pillar, which is
+ * decided by the stage key's text — so its key is prefixed when the test name alone wouldn't match.
+ */
+export function mockStageKey(key: string): string {
+  const k = key.trim();
+  return pillarFor(k).key === 'communication' ? k : `Communication · ${k}`.slice(0, 60).trim();
+}
+
+/** Builder modules with their final stage keys (mock stages normalized by mockStageKey). */
+function normalizeModules(modules: BuilderModuleInput[]): BuilderModuleInput[] {
+  return modules.map((m) => (m.kind === 'mock' ? { ...m, key: mockStageKey(m.key) } : m));
+}
+
+/**
+ * SR 54: check the communication tests picked for mock stages — each must be this tenant's, of type
+ * communication, not closed and not a stage of another drive. Publishing also needs every mock stage to have
+ * a test, and each test to be published (students can't start a draft test).
+ * @throws BusinessRuleError PR_MOCK_STAGE_NO_TEST / PR_MOCK_NOT_FOUND / PR_MOCK_NOT_COMMUNICATION / PR_MOCK_CLOSED / PR_MOCK_NOT_PUBLISHED
+ * @throws ConflictError PR_MOCK_ALREADY_LINKED
+ */
+async function assertMockModules(tenantId: string, driveId: string | null, modules: BuilderModuleInput[], publish: boolean) {
+  const mocks = modules.filter((m) => m.kind === 'mock');
+  if (!mocks.length) return;
+  if (publish) {
+    const missing = mocks.find((m) => m.enabled && !m.mock_interview_id);
+    if (missing) throw new BusinessRuleError(`Pick a TPO Communication Practice test for "${missing.key}" before publishing.`, 'PR_MOCK_STAGE_NO_TEST');
+  }
+  const ids = mocks.map((m) => m.mock_interview_id).filter((x): x is string => !!x);
+  if (new Set(ids).size !== ids.length) throw new BusinessRuleError('A communication test can be added only once per drive.', 'PR_MOCK_DUPLICATE');
+  if (!ids.length) return;
+  const tests = await prisma.prMockInterview.findMany({
+    where: { tenant_id: tenantId, id: { in: ids } },
+    select: { id: true, name: true, type: true, status: true, drive_id: true },
+  });
+  const byId = new Map(tests.map((t) => [t.id, t]));
+  const otherDriveIds = [...new Set(tests.map((t) => t.drive_id).filter((d): d is string => !!d && d !== driveId))];
+  // A link to a drive that no longer has the test as a stage is stale — it doesn't block reuse.
+  const liveLinks = otherDriveIds.length
+    ? await prisma.prDriveModule.findMany({
+        where: { tenant_id: tenantId, drive_id: { in: otherDriveIds }, kind: 'mock', mock_interview_id: { in: ids } },
+        select: { mock_interview_id: true, drive: { select: { name: true } } },
+      })
+    : [];
+  for (const id of ids) {
+    const t = byId.get(id);
+    if (!t) throw new BusinessRuleError('A selected communication test no longer exists.', 'PR_MOCK_NOT_FOUND');
+    if (t.type !== 'communication') throw new BusinessRuleError(`"${t.name}" is a practice interview, not a TPO Communication Practice test.`, 'PR_MOCK_NOT_COMMUNICATION');
+    if (t.status === 'Closed') throw new BusinessRuleError(`"${t.name}" is closed — reopen it or pick another test.`, 'PR_MOCK_CLOSED');
+    if (publish && t.status !== 'Published') throw new BusinessRuleError(`Publish the communication test "${t.name}" (Mock Interviews) before publishing the drive.`, 'PR_MOCK_NOT_PUBLISHED');
+    const taken = liveLinks.find((l) => l.mock_interview_id === id);
+    if (taken) throw new ConflictError(`"${t.name}" is already a stage of the drive "${taken.drive.name}".`, 'PR_MOCK_ALREADY_LINKED');
+  }
+}
+
+/**
+ * SR 54: point each mock stage's communication test at this drive (drive_id + module_key = the stage key,
+ * so reviews write the right stage result) and release tests this drive no longer uses.
+ */
+async function syncMockLinks(tenantId: string, driveId: string, souEventId: string | null) {
+  const mocks = await prisma.prDriveModule.findMany({
+    where: { tenant_id: tenantId, drive_id: driveId, kind: 'mock', mock_interview_id: { not: null } },
+    select: { key: true, mock_interview_id: true },
+  });
+  const keep = mocks.map((m) => m.mock_interview_id as string);
+  await prisma.$transaction([
+    prisma.prMockInterview.updateMany({
+      where: { tenant_id: tenantId, drive_id: driveId, type: 'communication', ...(keep.length ? { id: { notIn: keep } } : {}) },
+      data: { drive_id: null, sou_event_id: null },
+    }),
+    ...mocks.map((m) =>
+      prisma.prMockInterview.updateMany({
+        where: { tenant_id: tenantId, id: m.mock_interview_id as string, type: 'communication' },
+        data: { drive_id: driveId, module_key: m.key, sou_event_id: souEventId },
+      }),
+    ),
+  ]);
+}
+
+/**
+ * SR 54: id → the communication test behind mock stages (name, status, question count, per-question time)
+ * plus, when a student is given, that student's session.
+ */
+async function loadMockTests(tenantId: string, ids: (string | null | undefined)[], studentId?: string) {
+  const unique = [...new Set(ids.filter((x): x is string => !!x))];
+  if (!unique.length) return new Map<string, MockStageInfo>();
+  const tests = await prisma.prMockInterview.findMany({
+    where: { tenant_id: tenantId, id: { in: unique } },
+    select: {
+      id: true,
+      name: true,
+      status: true,
+      time_limit_sec: true,
+      _count: { select: { questions: true } },
+      ...(studentId ? { sessions: { where: { student_id: studentId }, select: { id: true, status: true, overall_score: true }, take: 1 } } : {}),
+    },
+  });
+  return new Map<string, MockStageInfo>(
+    tests.map((t) => {
+      const mine = (t as { sessions?: { id: string; status: string; overall_score: number | null }[] }).sessions?.[0];
+      return [
+        t.id,
+        {
+          id: t.id,
+          name: t.name,
+          status: t.status,
+          question_count: t._count.questions,
+          time_limit_sec: t.time_limit_sec,
+          // Students see their score only once reviewed (mirrors getMySession).
+          session: mine ? { id: mine.id, status: mine.status, overall_score: mine.status === 'reviewed' ? mine.overall_score : null } : null,
+        },
+      ];
+    }),
+  );
+}
+type MockStageInfo = {
+  id: string;
+  name: string;
+  status: string;
+  question_count: number;
+  time_limit_sec: number;
+  session: { id: string; status: string; overall_score: number | null } | null;
+};
+
 /** Map builder module input → PrDriveModule create data (drive_id supplied by caller). */
 function moduleCreateData(tenantId: string, driveId: string, m: BuilderModuleInput, index: number) {
   const sources = builderBankSources(m);
+  const mock = m.kind === 'mock';
   return {
     tenant_id: tenantId,
     drive_id: driveId,
-    key: m.key,
+    key: mock ? mockStageKey(m.key) : m.key,
     kind: m.kind,
     enabled: m.enabled,
     is_gate: m.is_gate,
     gate_threshold: m.gate_threshold,
     // Legacy mirrors of bank_sources: first bank + total question count.
     num_questions: sources.length ? sources.reduce((n, s) => n + s.num_questions, 0) : m.num_questions ?? null,
-    time_min: m.time_min ?? null,
+    time_min: mock ? null : m.time_min ?? null,
     bank_id: sources[0]?.bank_id ?? null,
     bank_sources: sources as unknown as Prisma.InputJsonValue,
-    attempts: m.attempts ?? null,
+    // A communication test is one recorded session per student — no attempt budget.
+    attempts: mock ? null : m.attempts ?? null,
     mix_easy: m.mix?.easy ?? null,
     mix_medium: m.mix?.medium ?? null,
     mix_hard: m.mix?.hard ?? null,
@@ -216,6 +343,7 @@ function moduleCreateData(tenantId: string, driveId: string, m: BuilderModuleInp
     max_violations: m.max_violations,
     sort_order: m.sort_order ?? index,
     test_type_id: m.test_type_id ?? null,
+    mock_interview_id: mock ? m.mock_interview_id ?? null : null,
   };
 }
 
@@ -293,8 +421,10 @@ export async function listDrives(tenantId: string, query: QueryDrivesInput) {
  * @throws BusinessRuleError PR_DRIVE_MIX_INVALID when an auto module's mix does not sum to 100
  * @returns the created drive detail (see getDrive)
  */
-export async function createDrive(tenantId: string, userId: string, data: CreateDriveInput) {
+export async function createDrive(tenantId: string, userId: string, input: CreateDriveInput) {
+  const data = { ...input, modules: normalizeModules(input.modules) };
   assertMixValid(data.modules);
+  await assertMockModules(tenantId, null, data.modules, data.publish);
   const supplyIssues = (await checkSupply(tenantId, data.modules)).issues;
   if (data.publish) assertNoShortfall(supplyIssues);
 
@@ -363,6 +493,7 @@ export async function createDrive(tenantId: string, userId: string, data: Create
 
     return drive;
   });
+  if (data.modules.some((m) => m.kind === 'mock')) await syncMockLinks(tenantId, created.id, created.sou_event_id);
 
   // Batch J: a drive published at create time tells its audience (best-effort, never blocks the save).
   if (data.publish) {
@@ -401,13 +532,20 @@ export async function getDrive(id: string, tenantId: string) {
     bankIdsWithCode(tenantId, drive.modules.flatMap((m) => moduleBankSources(m).map((x) => x.bank_id))),
     paperIdsWithCode([...paperByModule.values()]),
   ]);
-  const { stages, gates } = stagesAndGates(drive.modules);
+  const mockTests = await loadMockTests(tenantId, drive.modules.map((m) => m.mock_interview_id));
   return {
     ...mapDriveListItem(drive, registered),
     jd: drive.jd,
     modules: [...drive.modules]
       .sort((a, b) => a.sort_order - b.sort_order)
-      .map((m) => ({ ...m, web_only: moduleWebOnly(m, paperByModule.get(m.key), codePapers, codeBanks) })),
+      .map((m) => {
+        const t = m.mock_interview_id ? mockTests.get(m.mock_interview_id) : undefined;
+        return {
+          ...m,
+          web_only: moduleWebOnly(m, paperByModule.get(m.key), codePapers, codeBanks),
+          mock_interview: t ? { id: t.id, name: t.name, status: t.status, question_count: t.question_count, time_limit_sec: t.time_limit_sec } : null,
+        };
+      }),
     video_ids: videos.map((v) => v.video_id),
   };
 }
@@ -420,12 +558,16 @@ export async function getDrive(id: string, tenantId: string) {
  * @throws BusinessRuleError PR_DRIVE_LOCKED when the drive is no longer a Draft
  * @throws BusinessRuleError PR_DRIVE_MIX_INVALID
  */
-export async function updateDrive(id: string, tenantId: string, data: UpdateDriveInput) {
+export async function updateDrive(id: string, tenantId: string, input: UpdateDriveInput) {
   const drive = await requireDrive(id, tenantId);
   if (drive.status !== 'Draft') {
     throw new BusinessRuleError('This drive is published and can no longer be edited', 'PR_DRIVE_LOCKED');
   }
-  if (data.modules) assertMixValid(data.modules);
+  const data = input.modules ? { ...input, modules: normalizeModules(input.modules) } : input;
+  if (data.modules) {
+    assertMixValid(data.modules);
+    await assertMockModules(tenantId, id, data.modules, false);
+  }
   // Drafts only (published drives are locked above) — the shortfall is reported, not enforced.
   const supplyIssues = data.modules ? (await checkSupply(tenantId, data.modules)).issues : [];
 
@@ -463,6 +605,8 @@ export async function updateDrive(id: string, tenantId: string, data: UpdateDriv
       }
     }
   });
+  // SR 54: re-link the communication tests (also when only the campus drive changed).
+  if (data.modules || data.sou_event_id !== undefined) await syncMockLinks(tenantId, id, nextEventId ?? null);
 
   return { ...(await getDrive(id, tenantId)), supply_warnings: supplyIssues };
 }
@@ -529,6 +673,8 @@ export async function duplicateDrive(id: string, tenantId: string, userId: strin
           max_violations: m.max_violations,
           sort_order: m.sort_order,
           test_type_id: m.test_type_id,
+          // SR 54: a communication test belongs to one drive — the copy's mock stages need a new test.
+          mock_interview_id: null,
         })),
       });
     }
@@ -876,6 +1022,7 @@ export async function resetAttempts(
   const m = drive.modules.find((x) => x.key === stageKey);
   if (!m) throw new NotFoundError('Stage', 'PR_STAGE_NOT_FOUND');
   if (m.kind === 'manual') throw new BusinessRuleError('This stage is scored manually and has no attempts.', 'PR_STAGE_NO_ATTEMPTS');
+  if (m.kind === 'mock') throw new BusinessRuleError('A communication test is one recorded session per student and has no attempts.', 'PR_STAGE_NO_ATTEMPTS');
   if (m.kind === 'ai' && !canManageAiRounds(actor.role)) {
     throw new AuthorizationError('Only the Super Admin can reset AI round attempts.', 'PR_AI_UNLOCK_HEAD_ONLY');
   }
@@ -1028,7 +1175,7 @@ export async function getStudentAttempts(id: string, studentId: string, tenantId
         kind: m.kind,
         manual_unlock: needsManualUnlock(m),
         score_rule: normalizeScoreRule(m.score_rule),
-        attempts_allowed: m.kind === 'manual' ? null : attemptsAllowed(m.attempts),
+        attempts_allowed: m.kind === 'manual' || m.kind === 'mock' ? null : attemptsAllowed(m.attempts),
         attempts_used: rows.filter((r) => r.counted).length,
         max_violations: m.kind === 'auto' ? m.max_violations : null,
         status: result?.status ?? 'notStarted',
@@ -1599,6 +1746,7 @@ export async function getMyDrives(tenantId: string, studentId: string) {
     paperIdsWithCode([...paperByDriveModule.values()]),
   ]);
   const webUrl = env.studentWebUrl || null;
+  const mockTests = await loadMockTests(tenantId, drives.flatMap((d) => d.modules.map((m) => m.mock_interview_id)), studentId);
 
   return {
     data: drives.map((d) => {
@@ -1618,6 +1766,7 @@ export async function getMyDrives(tenantId: string, studentId: string) {
             ...s,
             web_only: m ? moduleWebOnly(m, paperByDriveModule.get(`${d.id}:${s.key}`), codePapers, codeBanks) : false,
             web_url: webUrl,
+            mock_interview: m?.mock_interview_id ? mockTests.get(m.mock_interview_id) ?? null : null,
           };
         }),
         cleared_count: built.cleared,
@@ -1723,12 +1872,15 @@ export async function getMyDriveDetail(id: string, tenantId: string, studentId: 
     const reset = latestResets.get(stageKey);
     return !reset || at > reset;
   };
+  const mockTests = await loadMockTests(tenantId, drive.modules.map((m) => m.mock_interview_id), studentId);
   const stages = built.stages.map((s0) => {
     const m0 = moduleByKey.get(s0.key);
     const s = {
       ...s0,
       web_only: m0 ? moduleWebOnly(m0, s0.assessment_id, codePapers, codeBanks) : false,
       web_url: webUrl,
+      // SR 54: a TPO Communication Practice stage launches its recorded interview (one session per student).
+      mock_interview: m0?.mock_interview_id ? mockTests.get(m0.mock_interview_id) ?? null : null,
     };
     if (s.kind !== 'ai') {
       if (!s.assessment_id) return s;

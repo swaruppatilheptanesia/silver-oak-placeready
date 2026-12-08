@@ -82,7 +82,7 @@ router.get(
   ctrl.getStudentsMatrix,
 );
 // Stage unlocks (manual-unlock stages incl. every AI round; letting students past a gate) + attempt
-// resets. AI rounds are additionally TPO-Head-only (checked in the service — pr_overrides:approve).
+// resets. AI rounds are Super-Admin-only (checked in the service, SR 48).
 router.post(
   '/:id/students/unlock',
   staff,

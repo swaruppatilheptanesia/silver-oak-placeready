@@ -7,10 +7,10 @@ import { PageContainer } from "@/components/pr/kit";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
   mockService,
-  driveService,
   questionBankService,
   prMediaSrc,
   type MockInterview,
+  type MockInterviewType,
   type MockSessionAnswer,
 } from "@/services/placereadyService";
 import { cn } from "@/lib/utils";
@@ -45,37 +45,70 @@ function sessionTone(status: string): string {
 }
 
 export default function MockPage() {
-  // ?tab=reviews opens the Reviews tab (notification deep link, Batch J).
-  const [searchParams] = useSearchParams();
-  const [tab, setTab] = useState<"pi" | "reviews">(searchParams.get("tab") === "reviews" ? "reviews" : "pi");
+  // SR 54: two tabs — Practice Interviews and TPO Communication Practice; each test has its own Review list.
+  // ?tab=communication opens the second tab; ?session=<id> opens one session (notification deep link).
+  // The old ?tab=reviews link falls back to the first tab.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [tab, setTab] = useState<MockInterviewType>(searchParams.get("tab") === "communication" ? "communication" : "practice");
+  const deepSession = searchParams.get("session");
   useEffect(() => {
-    if (searchParams.get("tab") === "reviews") setTab("reviews");
+    if (searchParams.get("tab") === "communication") setTab("communication");
   }, [searchParams]);
-  const tabBtn = (k: "pi" | "reviews", l: string) => (
+  const tabBtn = (k: MockInterviewType, l: string) => (
     <button onClick={() => setTab(k)} className={cn("border-b-2 px-3 pb-2.5 pt-1 text-[13px] font-semibold", tab === k ? "border-primary text-foreground" : "border-transparent text-muted-foreground")}>{l}</button>
   );
+  const closeDeepSession = () => {
+    const next = new URLSearchParams(searchParams);
+    next.delete("session");
+    setSearchParams(next, { replace: true });
+  };
 
   return (
     <PageContainer className="max-w-[1200px] pb-14">
       <div className="mb-[22px]">
         <h1 className="font-serif text-[27px] font-semibold leading-tight text-foreground">Mock Interviews</h1>
-        <p className="mt-[7px] max-w-[620px] text-sm leading-relaxed text-muted-foreground">Author practice interviews for a drive — students record one video answer per question in the app — then review each answer and rate the session.</p>
+        <p className="mt-[7px] max-w-[660px] text-sm leading-relaxed text-muted-foreground">Students record one video answer per question in the app; staff then review each answer and rate the session. Practice interviews are open practice; TPO Communication Practice tests run as a stage of a drive.</p>
       </div>
-      <div className="mb-5 flex gap-1 border-b border-border">{tabBtn("pi", "Practice interviews")}{tabBtn("reviews", "Reviews")}</div>
-      {tab === "pi" ? <PracticeInterviewsTab /> : <ReviewsTab />}
+      {deepSession ? (
+        <SessionReview sid={deepSession} onBack={closeDeepSession} />
+      ) : (
+        <>
+          <div className="mb-5 flex gap-1 border-b border-border">{tabBtn("practice", "Practice Interviews")}{tabBtn("communication", "TPO Communication Practice")}</div>
+          <InterviewsTab key={tab} type={tab} />
+        </>
+      )}
     </PageContainer>
   );
 }
 
-/* ---------------- Practice interviews ---------------- */
+const TYPE_COPY: Record<MockInterviewType, { one: string; many: string; intro: string; create: string; empty: string }> = {
+  practice: {
+    one: "practice interview",
+    many: "practice interviews",
+    intro: "Create a practice interview from a question bank. When published, students see it in the app's Practice section and record one video answer per question.",
+    create: "Create practice interview",
+    empty: "No practice interviews yet. Create one to get started.",
+  },
+  communication: {
+    one: "communication test",
+    many: "communication tests",
+    intro: "Create a TPO Communication Practice test, publish it, then add it to a drive as a module (Drives → Modules). Students take it from the drive's stage list; your review score decides the stage (against its gate) and feeds Communication readiness.",
+    create: "Create communication test",
+    empty: "No TPO Communication Practice tests yet. Create one, then add it to a drive.",
+  },
+};
 
-function PracticeInterviewsTab() {
+/* ---------------- Interviews list (one type) ---------------- */
+
+function InterviewsTab({ type }: { type: MockInterviewType }) {
   const qc = useQueryClient();
+  const copy = TYPE_COPY[type];
   const [editing, setEditing] = useState<MockInterview | "new" | null>(null);
+  const [reviewing, setReviewing] = useState<MockInterview | null>(null);
   const [query, setQuery] = useState("");
   const [statusF, setStatusF] = useState("all");
 
-  const { data: list = [], isLoading } = useQuery({ queryKey: ["pr", "mock-interviews"], queryFn: () => mockService.listInterviews() });
+  const { data: list = [], isLoading } = useQuery({ queryKey: ["pr", "mock-interviews", type], queryFn: () => mockService.listInterviews(type) });
 
   const publishMut = useMutation({
     mutationFn: ({ id, status }: { id: string; status: "Published" | "Closed" }) => mockService.updateInterview(id, { status }),
@@ -85,45 +118,61 @@ function PracticeInterviewsTab() {
 
   const filtered = list.filter((p) => {
     const q = query.trim().toLowerCase();
-    if (q && !`${p.name} ${p.module_key}`.toLowerCase().includes(q)) return false;
+    if (q && !`${p.name} ${p.module_key} ${p.drive?.name ?? ""} ${p.drive?.company ?? ""}`.toLowerCase().includes(q)) return false;
     if (statusF !== "all" && p.status !== statusF) return false;
     return true;
   });
   const listPg = usePagination(20, [query.trim(), statusF]);
+  const awaiting = list.reduce((n, i) => n + i.submitted_count, 0);
+  const reviewed = list.reduce((n, i) => n + i.reviewed_count, 0);
 
-  if (editing) return <PiBuilder existing={editing === "new" ? null : editing} onDone={() => setEditing(null)} />;
+  if (editing) return <PiBuilder type={type} existing={editing === "new" ? null : editing} onDone={() => setEditing(null)} />;
+  if (reviewing) return <TestSubmissions interview={reviewing} onBack={() => setReviewing(null)} />;
 
   return (
     <>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="max-w-[560px] text-[12.5px] leading-relaxed text-muted-foreground">Create a practice interview from a question bank. When published, eligible students see it in the app and record one video answer per question. Drive-linked interviews feed the student's readiness once reviewed.</div>
-        <button onClick={() => setEditing("new")} className="flex h-[42px] items-center gap-[7px] rounded-[11px] bg-primary px-[18px] text-[13.5px] font-semibold text-primary-foreground shadow-sm"><Plus size={16} /> Create practice interview</button>
+        <div className="max-w-[600px] text-[12.5px] leading-relaxed text-muted-foreground">{copy.intro}</div>
+        <button onClick={() => setEditing("new")} className="flex h-[42px] items-center gap-[7px] rounded-[11px] bg-primary px-[18px] text-[13.5px] font-semibold text-primary-foreground shadow-sm"><Plus size={16} /> {copy.create}</button>
       </div>
       <div className="mb-3.5 flex flex-wrap items-center gap-2.5">
         <div className="relative min-w-[240px] max-w-[380px] flex-1">
           <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search interview name…" className="h-10 w-full rounded-[11px] border-[1.5px] border-input bg-card pl-[38px] pr-3.5 text-[13px] text-foreground outline-none" />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={type === "communication" ? "Search test or drive…" : "Search interview name…"} className="h-10 w-full rounded-[11px] border-[1.5px] border-input bg-card pl-[38px] pr-3.5 text-[13px] text-foreground outline-none" />
         </div>
         <select value={statusF} onChange={(e) => setStatusF(e.target.value)} className={selectCls}><option value="all">All statuses</option><option>Published</option><option>Draft</option><option>Closed</option></select>
+        <span className="ml-auto text-[12px] text-muted-foreground">
+          <strong className="font-mono text-[14px] text-[hsl(var(--chart-3))]">{awaiting}</strong> awaiting review · <strong className="font-mono text-[14px] text-primary">{reviewed}</strong> reviewed
+        </span>
       </div>
       {isLoading ? (
-        <div className="rounded-[13px] border border-border bg-card p-9 text-center text-[13px] text-muted-foreground">Loading interviews…</div>
+        <div className="rounded-[13px] border border-border bg-card p-9 text-center text-[13px] text-muted-foreground">Loading…</div>
       ) : filtered.length === 0 ? (
-        <div className="rounded-[13px] border border-dashed border-border bg-card p-9 text-center text-[13px] text-muted-foreground">No practice interviews yet. Create one to get started.</div>
+        <div className="rounded-[13px] border border-dashed border-border bg-card p-9 text-center text-[13px] text-muted-foreground">{list.length ? "Nothing matches the search." : copy.empty}</div>
       ) : (
         <div className="flex flex-col gap-2.5">
           {listPg.slice(filtered).map((p) => (
             <div key={p.id} className="flex flex-wrap items-center gap-4 rounded-[13px] border border-border bg-card px-[18px] py-4">
               <span className="flex h-[42px] w-[42px] flex-none items-center justify-center rounded-[11px] bg-[hsl(var(--secondary)/0.12)] text-secondary"><Mic size={18} /></span>
               <div className="min-w-[220px] flex-1">
-                <div className="flex flex-wrap items-center gap-2"><span className="text-sm font-bold text-foreground">{p.name}</span><span className={cn("rounded-full px-2.5 py-[3px] text-[11px] font-semibold", piStatusPill(p.status))}>{p.status}</span>{!p.drive_id && <span className="rounded-full bg-[hsl(var(--muted)/0.4)] px-2.5 py-[3px] text-[11px] font-semibold text-muted-foreground">Standalone</span>}</div>
-                <div className="mt-1 text-xs text-muted-foreground">{p.question_count} question{p.question_count === 1 ? "" : "s"} · {Math.round(p.time_limit_sec / 60)} min each{p.drive_id ? " · drive-linked" : ""}</div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-bold text-foreground">{p.name}</span>
+                  <span className={cn("rounded-full px-2.5 py-[3px] text-[11px] font-semibold", piStatusPill(p.status))}>{p.status}</span>
+                  {type === "practice" && p.drive_id && <span className="rounded-full bg-[hsl(var(--muted)/0.4)] px-2.5 py-[3px] text-[11px] font-semibold text-muted-foreground">Drive-linked (legacy)</span>}
+                </div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  {p.question_count} question{p.question_count === 1 ? "" : "s"} · {Math.round(p.time_limit_sec / 60)} min each
+                  {type === "communication" && (
+                    <span className="mt-0.5 block">{p.drive ? <>Drive: <span className="font-semibold text-foreground">{p.drive.name}</span>{p.drive.company ? ` · ${p.drive.company}` : ""}</> : "Not added to a drive yet"}</span>
+                  )}
+                </div>
               </div>
               <div className="flex gap-[18px] text-xs text-muted-foreground">
-                <span><strong className="font-mono text-[15px] text-foreground">{p.submitted_count}</strong> submitted</span>
+                <span><strong className="font-mono text-[15px] text-foreground">{p.submitted_count}</strong> to review</span>
                 <span><strong className="font-mono text-[15px] text-foreground">{p.reviewed_count}</strong> reviewed</span>
               </div>
               <div className="flex gap-2">
+                <button onClick={() => setReviewing(p)} className="h-9 rounded-[9px] bg-primary px-3.5 text-[12.5px] font-semibold text-primary-foreground">Review{p.submitted_count > 0 ? ` (${p.submitted_count})` : ""}</button>
                 <button onClick={() => setEditing(p)} className="h-9 rounded-[9px] border border-border bg-card px-3.5 text-[12.5px] font-semibold text-foreground">Edit</button>
                 <button
                   disabled={publishMut.isPending}
@@ -135,21 +184,21 @@ function PracticeInterviewsTab() {
           ))}
         </div>
       )}
-      <Pager page={listPg.page} total={filtered.length} pageSize={listPg.pageSize} onPage={listPg.setPage} onPageSize={listPg.setPageSize} noun="practice interviews" />
+      <Pager page={listPg.page} total={filtered.length} pageSize={listPg.pageSize} onPage={listPg.setPage} onPageSize={listPg.setPageSize} noun={copy.many} />
     </>
   );
 }
 
-function PiBuilder({ existing, onDone }: { existing: MockInterview | null; onDone: () => void }) {
+function PiBuilder({ type: initialType, existing, onDone }: { type: MockInterviewType; existing: MockInterview | null; onDone: () => void }) {
   const qc = useQueryClient();
   const [name, setName] = useState(existing?.name ?? "");
-  const [driveId, setDriveId] = useState(existing?.drive_id ?? "");
+  // SR 54: the type is chosen when the test is created (fixed afterwards).
+  const [type, setType] = useState<MockInterviewType>(existing?.type ?? initialType);
   const [bankId, setBankId] = useState("");
   const [numQ, setNumQ] = useState(3);
   const [limit, setLimit] = useState(String(existing?.time_limit_sec ?? 120));
+  const copy = TYPE_COPY[type];
 
-  const { data: drivesPage } = useQuery({ queryKey: ["pr", "drives", "all-for-mock"], queryFn: () => driveService.list({ limit: 100 }) });
-  const drives = drivesPage?.data ?? [];
   const { data: banks = [] } = useQuery({ queryKey: ["pr", "mock-banks"], queryFn: () => questionBankService.listBanks(), enabled: !existing });
   const bank = banks.find((b) => b.id === bankId);
 
@@ -161,7 +210,7 @@ function PiBuilder({ existing, onDone }: { existing: MockInterview | null; onDon
     mutationFn: async (publish: boolean) => {
       const res = await mockService.createInterview({
         name: name.trim(),
-        drive_id: driveId || undefined,
+        type,
         bank_id: bankId || undefined,
         num_questions: numQ,
         time_limit_sec: Number(limit),
@@ -169,7 +218,7 @@ function PiBuilder({ existing, onDone }: { existing: MockInterview | null; onDon
       if (publish) await mockService.updateInterview(res.id, { status: "Published" });
       return res;
     },
-    onSuccess: (_r, publish) => { toast.success(publish ? "Interview published" : "Draft saved"); invalidate(); onDone(); },
+    onSuccess: (_r, publish) => { toast.success(publish ? "Published" : "Draft saved"); invalidate(); onDone(); },
     onError: (e: Error) => toast.error(e.message),
   });
 
@@ -181,26 +230,31 @@ function PiBuilder({ existing, onDone }: { existing: MockInterview | null; onDon
 
   const canSave = name.trim().length > 0 && (existing ? true : !!bankId && numQ > 0);
   const maxQ = bank?.questions_count ?? 50;
+  const typeOption = (k: MockInterviewType, title: string, desc: string) => (
+    <label className={cn("flex flex-1 cursor-pointer gap-2.5 rounded-[11px] border p-3.5", type === k ? "border-primary bg-[hsl(var(--primary)/0.06)]" : "border-border bg-card")}>
+      <input type="radio" name="mock-type" checked={type === k} onChange={() => setType(k)} className="mt-0.5 accent-[hsl(var(--primary))]" />
+      <span><span className="block text-[13px] font-semibold text-foreground">{title}</span><span className="mt-0.5 block text-[11.5px] leading-snug text-muted-foreground">{desc}</span></span>
+    </label>
+  );
 
   return (
     <>
-      <button onClick={onDone} className="mb-3.5 flex items-center gap-1.5 py-1 text-[13px] text-muted-foreground"><ArrowLeft size={15} /> All practice interviews</button>
+      <button onClick={onDone} className="mb-3.5 flex items-center gap-1.5 py-1 text-[13px] text-muted-foreground"><ArrowLeft size={15} /> All {copy.many}</button>
       <div className="flex max-w-[820px] flex-col gap-4">
         <div className="rounded-[var(--radius)] border border-border bg-card p-5 shadow-sm">
-          <div className="mb-3.5 text-[15px] font-bold text-foreground">{existing ? "Edit practice interview" : "New practice interview"}</div>
-          <label className="flex flex-col gap-1.5"><span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Interview name</span>
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. TCS Digital — HR practice round" className={cn(inputCls, "w-full")} /></label>
+          <div className="mb-3.5 text-[15px] font-bold text-foreground">{existing ? `Edit ${copy.one}` : `New ${copy.one}`}</div>
+          <label className="flex flex-col gap-1.5"><span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Name</span>
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder={type === "communication" ? "e.g. TCS Digital — communication round" : "e.g. HR practice round"} className={cn(inputCls, "w-full")} /></label>
         </div>
 
         {!existing && (
           <>
             <div className="rounded-[var(--radius)] border border-border bg-card p-5 shadow-sm">
-              <div className="text-[13.5px] font-bold text-foreground">1 · Drive <span className="font-normal text-muted-foreground">(optional)</span></div>
-              <div className="mb-3 mt-1 text-xs text-muted-foreground">Link a drive so a reviewed session feeds that student's readiness (Communication). Leave blank for standalone practice.</div>
-              <select value={driveId} onChange={(e) => setDriveId(e.target.value)} className={cn(inputCls, "w-full max-w-[520px]")}>
-                <option value="">No drive (standalone practice)</option>
-                {drives.map((d) => <option key={d.id} value={d.id}>{d.name} · {d.company}</option>)}
-              </select>
+              <div className="mb-3 text-[13.5px] font-bold text-foreground">1 · Type</div>
+              <div className="flex flex-wrap gap-3">
+                {typeOption("practice", "Practice", "Open practice in the app's Practice section. The rating doesn't change readiness.")}
+                {typeOption("communication", "TPO Communication Practice", "Added to a drive as a module. The review score decides the stage and feeds Communication readiness.")}
+              </div>
             </div>
             <div className="rounded-[var(--radius)] border border-border bg-card p-5 shadow-sm">
               <div className="mb-3 text-[13.5px] font-bold text-foreground">2 · Questions</div>
@@ -224,7 +278,7 @@ function PiBuilder({ existing, onDone }: { existing: MockInterview | null; onDon
             <div className="mb-3 text-[13.5px] font-bold text-foreground">Settings</div>
             <label className="flex max-w-[260px] flex-col gap-1.5"><span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Time limit per question</span>
               <select value={limit} onChange={(e) => setLimit(e.target.value)} className={cn(inputCls, "w-full")}>{TIME_OPTS.map((v) => <option key={v} value={v}>{+v / 60} min</option>)}</select></label>
-            <div className="mt-3 text-[12px] text-muted-foreground">Questions are fixed once created. To change them, create a new interview.</div>
+            <div className="mt-3 text-[12px] text-muted-foreground">Type and questions are fixed once created. To change them, create a new test.</div>
           </div>
         )}
 
@@ -245,29 +299,17 @@ function PiBuilder({ existing, onDone }: { existing: MockInterview | null; onDon
   );
 }
 
-/* ---------------- Reviews ---------------- */
+/* ---------------- One test's submissions (Review) ---------------- */
 
-function ReviewsTab() {
-  const [groupId, setGroupId] = useState<string | null>(null);
+function TestSubmissions({ interview, onBack }: { interview: MockInterview; onBack: () => void }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [statusF, setStatusF] = useState<"all" | "submitted" | "reviewed" | "in_progress">("all");
 
-  const { data: interviews = [] } = useQuery({ queryKey: ["pr", "mock-interviews"], queryFn: () => mockService.listInterviews() });
-  const groups = interviews.filter((p) => p.status !== "Draft");
-
-  useEffect(() => { if (!groupId && groups.length) setGroupId(groups[0].id); }, [groups, groupId]);
-
-  const submitted = interviews.reduce((n, i) => n + i.submitted_count, 0);
-  const reviewed = interviews.reduce((n, i) => n + i.reviewed_count, 0);
-  const total = interviews.reduce((n, i) => n + i.session_count, 0);
-
-  const { data: sessionList, isLoading: sessLoading } = useQuery({
-    queryKey: ["pr", "mock-sessions", groupId],
-    queryFn: () => mockService.listSessions(groupId!),
-    enabled: !!groupId,
+  const { data: sessionList, isLoading } = useQuery({
+    queryKey: ["pr", "mock-sessions", interview.id],
+    queryFn: () => mockService.listSessions(interview.id),
   });
-  const groupName = sessionList?.interview.name ?? "";
   const sessions = sessionList?.data ?? [];
 
   const statusChips = [
@@ -279,61 +321,46 @@ function ReviewsTab() {
   const rows = sessions.filter((s) =>
     (statusF === "all" || s.status === statusF) &&
     `${s.student_name} ${s.student_roll}`.toLowerCase().includes(query.trim().toLowerCase()));
-  const sessPg = usePagination(20, [groupId, statusF, query.trim()]);
+  const sessPg = usePagination(20, [statusF, query.trim()]);
 
   if (openId) return <SessionReview sid={openId} onBack={() => setOpenId(null)} />;
 
   return (
     <>
-      <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div className="rounded-[12px] border border-border bg-card p-3.5"><div className="text-[10.5px] font-bold uppercase tracking-wide text-muted-foreground">Awaiting review</div><div className="mt-1.5 font-mono text-2xl font-bold text-[hsl(var(--chart-3))]">{submitted}</div></div>
-        <div className="rounded-[12px] border border-border bg-card p-3.5"><div className="text-[10.5px] font-bold uppercase tracking-wide text-muted-foreground">Reviewed</div><div className="mt-1.5 font-mono text-2xl font-bold text-primary">{reviewed}</div></div>
-        <div className="rounded-[12px] border border-border bg-card p-3.5"><div className="text-[10.5px] font-bold uppercase tracking-wide text-muted-foreground">Sessions submitted</div><div className="mt-1.5 font-mono text-2xl font-bold text-foreground">{total}</div></div>
+      <button onClick={onBack} className="mb-3.5 flex items-center gap-1.5 py-1 text-[13px] text-muted-foreground"><ArrowLeft size={15} /> All {TYPE_COPY[interview.type ?? "practice"].many}</button>
+      <div className="mb-4 rounded-[14px] border border-border bg-card px-[18px] py-4">
+        <div className="font-serif text-[19px] font-semibold text-foreground">{interview.name}</div>
+        <div className="mt-1 text-xs text-muted-foreground">
+          Submissions · {interview.question_count} question{interview.question_count === 1 ? "" : "s"}
+          {interview.drive ? ` · drive ${interview.drive.name}${interview.drive.company ? ` (${interview.drive.company})` : ""}` : ""}
+        </div>
       </div>
-      {groups.length === 0 ? (
-        <div className="rounded-[14px] border border-dashed border-border bg-card p-10 text-center text-[13px] text-muted-foreground">Publish a practice interview first — student sessions show up here for review.</div>
+      <div className="mb-3.5 flex flex-wrap items-center gap-2.5">
+        <div className="relative min-w-[240px] max-w-[380px] flex-1">
+          <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search student or roll no." className="h-10 w-full rounded-[11px] border-[1.5px] border-input bg-card pl-[38px] pr-3.5 text-[13px] text-foreground outline-none" />
+        </div>
+        {statusChips.map((c) => (
+          <button key={c.k} onClick={() => setStatusF(c.k)} className={cn("rounded-full px-3.5 py-1.5 text-xs font-semibold", statusF === c.k ? "bg-primary text-primary-foreground" : "border border-border bg-card text-foreground")}>{c.l} · {c.n}</button>
+        ))}
+      </div>
+      {isLoading ? (
+        <div className="rounded-[14px] border border-border bg-card p-10 text-center text-[13px] text-muted-foreground">Loading submissions…</div>
+      ) : rows.length === 0 ? (
+        <div className="rounded-[14px] border border-dashed border-border bg-card p-10 text-center text-[13px] text-muted-foreground">{sessions.length ? "No submissions match the search." : "No student has started this test yet."}</div>
       ) : (
-        <div className="flex flex-wrap items-start gap-4">
-          <div className="flex max-w-[320px] flex-[1_1_250px] flex-col gap-2">
-            <div className="text-[10.5px] font-bold uppercase tracking-wide text-muted-foreground">1 · Interview</div>
-            {groups.map((g) => (
-              <button key={g.id} onClick={() => { setGroupId(g.id); setStatusF("all"); }} className={cn("rounded-[11px] border p-3.5 text-left", groupId === g.id ? "border-primary bg-[hsl(var(--primary)/0.06)]" : "border-border bg-card")}>
-                <div className="flex items-start justify-between gap-2"><span className="text-[13px] font-semibold leading-tight text-foreground">{g.name}</span>{g.submitted_count > 0 && <span className="rounded-full bg-[hsl(var(--chart-3)/0.18)] px-2 py-0.5 text-[10.5px] font-bold text-[hsl(var(--chart-3))]">{g.submitted_count}</span>}</div>
-                <div className="mt-0.5 text-[11px] text-muted-foreground">{g.session_count} started · {g.reviewed_count} reviewed</div>
-              </button>
-            ))}
-          </div>
-          <div className="min-w-0 flex-[3_1_420px]">
-            <div className="mb-2.5 text-[10.5px] font-bold uppercase tracking-wide text-muted-foreground">2 · Student · {groupName}</div>
-            <div className="relative mb-3.5 max-w-[380px]">
-              <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search student or roll no." className="h-10 w-full rounded-[11px] border-[1.5px] border-input bg-card pl-[38px] pr-3.5 text-[13px] text-foreground outline-none" />
-            </div>
-            <div className="mb-3.5 flex flex-wrap items-center gap-2">
-              {statusChips.map((c) => (
-                <button key={c.k} onClick={() => setStatusF(c.k)} className={cn("rounded-full px-3.5 py-1.5 text-xs font-semibold", statusF === c.k ? "bg-primary text-primary-foreground" : "border border-border bg-card text-foreground")}>{c.l} · {c.n}</button>
-              ))}
-            </div>
-            {sessLoading ? (
-              <div className="rounded-[14px] border border-border bg-card p-10 text-center text-[13px] text-muted-foreground">Loading sessions…</div>
-            ) : rows.length === 0 ? (
-              <div className="rounded-[14px] border border-dashed border-border bg-card p-10 text-center text-[13px] text-muted-foreground">No submissions for this interview match the search.</div>
-            ) : (
-              <div className="flex flex-col gap-2.5">
-                {sessPg.slice(rows).map((m) => (
-                  <button key={m.id} onClick={() => setOpenId(m.id)} className="flex flex-wrap items-center gap-4 rounded-[14px] border border-border bg-card px-[17px] py-4 text-left transition-colors hover:bg-accent">
-                    <span className="flex h-[42px] w-[42px] flex-none items-center justify-center rounded-[11px] bg-accent text-accent-foreground font-mono text-sm font-bold">{m.student_name.slice(0, 1).toUpperCase()}</span>
-                    <span className="min-w-[190px] flex-1"><span className="block text-sm font-semibold text-foreground">{m.student_name}</span><span className="mt-1 block text-[11.5px] text-muted-foreground">{m.student_roll}</span></span>
-                    <span className="min-w-[150px] flex-none text-xs text-muted-foreground">{m.answer_count} answers{m.overall_score != null ? ` · scored ${m.overall_score}` : ""}<span className="mt-0.5 block">{relTime(m.submitted_at)}</span></span>
-                    <span className={cn("rounded-full px-2.5 py-[3px] text-[11px] font-semibold", sessionTone(m.status))}>{sessionLabel(m.status)}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-            <Pager page={sessPg.page} total={rows.length} pageSize={sessPg.pageSize} onPage={sessPg.setPage} onPageSize={sessPg.setPageSize} noun="sessions" />
-          </div>
+        <div className="flex flex-col gap-2.5">
+          {sessPg.slice(rows).map((m) => (
+            <button key={m.id} onClick={() => setOpenId(m.id)} className="flex flex-wrap items-center gap-4 rounded-[14px] border border-border bg-card px-[17px] py-4 text-left transition-colors hover:bg-accent">
+              <span className="flex h-[42px] w-[42px] flex-none items-center justify-center rounded-[11px] bg-accent font-mono text-sm font-bold text-accent-foreground">{m.student_name.slice(0, 1).toUpperCase()}</span>
+              <span className="min-w-[190px] flex-1"><span className="block text-sm font-semibold text-foreground">{m.student_name}</span><span className="mt-1 block text-[11.5px] text-muted-foreground">{m.student_roll}</span></span>
+              <span className="min-w-[150px] flex-none text-xs text-muted-foreground">{m.answer_count} answers{m.overall_score != null ? ` · scored ${m.overall_score}` : ""}<span className="mt-0.5 block">{relTime(m.submitted_at)}</span></span>
+              <span className={cn("rounded-full px-2.5 py-[3px] text-[11px] font-semibold", sessionTone(m.status))}>{sessionLabel(m.status)}</span>
+            </button>
+          ))}
         </div>
       )}
+      <Pager page={sessPg.page} total={rows.length} pageSize={sessPg.pageSize} onPage={sessPg.setPage} onPageSize={sessPg.setPageSize} noun="submissions" />
     </>
   );
 }
@@ -448,7 +475,7 @@ export function SessionReview({ sid, onBack }: { sid: string; onBack: () => void
               <label className="flex items-center gap-2 text-[12.5px] font-semibold text-foreground">Overall rating
                 <input type="number" min={0} max={100} value={rating} onChange={(e) => setRating(Math.max(0, Math.min(100, +e.target.value || 0)))} className={cn(inputCls, "w-[80px] text-center font-mono font-bold")} /><span className="text-muted-foreground">/ 100</span>
               </label>
-              <span className="flex-1 text-[12px] text-muted-foreground">{data.interview.drive_id ? "Drive-linked — this rating feeds the student's Communication readiness." : "Standalone — rating is recorded but does not change readiness."}</span>
+              <span className="flex-1 text-[12px] text-muted-foreground">{data.interview.drive_id ? "Drive stage — this rating decides the stage (against its gate) and feeds the student's Communication readiness." : "Practice — the rating is recorded but does not change readiness."}</span>
               <button onClick={() => reviewMut.mutate()} disabled={reviewMut.isPending} className="flex h-[46px] items-center gap-2 rounded-full bg-primary px-[22px] text-[13.5px] font-semibold text-primary-foreground disabled:opacity-50">{reviewMut.isPending && <Loader2 size={15} className="animate-spin" />} Mark review complete</button>
             </div>
           )}

@@ -83,7 +83,8 @@ export const uploadMedia = multer({
 // ---------------------------------------------------------------------------
 export async function list(req: Request, res: Response, next: NextFunction) {
   try {
-    res.json({ data: await service.listInterviews(req.user!.tenant_id) });
+    const type = req.query.type === 'practice' || req.query.type === 'communication' ? req.query.type : undefined;
+    res.json({ data: await service.listInterviews(req.user!.tenant_id, type) });
   } catch (err) {
     next(err);
   }

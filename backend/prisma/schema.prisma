@@ -267,28 +267,29 @@ model PrDrive {
 
 // One configured stage/module within a drive (ordered). kind = auto | ai | manual.
 model PrDriveModule {
-  id             String  @id @default(uuid())
-  tenant_id      String
-  drive_id       String
-  key            String  @db.VarChar(60) // module/stage name (e.g. Aptitude)
-  kind           String  @db.VarChar(10) // auto | ai | manual
-  enabled        Boolean @default(true)
-  is_gate        Boolean @default(false)
-  gate_threshold Int     @default(60) // pass % when is_gate
-  num_questions  Int? // auto only
-  time_min       Int? // per-section timer
-  bank_id        String? // legacy mirror of bank_sources[0].bank_id (auto only)
-  bank_sources   Json    @default("[]") // [{ bank_id, num_questions }] in section order (auto only)
-  attempts       Int? // 1 | 2 | 3 | 5 | 99 (99 = Unlimited)
-  test_type_id   String? // pr_test_types id — resolves AI config robustly (key==label breaks on rename)
-  mix_easy       Int? // difficulty mix %, must sum to 100 (auto only)
-  mix_medium     Int?
-  mix_hard       Int?
-  auto_only      Boolean @default(true) // objective-only vs includes written-for-review
-  unlock_mode    String  @default("auto") @db.VarChar(10) // auto | manual (admin unlocks per student). AI modules are always manual (enforced in code).
-  score_rule     String  @default("highest") @db.VarChar(10) // highest | average | latest — stage score over all attempts
-  max_violations Int     @default(3) // SR 39 proctoring: auto-submit after N app switches (0 = log only)
-  sort_order     Int     @default(0)
+  id                String  @id @default(uuid())
+  tenant_id         String
+  drive_id          String
+  key               String  @db.VarChar(60) // module/stage name (e.g. Aptitude)
+  kind              String  @db.VarChar(10) // auto | ai | manual
+  enabled           Boolean @default(true)
+  is_gate           Boolean @default(false)
+  gate_threshold    Int     @default(60) // pass % when is_gate
+  num_questions     Int? // auto only
+  time_min          Int? // per-section timer
+  bank_id           String? // legacy mirror of bank_sources[0].bank_id (auto only)
+  bank_sources      Json    @default("[]") // [{ bank_id, num_questions }] in section order (auto only)
+  attempts          Int? // 1 | 2 | 3 | 5 | 99 (99 = Unlimited)
+  test_type_id      String? // pr_test_types id — resolves AI config robustly (key==label breaks on rename)
+  mix_easy          Int? // difficulty mix %, must sum to 100 (auto only)
+  mix_medium        Int?
+  mix_hard          Int?
+  auto_only         Boolean @default(true) // objective-only vs includes written-for-review
+  unlock_mode       String  @default("auto") @db.VarChar(10) // auto | manual (admin unlocks per student). AI modules are always manual (enforced in code).
+  score_rule        String  @default("highest") @db.VarChar(10) // highest | average | latest — stage score over all attempts
+  max_violations    Int     @default(3) // SR 39 proctoring: auto-submit after N app switches (0 = log only)
+  mock_interview_id String? // SR 54: kind 'mock' — the TPO Communication Practice test (PrMockInterview) this stage runs
+  sort_order        Int     @default(0)
 
   drive PrDrive @relation(fields: [drive_id], references: [id], onDelete: Cascade)
 
@@ -720,6 +721,7 @@ model PrMockInterview {
   id             String   @id @default(uuid())
   tenant_id      String
   name           String   @db.VarChar(200)
+  type           String   @default("practice") @db.VarChar(20) // SR 54: practice | communication (TPO Communication Practice, run as a drive stage)
   drive_id       String? // optional link to a drive — required for the result to feed readiness
   sou_event_id   String?
   module_key     String   @default("Mock Interview") @db.VarChar(60) // PrStageResult.stage_key (→ Communication pillar)

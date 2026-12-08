@@ -6,29 +6,54 @@ import { NotFoundError, BusinessRuleError } from '../../shared/errors';
 import { fetchAllStudents, attrsOf, inScopeStudent, recomputeStudentReadiness } from '../pr-readiness/pr-readiness.service';
 import type { UserScope } from '../../shared/utils/user-scope';
 import { notifyStaff, notifyStudents, studentName } from '../pr-notifications/pr-notifications.service';
+import { loadStudentStageState } from '../pr-drives/stage-lock';
 import type { CreateInterviewInput, UpdateInterviewInput, CommentInput, ReviewInput } from './pr-mock-interview.schema';
+
+export type MockInterviewType = 'practice' | 'communication';
+
+/**
+ * SR 54: the drive stage a TPO Communication Practice test runs as (its PrDriveModule, kind 'mock'), or null
+ * for a practice / legacy drive-linked interview.
+ */
+async function linkedStage(tenantId: string, interview: { id: string; drive_id: string | null }) {
+  if (!interview.drive_id) return null;
+  return prisma.prDriveModule.findFirst({
+    where: { tenant_id: tenantId, drive_id: interview.drive_id, mock_interview_id: interview.id, kind: 'mock', enabled: true },
+    select: { key: true, is_gate: true, gate_threshold: true },
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Staff: authoring
 // ---------------------------------------------------------------------------
 
-/** List all mock interviews for the tenant with assigned/submitted/reviewed counts. */
-export async function listInterviews(tenantId: string) {
+/**
+ * List the tenant's mock interviews (optionally one type) with session counts, plus — for TPO Communication
+ * Practice tests — the drive they are a stage of.
+ */
+export async function listInterviews(tenantId: string, type?: MockInterviewType) {
   const rows = await prisma.prMockInterview.findMany({
-    where: { tenant_id: tenantId },
+    where: { tenant_id: tenantId, ...(type ? { type } : {}) },
     orderBy: { created_at: 'desc' },
     include: {
       _count: { select: { questions: true, sessions: true } },
       sessions: { select: { status: true } },
     },
   });
+  const driveIds = [...new Set(rows.map((r) => r.drive_id).filter((x): x is string => !!x))];
+  const drives = driveIds.length
+    ? await prisma.prDrive.findMany({ where: { tenant_id: tenantId, id: { in: driveIds } }, select: { id: true, name: true, company: true, status: true } })
+    : [];
+  const driveById = new Map(drives.map((d) => [d.id, d]));
   return rows.map((r) => {
     const submitted = r.sessions.filter((s) => s.status === 'submitted').length;
     const reviewed = r.sessions.filter((s) => s.status === 'reviewed').length;
     return {
       id: r.id,
       name: r.name,
+      type: r.type === 'communication' ? 'communication' : 'practice',
       drive_id: r.drive_id,
+      drive: r.drive_id ? driveById.get(r.drive_id) ?? null : null,
       module_key: r.module_key,
       time_limit_sec: r.time_limit_sec,
       status: r.status,
@@ -63,8 +88,10 @@ export async function createInterview(tenantId: string, userId: string, data: Cr
     data: {
       tenant_id: tenantId,
       name: data.name,
-      drive_id: data.drive_id ?? null,
-      sou_event_id: data.sou_event_id ?? null,
+      type: data.type,
+      // A communication test is linked to its drive when it is added as a drive stage (not here).
+      drive_id: data.type === 'communication' ? null : data.drive_id ?? null,
+      sou_event_id: data.type === 'communication' ? null : data.sou_event_id ?? null,
       module_key: data.module_key?.trim() || 'Mock Interview',
       bank_id: data.bank_id ?? null,
       time_limit_sec: data.time_limit_sec ?? 120,
@@ -249,7 +276,7 @@ export async function deleteComment(tenantId: string, sessionId: string, comment
 export async function reviewSession(tenantId: string, userId: string, reviewerName: string, sessionId: string, input: ReviewInput) {
   const session = await prisma.prMockSession.findFirst({
     where: { id: sessionId, tenant_id: tenantId },
-    include: { interview: { select: { drive_id: true, module_key: true, name: true } } },
+    include: { interview: { select: { id: true, drive_id: true, module_key: true, name: true } } },
   });
   if (!session) throw new NotFoundError('Session', 'PR_MOCK_SESSION_NOT_FOUND');
   if (session.status === 'in_progress') throw new BusinessRuleError('The student has not submitted this interview yet', 'PR_MOCK_NOT_SUBMITTED');
@@ -260,12 +287,16 @@ export async function reviewSession(tenantId: string, userId: string, reviewerNa
   });
 
   const driveId = session.interview.drive_id;
-  const stageKey = session.interview.module_key;
+  // SR 54: a drive stage gates on its threshold (passed / failed); other stages and legacy drive-linked
+  // interviews record a flat "completed".
+  const stage = await linkedStage(tenantId, session.interview);
+  const stageKey = stage?.key ?? session.interview.module_key;
+  const stageStatus = stage?.is_gate ? (input.overall_score >= stage.gate_threshold ? 'passed' : 'failed') : 'completed';
   if (driveId) {
     await prisma.prStageResult.upsert({
       where: { drive_id_student_id_stage_key: { drive_id: driveId, student_id: session.student_id, stage_key: stageKey } },
-      create: { tenant_id: tenantId, drive_id: driveId, student_id: session.student_id, stage_key: stageKey, status: 'completed', score: input.overall_score },
-      update: { status: 'completed', score: input.overall_score },
+      create: { tenant_id: tenantId, drive_id: driveId, student_id: session.student_id, stage_key: stageKey, status: stageStatus, score: input.overall_score },
+      update: { status: stageStatus, score: input.overall_score },
     });
     try {
       await recomputeStudentReadiness(tenantId, session.student_id);
@@ -299,6 +330,8 @@ export async function listMine(tenantId: string, studentId: string) {
     prisma.prMockInterview.findMany({
       where: {
         tenant_id: tenantId,
+        // SR 54: TPO Communication Practice tests are taken from their drive's stage list, not Practice.
+        type: 'practice',
         OR: [{ status: 'Published' }, { status: 'Closed', sessions: { some: { student_id: studentId } } }],
       },
       orderBy: { created_at: 'desc' },
@@ -315,6 +348,7 @@ export async function listMine(tenantId: string, studentId: string) {
     data: visible.map((i) => ({
       id: i.id,
       name: i.name,
+      type: i.type === 'communication' ? 'communication' : 'practice',
       drive_id: i.drive_id,
       status: i.status,
       question_count: i._count.questions,
@@ -348,6 +382,22 @@ export async function startSession(tenantId: string, studentId: string, intervie
         select: { id: true },
       });
       if (!reg) throw new BusinessRuleError('This interview is only for students registered to its drive', 'PR_MOCK_NOT_ELIGIBLE');
+      // SR 54: as a drive stage it honours the drive's gates / manual unlocks like any other stage.
+      const stage = await linkedStage(tenantId, interview);
+      if (stage) {
+        const state = await loadStudentStageState(tenantId, interview.drive_id, studentId);
+        const mine = state.stages.find((x) => x.key === stage.key);
+        if (mine?.locked) {
+          throw new BusinessRuleError(
+            mine.lock_reason === 'manual'
+              ? 'This interview is locked until your TPO unlocks it for you.'
+              : 'This interview is locked until you clear the gate stage before it.',
+            'PR_STAGE_LOCKED',
+          );
+        }
+      }
+    } else if (interview.type === 'communication') {
+      throw new BusinessRuleError('This interview is not part of a drive yet', 'PR_MOCK_NOT_ELIGIBLE');
     }
   }
   const session =
@@ -423,12 +473,22 @@ export async function saveAnswer(
 export async function submitSession(tenantId: string, studentId: string, sessionId: string) {
   const session = await prisma.prMockSession.findFirst({
     where: { id: sessionId, tenant_id: tenantId, student_id: studentId },
-    select: { id: true, status: true, interview: { select: { status: true, name: true } }, _count: { select: { answers: true } } },
+    select: { id: true, status: true, interview: { select: { id: true, drive_id: true, status: true, name: true } }, _count: { select: { answers: true } } },
   });
   if (!session) throw new NotFoundError('Session', 'PR_MOCK_SESSION_NOT_FOUND');
   assertRecordable(session);
   if (session._count.answers === 0) throw new BusinessRuleError('Record at least one answer before submitting', 'PR_MOCK_NO_ANSWERS');
   await prisma.prMockSession.update({ where: { id: sessionId }, data: { status: 'submitted', submitted_at: new Date() } });
+  // SR 54: a drive stage shows "Awaiting review" (and a gate holds) until a reviewer scores it.
+  const stage = await linkedStage(tenantId, session.interview);
+  if (stage && session.interview.drive_id) {
+    const driveId = session.interview.drive_id;
+    await prisma.prStageResult.upsert({
+      where: { drive_id_student_id_stage_key: { drive_id: driveId, student_id: studentId, stage_key: stage.key } },
+      create: { tenant_id: tenantId, drive_id: driveId, student_id: studentId, stage_key: stage.key, status: 'pending_review', score: null },
+      update: { status: 'pending_review', score: null },
+    });
+  }
   // Batch J: reviewers (TPO + faculty whose scope covers the student) get a review-pending alert.
   void (async () => {
     const name = await studentName(tenantId, studentId);

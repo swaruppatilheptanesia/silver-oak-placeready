@@ -48,7 +48,7 @@ export function NotificationBell() {
       if (d.student_id) return `/faculty/students/${d.student_id}/history`;
       return null;
     }
-    if (d.route === "mock_review") return "/mock?tab=reviews";
+    if (d.route === "mock_review") return d.session_id ? `/mock?session=${d.session_id}` : "/mock";
     if (d.route === "deletion") return kind === "admin" ? "/admin/deletion" : "/data-deletion";
     if (d.drive_id && (d.route === "grading" || d.route === "interviews")) return `/drives?drive=${d.drive_id}&tab=${d.route}`;
     if (d.drive_id) return `/drives?drive=${d.drive_id}`;

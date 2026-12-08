@@ -398,7 +398,7 @@ export interface ProctorViolation {
 export type SubmitReason = "manual" | "timeout" | "violations";
 export interface StudentStageAttempts {
   stage_key: string;
-  kind: "auto" | "ai" | "manual";
+  kind: DriveModuleKind;
   manual_unlock: boolean;
   score_rule: ScoreRule;
   attempts_allowed: number | null;
@@ -420,12 +420,23 @@ export interface StudentAttempts {
   stages: StudentStageAttempts[];
 }
 
+/** SR 54: "mock" = a TPO Communication Practice test run as a drive stage. */
+export type DriveModuleKind = "auto" | "ai" | "manual" | "mock";
+/** SR 54: the communication test behind a mock stage (staff drive detail). */
+export interface DriveModuleMockTest {
+  id: string;
+  name: string;
+  status: "Draft" | "Published" | "Closed";
+  question_count: number;
+  time_limit_sec: number;
+}
+
 export interface DriveModule {
   id: string;
   tenant_id: string;
   drive_id: string;
   key: string;
-  kind: "auto" | "ai" | "manual";
+  kind: DriveModuleKind;
   enabled: boolean;
   is_gate: boolean;
   gate_threshold: number;
@@ -450,6 +461,9 @@ export interface DriveModule {
   test_type_id: string | null;
   /** SR 17 — the stage has coding / SQL questions: students take it in the web app only. */
   web_only?: boolean;
+  /** SR 54 — mock stages: the TPO Communication Practice test they run. */
+  mock_interview_id?: string | null;
+  mock_interview?: DriveModuleMockTest | null;
   created_at: string;
   updated_at: string;
 }
@@ -503,7 +517,7 @@ export interface SupplyIssue {
 /** One builder module in a create/update payload. */
 export interface BuilderModulePayload {
   key: string;
-  kind: "auto" | "ai" | "manual";
+  kind: DriveModuleKind;
   enabled?: boolean;
   is_gate?: boolean;
   gate_threshold?: number;
@@ -519,6 +533,8 @@ export interface BuilderModulePayload {
   max_violations?: number;
   sort_order?: number;
   test_type_id?: string | null;
+  /** SR 54 — mock stages only. */
+  mock_interview_id?: string | null;
 }
 
 export interface CreateDrivePayload {
@@ -589,7 +605,7 @@ export interface DriveOverview {
 
 export interface MatrixCell {
   stage: string;
-  kind: "auto" | "ai" | "manual";
+  kind: DriveModuleKind;
   gate: number | null;
   state: string;
   label: string;
@@ -1545,10 +1561,15 @@ export const crmService = {
 
 // ============================ Mock Interviews (Phase 6) ============================
 
+export type MockInterviewType = "practice" | "communication";
 export interface MockInterview {
   id: string;
   name: string;
+  /** SR 54: practice (Practice tab) | communication (TPO Communication Practice, added to a drive). */
+  type: MockInterviewType;
   drive_id: string | null;
+  /** The drive a communication test is a stage of. */
+  drive: { id: string; name: string; company: string; status: string } | null;
   module_key: string;
   time_limit_sec: number;
   status: "Draft" | "Published" | "Closed";
@@ -1753,9 +1774,9 @@ export interface MockReviewQueueItem {
 }
 
 export const mockService = {
-  listInterviews: () =>
-    apiClient.get<{ data: MockInterview[] }>("/pr/mock-interviews").then((r) => unwrap(r, "Failed to load interviews").data),
-  createInterview: (body: { name: string; drive_id?: string; bank_id?: string; num_questions?: number; questions?: string[]; time_limit_sec?: number; module_key?: string }) =>
+  listInterviews: (type?: MockInterviewType) =>
+    apiClient.get<{ data: MockInterview[] }>(`/pr/mock-interviews${type ? `?type=${type}` : ""}`).then((r) => unwrap(r, "Failed to load interviews").data),
+  createInterview: (body: { name: string; type?: MockInterviewType; drive_id?: string; bank_id?: string; num_questions?: number; questions?: string[]; time_limit_sec?: number; module_key?: string }) =>
     apiClient.post<{ id: string }>("/pr/mock-interviews", body).then((r) => unwrap(r, "Failed to create interview")),
   updateInterview: (id: string, body: { name?: string; status?: "Draft" | "Published" | "Closed"; time_limit_sec?: number; module_key?: string }) =>
     apiClient.put<{ id: string }>(`/pr/mock-interviews/${id}`, body).then((r) => unwrap(r, "Failed to update interview")),

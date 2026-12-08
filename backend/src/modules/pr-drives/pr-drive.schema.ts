@@ -30,7 +30,8 @@ const bankSourceSchema = z.object({
 // One builder module (stage) in the create/update payload.
 const builderModuleSchema = z.object({
   key: z.string().trim().min(1).max(60),
-  kind: z.enum(['auto', 'ai', 'manual']),
+  // SR 54: 'mock' = a TPO Communication Practice test (recorded answers, reviewed by staff) run as a stage.
+  kind: z.enum(['auto', 'ai', 'manual', 'mock']),
   enabled: z.boolean().default(true),
   is_gate: z.boolean().default(false),
   gate_threshold: z.number().int().min(0).max(100).default(60),
@@ -55,6 +56,8 @@ const builderModuleSchema = z.object({
   sort_order: z.number().int().min(0).default(0),
   // Source test type (AI modules resolve their model/prompt/reference config through it).
   test_type_id: z.string().uuid().optional().nullable(),
+  // SR 54: the communication test a 'mock' stage runs (one test belongs to one drive). Required to publish.
+  mock_interview_id: z.string().uuid().optional().nullable(),
 });
 
 // Audience selection captured at build time (SOU student ids + which were excluded).
