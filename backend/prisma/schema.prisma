@@ -767,6 +767,16 @@ model PrMockSession {
   reviewed_by_name String?   @db.VarChar(160)
   overall_score    Int? // 0..100 rating given at review time
   attempt_no       Int       @default(1) // SR 54: re-records of a drive-stage communication test (1, 2, …)
+  // One continuous video for the whole interview (the student taps "Next question" between answers).
+  // Sessions recorded by older app builds have per-question PrMockAnswer rows instead (video_url null).
+  video_url        String?   @db.Text // /api/pr/media/<uuid.ext>
+  video_kind       String?   @db.VarChar(10) // video | audio
+  duration_sec     Int?
+  question_order   Json      @default("[]") // question ids in the (shuffled) order shown to this student
+  segments         Json      @default("[]") // [{ question_id, start_sec, end_sec }] within the video
+  rubric           Json? // { soft_skills, role_knowledge, company_knowledge, job_role_knowledge, confidence } each 1..10
+  feedback         String?   @db.Text // reviewer's overall feedback
+  av_limited       Boolean   @default(false) // reviewer flag: audio/video quality limited the assessment
 
   interview PrMockInterview @relation(fields: [interview_id], references: [id], onDelete: Cascade)
   answers   PrMockAnswer[]

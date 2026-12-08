@@ -7,7 +7,7 @@ import * as service from './pr-mock-interview.service';
 import { BusinessRuleError, ValidationError } from '../../shared/errors';
 import { env } from '../../config/env';
 import { resolveUserScope } from '../../shared/utils/user-scope';
-import { answerMetaSchema } from './pr-mock-interview.schema';
+import { answerMetaSchema, videoMetaSchema } from './pr-mock-interview.schema';
 import type { CreateInterviewInput, UpdateInterviewInput, CommentInput, ReviewInput } from './pr-mock-interview.schema';
 
 function bearer(req: Request): string {
@@ -72,6 +72,16 @@ export const uploadMedia = multer({
   storage,
   // A 5-minute 480p phone clip runs ~75–110 MB; 200 MB leaves headroom for the longest allowed answer.
   limits: { fileSize: 200 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (isMediaUpload(file)) cb(null, true);
+    else cb(new ValidationError('Only video or audio recordings can be uploaded', [{ field: 'file', message: `Unsupported file type ${file.mimetype}`, code: 'PR_MOCK_FILE_TYPE' }]));
+  },
+}).single('file');
+
+/** The whole interview as one continuous video — N questions × a few minutes, so a much higher cap. */
+export const uploadVideo = multer({
+  storage,
+  limits: { fileSize: 600 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (isMediaUpload(file)) cb(null, true);
     else cb(new ValidationError('Only video or audio recordings can be uploaded', [{ field: 'file', message: `Unsupported file type ${file.mimetype}`, code: 'PR_MOCK_FILE_TYPE' }]));
@@ -206,6 +216,29 @@ export async function answer(req: Request, res: Response, next: NextFunction) {
     );
   } catch (err) {
     discard(req.file); // session locked / not found / wrong question — don't keep the orphan file
+    next(err);
+  }
+}
+
+/** POST /sessions/:sid/video — the single continuous recording + where each question starts. */
+export async function video(req: Request, res: Response, next: NextFunction) {
+  try {
+    const parsed = videoMetaSchema.safeParse(req.body);
+    if (!parsed.success) {
+      discard(req.file);
+      return next(new ValidationError('Invalid video metadata', [{ message: 'duration_sec and segments are required', code: 'PR_MOCK_VIDEO_INVALID' }]));
+    }
+    if (!req.file) return next(new ValidationError('A recording file is required', [{ message: 'file is required', code: 'PR_MOCK_FILE_REQUIRED' }]));
+    const studentId = requireStudentId(req);
+    res.status(201).json(
+      await service.saveSessionVideo(req.user!.tenant_id, studentId, param(req, 'sid'), {
+        ...parsed.data,
+        media_url: `/api/pr/media/${req.file.filename}`,
+        media_kind: mediaKindOf(req.file),
+      }),
+    );
+  } catch (err) {
+    discard(req.file); // locked / not found / bad segments — don't keep the orphan file
     next(err);
   }
 }

@@ -23,6 +23,7 @@ const student = requireRole('student');
 router.get('/mine', student, ctrl.mine);
 router.post('/:id/sessions', student, validate(idParamSchema, 'params'), ctrl.start);
 router.post('/sessions/:sid/answers', student, validate(sessionParamSchema, 'params'), ctrl.uploadMedia, ctrl.answer);
+router.post('/sessions/:sid/video', student, validate(sessionParamSchema, 'params'), ctrl.uploadVideo, ctrl.video);
 router.post('/sessions/:sid/submit', student, validate(sessionParamSchema, 'params'), ctrl.submit);
 router.get('/sessions/:sid/mine', student, validate(sessionParamSchema, 'params'), ctrl.mySession);
 

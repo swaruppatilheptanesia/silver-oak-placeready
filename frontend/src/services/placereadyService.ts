@@ -1604,6 +1604,9 @@ export interface MockSessionRow {
   /** SR 54: re-records of a drive-stage communication test (1, 2, …). */
   attempt_no: number;
   answer_count: number;
+  /** One continuous video (current app) vs per-question clips (older builds). */
+  has_video: boolean;
+  question_count: number;
   overall_score: number | null;
   submitted_at: string | null;
   reviewed_at: string | null;
@@ -1613,12 +1616,38 @@ export interface MockSessionList {
   interview: { id: string; name: string };
   data: MockSessionRow[];
 }
+/** One question's part of a single-video session (seconds into the video, in the order the student answered). */
+export interface MockSegment {
+  no: number;
+  question_id: string;
+  prompt: string;
+  start_sec: number;
+  end_sec: number;
+}
+/** One rubric criterion (1–10; null until scored). The backend owns the list. */
+export interface MockRubricItem {
+  key: string;
+  label: string;
+  hint: string;
+  score: number | null;
+}
+export type MockRubricScores = Record<string, number>;
 export interface MockSessionDetail {
   id: string;
   interview: { id: string; name: string; drive_id: string | null; time_limit_sec: number };
   student: { id: string; name: string; roll: string; institute: string; course: string; branch: string };
   status: string;
   attempt_no: number;
+  /** single_video = one continuous recording + segments; per_question = an older app build's clips (answers). */
+  mode: "single_video" | "per_question";
+  question_count: number;
+  video_url: string | null;
+  video_kind: string | null;
+  duration_sec: number | null;
+  segments: MockSegment[];
+  rubric: MockRubricItem[];
+  feedback: string | null;
+  av_limited: boolean;
   overall_score: number | null;
   submitted_at: string | null;
   reviewed_at: string | null;
@@ -1771,6 +1800,8 @@ export interface MockReviewQueueItem {
   status: string;
   attempt_no: number;
   answer_count: number;
+  has_video: boolean;
+  question_count: number;
   overall_score: number | null;
   submitted_at: string | null;
   reviewed_at: string | null;
@@ -1795,7 +1826,7 @@ export const mockService = {
   /** Sessions awaiting review (or reviewed) across all interviews — faculty see their students only. */
   reviewQueue: (status: "submitted" | "reviewed" | "all" = "submitted") =>
     apiClient.get<{ data: MockReviewQueueItem[] }>(`/pr/mock-interviews/review-queue?status=${status}`).then((r) => unwrap(r, "Failed to load the review queue").data),
-  reviewSession: (sid: string, body: { overall_score: number }) =>
+  reviewSession: (sid: string, body: { rubric: MockRubricScores; feedback?: string; av_limited?: boolean }) =>
     apiClient.post<{ id: string; overall_score: number; readiness_updated: boolean }>(`/pr/mock-interviews/sessions/${sid}/review`, body).then((r) => unwrap(r, "Failed to submit review")),
 };
 

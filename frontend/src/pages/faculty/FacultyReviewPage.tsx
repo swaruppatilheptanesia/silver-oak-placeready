@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { PageContainer, EmptyState } from "@/components/pr/kit";
 import { mockService } from "@/services/placereadyService";
 import { SessionReview } from "@/pages/tpo/MockPage";
+import { sessionContent } from "@/pages/tpo/MockSessionReview";
 import { cn } from "@/lib/utils";
 import { Pager, usePagination } from "@/components/pr/Pager";
 
@@ -22,7 +23,7 @@ export default function FacultyReviewPage() {
     <PageContainer className="max-w-[1000px] pb-14">
       <div className="mb-5">
         <h1 className="font-serif text-[27px] font-semibold leading-tight text-foreground">Review Queue</h1>
-        <p className="mt-[7px] text-sm text-muted-foreground">Mock interview recordings from your students — comment on answers and give an overall rating.</p>
+        <p className="mt-[7px] text-sm text-muted-foreground">Mock interview recordings from your students — watch each video question by question and score it on the rubric.</p>
       </div>
 
       <div className="mb-4 inline-flex rounded-[11px] border border-border bg-card p-1">
@@ -53,7 +54,7 @@ export default function FacultyReviewPage() {
                   <span className="font-mono text-[11px] text-muted-foreground">{r.student_roll}</span>
                   {r.practice && <span className="rounded-full bg-accent px-2 py-0.5 text-[10.5px] font-semibold text-accent-foreground">Practice</span>}
                 </div>
-                <div className="mt-0.5 text-[12px] text-muted-foreground">{r.interview_name} · {r.answer_count} answer{r.answer_count === 1 ? "" : "s"}{r.branch ? ` · ${r.branch}` : ""}</div>
+                <div className="mt-0.5 text-[12px] text-muted-foreground">{r.interview_name} · {sessionContent(r)}{r.branch ? ` · ${r.branch}` : ""}</div>
               </div>
               <div className="text-right text-[12px]">
                 {r.status === "reviewed" ? (

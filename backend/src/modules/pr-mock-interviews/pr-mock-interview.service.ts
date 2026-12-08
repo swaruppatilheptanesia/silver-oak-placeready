@@ -8,9 +8,60 @@ import type { UserScope } from '../../shared/utils/user-scope';
 import { notifyStaff, notifyStudents, studentName } from '../pr-notifications/pr-notifications.service';
 import { loadLatestResets, loadStudentStageState, ruleScore } from '../pr-drives/stage-lock';
 import { attemptsAllowed } from '../pr-assessments/pr-assessment.service';
-import type { CreateInterviewInput, UpdateInterviewInput, CommentInput, ReviewInput } from './pr-mock-interview.schema';
+import { MOCK_RUBRIC, type MockRubricKey } from './pr-mock-interview.schema';
+import type { CreateInterviewInput, UpdateInterviewInput, CommentInput, ReviewInput, VideoMetaInput } from './pr-mock-interview.schema';
 
 export type MockInterviewType = 'practice' | 'communication';
+
+// ---------------------------------------------------------------------------
+// Single continuous video: question order, segments, rubric
+// ---------------------------------------------------------------------------
+
+type Segment = { question_id: string; start_sec: number; end_sec: number };
+
+/** A JSON column holding an array of strings (question_order). */
+function idList(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+}
+/** A JSON column holding the stored segments. */
+function segmentList(v: unknown): Segment[] {
+  if (!Array.isArray(v)) return [];
+  return v
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
+    .map((x) => ({ question_id: String(x.question_id ?? ''), start_sec: Number(x.start_sec) || 0, end_sec: Number(x.end_sec) || 0 }))
+    .filter((x) => x.question_id);
+}
+/** Fisher–Yates shuffle (a copy). */
+function shuffled<T>(xs: T[]): T[] {
+  const a = xs.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+/** Questions in the order this student was shown them (stored order first, then any not in it by sort_order). */
+function orderQuestions<Q extends { id: string; sort_order: number }>(questions: Q[], order: unknown): Q[] {
+  const pos = new Map(idList(order).map((id, i) => [id, i]));
+  return questions.slice().sort((a, b) => (pos.get(a.id) ?? 1e6 + a.sort_order) - (pos.get(b.id) ?? 1e6 + b.sort_order));
+}
+/** The rubric as labelled rows ({ key, label, hint, score }) — score null until reviewed. */
+function rubricView(v: unknown) {
+  const r = v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
+  return MOCK_RUBRIC.map((c) => {
+    const n = Number(r[c.key]);
+    return { key: c.key, label: c.label, hint: c.hint, score: Number.isFinite(n) && n >= 1 ? n : null };
+  });
+}
+/** Overall 0–100 (the readiness %) from the 5 rubric scores: total /50 × 2. */
+function rubricPercent(r: Record<MockRubricKey, number>): number {
+  const total = MOCK_RUBRIC.reduce((n, c) => n + (r[c.key] ?? 0), 0);
+  return Math.round((total / (MOCK_RUBRIC.length * 10)) * 100);
+}
+/** Segments with each question's prompt, for the review screens. */
+function segmentsView(v: unknown, prompts: Map<string, string>) {
+  return segmentList(v).map((x, i) => ({ no: i + 1, ...x, prompt: prompts.get(x.question_id) ?? '' }));
+}
 
 /**
  * SR 54: the drive stage a TPO Communication Practice test runs as (its PrDriveModule, kind 'mock'), or null
@@ -178,7 +229,7 @@ export async function listReviewQueue(tenantId: string, scope: UserScope | null,
     where: { tenant_id: tenantId, ...(status === 'all' ? { status: { in: ['submitted', 'reviewed'] } } : { status }) },
     orderBy: [{ submitted_at: 'desc' }],
     take: 500,
-    include: { interview: { select: { id: true, name: true, drive_id: true } }, _count: { select: { answers: true } } },
+    include: { interview: { select: { id: true, name: true, drive_id: true, _count: { select: { questions: true } } } }, _count: { select: { answers: true } } },
   });
   const students = await fetchAllStudents(tenantId);
   return {
@@ -198,6 +249,8 @@ export async function listReviewQueue(tenantId: string, scope: UserScope | null,
           status: s.status,
           attempt_no: s.attempt_no,
           answer_count: s._count.answers,
+          has_video: !!s.video_url,
+          question_count: s.interview._count.questions,
           overall_score: s.overall_score,
           submitted_at: s.submitted_at,
           reviewed_at: s.reviewed_at,
@@ -209,7 +262,10 @@ export async function listReviewQueue(tenantId: string, scope: UserScope | null,
 
 /** Sessions for one interview, enriched with the student's SOU name/roll. */
 export async function listSessions(tenantId: string, token: string, interviewId: string, scope: UserScope | null = null) {
-  const interview = await prisma.prMockInterview.findFirst({ where: { id: interviewId, tenant_id: tenantId }, select: { id: true, name: true } });
+  const interview = await prisma.prMockInterview.findFirst({
+    where: { id: interviewId, tenant_id: tenantId },
+    select: { id: true, name: true, _count: { select: { questions: true } } },
+  });
   if (!interview) throw new NotFoundError('Mock interview', 'PR_MOCK_NOT_FOUND');
   const sessions = await prisma.prMockSession.findMany({
     where: { tenant_id: tenantId, interview_id: interviewId },
@@ -229,6 +285,8 @@ export async function listSessions(tenantId: string, token: string, interviewId:
         status: s.status,
         attempt_no: s.attempt_no,
         answer_count: s._count.answers,
+        has_video: !!s.video_url,
+        question_count: interview._count.questions,
         overall_score: s.overall_score,
         submitted_at: s.submitted_at,
         reviewed_at: s.reviewed_at,
@@ -243,12 +301,13 @@ export async function getSession(tenantId: string, token: string, sessionId: str
   const session = await prisma.prMockSession.findFirst({
     where: { id: sessionId, tenant_id: tenantId },
     include: {
-      interview: { select: { id: true, name: true, drive_id: true, time_limit_sec: true } },
+      interview: { select: { id: true, name: true, drive_id: true, time_limit_sec: true, questions: { select: { id: true, prompt: true } } } },
       answers: { include: { question: { select: { id: true, prompt: true, sort_order: true } } } },
       comments: { orderBy: { created_at: 'asc' } },
     },
   });
   if (!session) throw new NotFoundError('Session', 'PR_MOCK_SESSION_NOT_FOUND');
+  const prompts = new Map(session.interview.questions.map((q) => [q.id, q.prompt]));
   const students = await fetchAllStudents(tenantId).catch(() => new Map());
   const at = attrsOf(students.get(session.student_id));
   const commentsByAnswer = new Map<string, typeof session.comments>();
@@ -269,12 +328,23 @@ export async function getSession(tenantId: string, token: string, sessionId: str
       duration_sec: a.duration_sec,
       comments: (commentsByAnswer.get(a.id) ?? []).map((c) => ({ id: c.id, body: c.body, author_name: c.author_name, created_at: c.created_at })),
     }));
+  const { questions, ...interview } = session.interview;
   return {
     id: session.id,
-    interview: session.interview,
+    interview,
     student: { id: session.student_id, name: at.name, roll: at.roll, institute: at.institute, course: at.course, branch: at.branch },
     status: session.status,
     attempt_no: session.attempt_no,
+    // single_video = one continuous recording with question segments; per_question = an older app build's clips.
+    mode: session.video_url ? 'single_video' : 'per_question',
+    question_count: questions.length,
+    video_url: session.video_url,
+    video_kind: session.video_kind,
+    duration_sec: session.duration_sec,
+    segments: segmentsView(session.segments, prompts),
+    rubric: rubricView(session.rubric),
+    feedback: session.feedback,
+    av_limited: session.av_limited,
     overall_score: session.overall_score,
     submitted_at: session.submitted_at,
     reviewed_at: session.reviewed_at,
@@ -306,7 +376,8 @@ export async function deleteComment(tenantId: string, sessionId: string, comment
 }
 
 /**
- * Mark a session reviewed with an overall 0–100 rating. When the interview is drive-linked, write a
+ * Mark a session reviewed. The reviewer scores the whole video on the 5-criterion rubric (1–10 each);
+ * overall_score = total /50 × 2 (0–100), computed here. A bare 0–100 rating is still accepted (legacy). When the interview is drive-linked, write a
  * PrStageResult (stage_key = module_key, which contains "interview" → Communication pillar) and refresh
  * the student's readiness (best-effort).
  */
@@ -318,9 +389,17 @@ export async function reviewSession(tenantId: string, userId: string, reviewerNa
   if (!session) throw new NotFoundError('Session', 'PR_MOCK_SESSION_NOT_FOUND');
   if (session.status === 'in_progress') throw new BusinessRuleError('The student has not submitted this interview yet', 'PR_MOCK_NOT_SUBMITTED');
 
+  const overall = 'rubric' in input ? rubricPercent(input.rubric) : input.overall_score;
   await prisma.prMockSession.update({
     where: { id: sessionId },
-    data: { status: 'reviewed', overall_score: input.overall_score, reviewed_at: new Date(), reviewed_by: userId, reviewed_by_name: reviewerName },
+    data: {
+      status: 'reviewed',
+      overall_score: overall,
+      ...('rubric' in input ? { rubric: input.rubric, feedback: input.feedback?.trim() || null, av_limited: input.av_limited ?? false } : {}),
+      reviewed_at: new Date(),
+      reviewed_by: userId,
+      reviewed_by_name: reviewerName,
+    },
   });
 
   const driveId = session.interview.drive_id;
@@ -334,8 +413,8 @@ export async function reviewSession(tenantId: string, userId: string, reviewerNa
       const stageKey = session.interview.module_key;
       await prisma.prStageResult.upsert({
         where: { drive_id_student_id_stage_key: { drive_id: driveId, student_id: session.student_id, stage_key: stageKey } },
-        create: { tenant_id: tenantId, drive_id: driveId, student_id: session.student_id, stage_key: stageKey, status: 'completed', score: input.overall_score },
-        update: { status: 'completed', score: input.overall_score },
+        create: { tenant_id: tenantId, drive_id: driveId, student_id: session.student_id, stage_key: stageKey, status: 'completed', score: overall },
+        update: { status: 'completed', score: overall },
       });
     }
     try {
@@ -350,10 +429,10 @@ export async function reviewSession(tenantId: string, userId: string, reviewerNa
     studentIds: [session.student_id],
     type: 'mock',
     title: 'Feedback on your mock interview',
-    body: `${session.interview.name} — ${reviewerName || 'Your reviewer'} scored it ${input.overall_score}%. Open it to read the comments.`,
+    body: `${session.interview.name} — ${reviewerName || 'Your reviewer'} scored it ${overall}%. Open it to read the feedback.`,
     data: { route: 'mock', session_id: sessionId, ...(driveId ? { drive_id: driveId } : {}) },
   });
-  return { id: sessionId, overall_score: input.overall_score, readiness_updated: !!driveId };
+  return { id: sessionId, overall_score: overall, readiness_updated: !!driveId };
 }
 
 // ---------------------------------------------------------------------------
@@ -415,13 +494,13 @@ export async function startSession(tenantId: string, studentId: string, intervie
   const mine = await prisma.prMockSession.findMany({
     where: { tenant_id: tenantId, interview_id: interviewId, student_id: studentId },
     orderBy: { attempt_no: 'desc' },
-    select: { id: true, status: true, attempt_no: true, started_at: true },
+    select: { id: true, status: true, attempt_no: true, started_at: true, question_order: true },
   });
   const open = mine.find((x) => x.status === 'in_progress');
   const latest = mine[0];
   const stage = await linkedStage(tenantId, interview);
 
-  let session: { id: string; status: string; attempt_no: number } | undefined = open ?? (opts.retake ? undefined : latest);
+  let session: { id: string; status: string; attempt_no: number; question_order: unknown } | undefined = open ?? (opts.retake ? undefined : latest);
   if (!session) {
     if (interview.status !== 'Published') throw new BusinessRuleError('This interview is not open', 'PR_MOCK_NOT_PUBLISHED');
     if (interview.drive_id) {
@@ -462,8 +541,16 @@ export async function startSession(tenantId: string, studentId: string, intervie
       }
     }
     session = await prisma.prMockSession.create({
-      data: { tenant_id: tenantId, interview_id: interviewId, student_id: studentId, status: 'in_progress', attempt_no: (latest?.attempt_no ?? 0) + 1 },
-      select: { id: true, status: true, attempt_no: true },
+      data: {
+        tenant_id: tenantId,
+        interview_id: interviewId,
+        student_id: studentId,
+        status: 'in_progress',
+        attempt_no: (latest?.attempt_no ?? 0) + 1,
+        // Every student (and every attempt) gets the questions in its own random order.
+        question_order: shuffled(interview.questions.map((q) => q.id)),
+      },
+      select: { id: true, status: true, attempt_no: true, question_order: true },
     });
   }
   const answers = await prisma.prMockAnswer.findMany({
@@ -476,7 +563,9 @@ export async function startSession(tenantId: string, studentId: string, intervie
     attempt_no: session.attempt_no,
     interview_status: interview.status,
     time_limit_sec: interview.time_limit_sec,
-    questions: interview.questions,
+    // The app records one continuous video; questions come in this student's order.
+    mode: 'single_video',
+    questions: orderQuestions(interview.questions, session.question_order),
     answers,
   };
 }
@@ -528,15 +617,65 @@ export async function saveAnswer(
   return { id: answer.id, media_url: answer.media_url };
 }
 
+/**
+ * Save (or replace) the session's single continuous video. `segments` gives the second each question
+ * starts at (in the order answered); every question of the interview must appear exactly once, the first
+ * at 0, starts never going back and none past the end. End times are derived from the next start / the
+ * video's length. media_url is produced by the controller from the uploaded file.
+ */
+export async function saveSessionVideo(
+  tenantId: string,
+  studentId: string,
+  sessionId: string,
+  input: VideoMetaInput & { media_url: string; media_kind: string },
+) {
+  const session = await prisma.prMockSession.findFirst({
+    where: { id: sessionId, tenant_id: tenantId, student_id: studentId },
+    select: { id: true, status: true, video_url: true, interview: { select: { status: true, questions: { select: { id: true } } } } },
+  });
+  if (!session) throw new NotFoundError('Session', 'PR_MOCK_SESSION_NOT_FOUND');
+  assertRecordable(session);
+
+  const ids = new Set(session.interview.questions.map((q) => q.id));
+  const segs = input.segments;
+  const bad = (msg: string) => new BusinessRuleError(msg, 'PR_MOCK_BAD_SEGMENTS');
+  if (segs.length !== ids.size || new Set(segs.map((x) => x.question_id)).size !== segs.length || segs.some((x) => !ids.has(x.question_id))) {
+    throw bad('The video must cover every question of this interview exactly once');
+  }
+  if (segs[0].start_sec !== 0) throw bad('The first question must start at the beginning of the video');
+  for (let i = 1; i < segs.length; i++) {
+    if (segs[i].start_sec < segs[i - 1].start_sec) throw bad('Question start times must not go backwards');
+  }
+  if (segs[segs.length - 1].start_sec > input.duration_sec) throw bad('A question starts after the end of the video');
+  const segments: Segment[] = segs.map((x, i) => ({
+    question_id: x.question_id,
+    start_sec: x.start_sec,
+    end_sec: i < segs.length - 1 ? segs[i + 1].start_sec : input.duration_sec,
+  }));
+
+  await prisma.prMockSession.update({
+    where: { id: sessionId },
+    data: { video_url: input.media_url, video_kind: input.media_kind, duration_sec: input.duration_sec, segments },
+  });
+  if (session.video_url && session.video_url !== input.media_url) removeMediaFile(session.video_url); // re-record
+  return { id: sessionId, video_url: input.media_url, duration_sec: input.duration_sec, segments };
+}
+
 /** Finalize a session (student is done recording). */
 export async function submitSession(tenantId: string, studentId: string, sessionId: string) {
   const session = await prisma.prMockSession.findFirst({
     where: { id: sessionId, tenant_id: tenantId, student_id: studentId },
-    select: { id: true, status: true, interview: { select: { id: true, drive_id: true, status: true, name: true } }, _count: { select: { answers: true } } },
+    select: {
+      id: true,
+      status: true,
+      video_url: true,
+      interview: { select: { id: true, drive_id: true, status: true, name: true, _count: { select: { questions: true } } } },
+      _count: { select: { answers: true } },
+    },
   });
   if (!session) throw new NotFoundError('Session', 'PR_MOCK_SESSION_NOT_FOUND');
   assertRecordable(session);
-  if (session._count.answers === 0) throw new BusinessRuleError('Record at least one answer before submitting', 'PR_MOCK_NO_ANSWERS');
+  if (!session.video_url && session._count.answers === 0) throw new BusinessRuleError('Record your interview before submitting', 'PR_MOCK_NO_ANSWERS');
   await prisma.prMockSession.update({ where: { id: sessionId }, data: { status: 'submitted', submitted_at: new Date() } });
   // SR 54: a drive stage shows "Awaiting review" (and a gate holds) until a reviewer scores it.
   // A retake doesn't take away a gate an earlier attempt already cleared (recomputeMockStage keeps "passed").
@@ -552,7 +691,9 @@ export async function submitSession(tenantId: string, studentId: string, session
       facultyFor: studentId,
       type: 'review',
       title: `Mock interview to review: ${name}`,
-      body: `${session.interview.name} — ${session._count.answers} recorded answer${session._count.answers === 1 ? '' : 's'}.`,
+      body: session.video_url
+        ? `${session.interview.name} — 1 video · ${session.interview._count.questions} question${session.interview._count.questions === 1 ? '' : 's'}.`
+        : `${session.interview.name} — ${session._count.answers} recorded answer${session._count.answers === 1 ? '' : 's'}.`,
       data: { route: 'mock_review', session_id: sessionId, student_id: studentId },
     });
   })().catch(() => undefined);
@@ -564,12 +705,13 @@ export async function getMySession(tenantId: string, studentId: string, sessionI
   const session = await prisma.prMockSession.findFirst({
     where: { id: sessionId, tenant_id: tenantId, student_id: studentId },
     include: {
-      interview: { select: { id: true, name: true, time_limit_sec: true } },
+      interview: { select: { id: true, name: true, time_limit_sec: true, questions: { select: { id: true, prompt: true } } } },
       answers: { include: { question: { select: { id: true, prompt: true, sort_order: true } } } },
       comments: { orderBy: { created_at: 'asc' } },
     },
   });
   if (!session) throw new NotFoundError('Session', 'PR_MOCK_SESSION_NOT_FOUND');
+  const prompts = new Map(session.interview.questions.map((q) => [q.id, q.prompt]));
   const reviewed = session.status === 'reviewed';
   const commentsByAnswer = new Map<string, typeof session.comments>();
   if (reviewed) {
@@ -591,11 +733,22 @@ export async function getMySession(tenantId: string, studentId: string, sessionI
       duration_sec: a.duration_sec,
       comments: (commentsByAnswer.get(a.id) ?? []).map((c) => ({ id: c.id, body: c.body, author_name: c.author_name, created_at: c.created_at })),
     }));
+  const { questions, ...interview } = session.interview;
   return {
     id: session.id,
-    interview: session.interview,
+    interview,
     status: session.status,
     attempt_no: session.attempt_no,
+    mode: session.video_url ? 'single_video' : 'per_question',
+    question_count: questions.length,
+    video_url: session.video_url,
+    video_kind: session.video_kind,
+    duration_sec: session.duration_sec,
+    segments: segmentsView(session.segments, prompts),
+    // The reviewer's scoring is shown once the review is complete.
+    rubric: reviewed ? rubricView(session.rubric) : [],
+    feedback: reviewed ? session.feedback : null,
+    av_limited: reviewed ? session.av_limited : false,
     overall_score: reviewed ? session.overall_score : null,
     reviewed_at: session.reviewed_at,
     answers,
