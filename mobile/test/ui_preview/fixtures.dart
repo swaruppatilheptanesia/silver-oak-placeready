@@ -11,7 +11,8 @@ Map<String, Object?> stage(String key,
         int? score,
         String? assessmentId = 'a1',
         bool webOnly = false,
-        Map<String, Object?>? attempts}) =>
+        Map<String, Object?>? attempts,
+        Map<String, Object?>? mockInterview}) =>
     {
       'key': key,
       'kind': kind,
@@ -24,6 +25,18 @@ Map<String, Object?> stage(String key,
       'assessment_id': assessmentId,
       'web_only': webOnly,
       'attempts': attempts,
+      'mock_interview': mockInterview,
+    };
+
+/// SR 54 — the TPO Communication Practice test behind a `mock` stage (+ the student's session).
+Map<String, Object?> commTest(String id, String name, {Map<String, Object?>? session}) => {
+      'id': id,
+      'name': name,
+      'type': 'communication',
+      'status': 'Published',
+      'question_count': 3,
+      'time_limit_sec': 120,
+      'session': session,
     };
 
 final infosys = {
@@ -35,12 +48,14 @@ final infosys = {
   'eligible': 'B.Tech CE · CGPA ≥ 6.5',
   'threshold': 70,
   'cleared_count': 1,
-  'total_stages': 4,
+  'total_stages': 5,
   'gate_cleared': true,
   'drive_readiness': {'overall': 64, 'band': 'Needs work'},
   'stages': [
     stage('Aptitude test', status: 'passed', gate: true, gateThreshold: 60, score: 78),
     stage('Technical round', attempts: {'attempts_allowed': 2, 'attempts_used': 0}),
+    stage('Communication · HR round', kind: 'mock', status: 'pending_review', gate: true, gateThreshold: 60, assessmentId: null,
+        mockInterview: commTest('c1', 'HR round', session: {'id': 's2', 'status': 'submitted'})),
     stage('AI interview', kind: 'ai', status: 'locked', locked: true, lockReason: 'manual', assessmentId: null),
     stage('Group discussion', kind: 'manual', status: 'locked', locked: true, lockReason: 'gate', assessmentId: null),
   ],
@@ -59,10 +74,11 @@ final tcs = {
   'eligible': 'All branches',
   'threshold': 60,
   'cleared_count': 0,
-  'total_stages': 3,
+  'total_stages': 4,
   'drive_readiness': null,
   'stages': [
     stage('Coding test', webOnly: true),
+    stage('Communication round', kind: 'mock', assessmentId: null, mockInterview: commTest('c2', 'Communication round')),
     stage('Technical interview', status: 'locked', locked: true, lockReason: 'gate', assessmentId: null),
     stage('HR round', kind: 'manual', status: 'locked', locked: true, assessmentId: null),
   ],
@@ -161,6 +177,8 @@ final mockInterviews = {
     {'id': 'm1', 'name': 'HR basics', 'question_count': 3, 'time_limit_sec': 120, 'session': {'id': 's1', 'status': 'reviewed', 'overall_score': 76}},
     {'id': 'm2', 'name': 'Infosys HR prep', 'question_count': 5, 'time_limit_sec': 120, 'session': {'id': 's2', 'status': 'in_progress'}},
     {'id': 'm3', 'name': 'Tell me about yourself', 'question_count': 1, 'time_limit_sec': 120},
+    // SR 54 — a communication test must never show in the Practice list (the app filters it out).
+    {'id': 'c9', 'name': 'Communication test (drive only)', 'type': 'communication', 'question_count': 2, 'time_limit_sec': 120},
   ],
 };
 

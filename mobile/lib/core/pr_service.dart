@@ -533,7 +533,7 @@ class PrApiException implements Exception {
 /// One stage in a student's drive funnel.
 class PrStageDto {
   final String key;
-  final String kind; // auto | ai | manual
+  final String kind; // auto | ai | manual | mock (SR 54: TPO Communication Practice)
   final String status; // passed | completed | failed | active | locked | notStarted | dropped | readonly
   final bool isGate;
   final bool locked;
@@ -549,6 +549,8 @@ class PrStageDto {
   /// SR 17 — the stage has coding / SQL questions: taken in the web app only (`webUrl`).
   final bool webOnly;
   final String? webUrl;
+  /// SR 54 — `mock` stages: the TPO Communication Practice test + this student's session (null = no test linked).
+  final MockInterviewDto? mockInterview;
 
   PrStageDto({
     required this.key,
@@ -565,6 +567,7 @@ class PrStageDto {
     this.attempts,
     this.webOnly = false,
     this.webUrl,
+    this.mockInterview,
   });
 
   bool get cleared => status == 'passed' || status == 'completed';
@@ -589,6 +592,9 @@ class PrStageDto {
             : null,
         webOnly: j['web_only'] == true,
         webUrl: j['web_url'] as String?,
+        mockInterview: j['mock_interview'] is Map
+            ? MockInterviewDto.fromJson(Map<String, dynamic>.from(j['mock_interview'] as Map))
+            : null,
       );
 }
 
@@ -1035,6 +1041,10 @@ class DeletionRequestDto {
 class MockInterviewDto {
   final String id;
   final String name;
+  /// SR 54: practice (Practice tab) | communication (taken from a drive's stage list).
+  final String type;
+  /// Draft | Published | Closed (a stage's test can't be started until it's Published).
+  final String status;
   final String? driveId;
   final int questionCount;
   final int timeLimitSec;
@@ -1045,6 +1055,8 @@ class MockInterviewDto {
   MockInterviewDto({
     required this.id,
     required this.name,
+    this.type = 'practice',
+    this.status = 'Published',
     this.driveId,
     required this.questionCount,
     required this.timeLimitSec,
@@ -1058,6 +1070,8 @@ class MockInterviewDto {
     return MockInterviewDto(
       id: (j['id'] as String?) ?? '',
       name: (j['name'] as String?) ?? 'Mock interview',
+      type: (j['type'] as String?) ?? 'practice',
+      status: (j['status'] as String?) ?? 'Published',
       driveId: j['drive_id'] as String?,
       questionCount: (j['question_count'] as num?)?.toInt() ?? 0,
       timeLimitSec: (j['time_limit_sec'] as num?)?.toInt() ?? 120,

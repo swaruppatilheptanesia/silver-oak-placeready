@@ -168,6 +168,9 @@ void main() {
   testWidgets('drive detail failed', (t) async {
     await shoot(t, 'drive_detail_failed', () => const DriveDetailScreen(driveId: 'd4', driveName: 'Wipro'), fixtures: baseFixtures(), height: 1100);
   });
+  testWidgets('drive detail communication stage', (t) async {
+    await shoot(t, 'drive_detail_mock', () => const DriveDetailScreen(driveId: 'd2', driveName: 'TCS'), fixtures: baseFixtures(), height: 1000);
+  });
   testWidgets('drive detail practice', (t) async {
     await shoot(t, 'drive_detail_practice', () => const DriveDetailScreen(driveId: 'd3', driveName: 'Practice'), fixtures: baseFixtures(), height: 700);
   });

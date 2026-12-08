@@ -14,6 +14,8 @@ import '../widgets/ui.dart';
 import 'assessment_player_screen.dart';
 import 'drive_report_screen.dart';
 import 'feedback_report_screen.dart';
+import 'mock_interview_screen.dart';
+import 'mock_review_screen.dart';
 import 'voice_interview_screen.dart';
 
 /// Student drive detail — header, this drive's readiness vs the cut-off, and the graded funnel as a
@@ -230,7 +232,7 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
     // AI voice interview — both are launchable in the app).
     String? upNext;
     for (final s in stages) {
-      if (!s.locked && !s.cleared && !s.failed && (s.assessmentId != null || s.kind == 'ai')) {
+      if (!s.locked && !s.cleared && !s.failed && (s.assessmentId != null || s.kind == 'ai' || _mockStartable(s))) {
         upNext = s.key;
         break;
       }
@@ -246,6 +248,15 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
         ],
       ]),
     );
+  }
+
+  /// SR 54 — a TPO Communication Practice stage the student can still record (no session yet, or one in progress).
+  bool _mockStartable(PrStageDto s) {
+    final mi = s.mockInterview;
+    if (s.kind != 'mock' || mi == null) return false;
+    final st = mi.sessionStatus;
+    if (st == null) return mi.status == 'Published';
+    return st == 'in_progress' && mi.status == 'Published';
   }
 
   StageStatus _mapStatus(PrStageDto s) {
@@ -336,13 +347,44 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
             _ => null,
           };
 
+    // SR 54 — a TPO Communication Practice stage: record once, then a reviewer scores it.
+    final mi = s.kind == 'mock' ? s.mockInterview : null;
+    String? mockReason;
+    if (s.kind == 'mock' && !s.locked) {
+      if (mi == null || (mi.sessionId == null && mi.status != 'Published')) {
+        mockReason = "This round isn't open yet. Your TPO will open it.";
+      } else if (mi.sessionStatus == 'in_progress') {
+        mockReason = 'You have started recording — continue where you left off.';
+      } else if (mi.sessionStatus == null) {
+        mockReason = '${mi.questionCount} question${mi.questionCount == 1 ? '' : 's'} · ${(mi.timeLimitSec / 60).round().clamp(1, 99)} min each. Record one answer per question; a reviewer scores it.';
+      } else if (status == StageStatus.pendingReview) {
+        mockReason = s.isGate
+            ? 'Submitted — a reviewer will score your answers. The next stages unlock once you pass.'
+            : 'Submitted — a reviewer will score your answers.';
+      } else if (status == StageStatus.failed) {
+        mockReason = 'Reviewed — your score is below the ${s.gateThreshold}% needed. Open it to read the feedback.';
+      } else if (mi.sessionStatus == 'reviewed') {
+        mockReason = 'Reviewed — open it to read the feedback.';
+      }
+    }
+
     // CTA: only a not-started, unlocked stage is startable. Assessment-linked stages launch the live
     // player; AI stages the voice interview. Passed/completed graded stages are terminal.
     String? ctaText;
     VoidCallback? cta;
     // SR 17 — a stage with coding / SQL questions is taken in the web app; the phone only links there.
     final webOnlyHere = s.webOnly && !kIsWeb && s.kind != 'ai';
-    if (!locked) {
+    if (s.kind == 'mock') {
+      if (!s.locked && mi != null) {
+        if (_mockStartable(s)) {
+          ctaText = mi.sessionStatus == 'in_progress' ? 'Continue' : 'Start round';
+          cta = () => _launch(context, s);
+        } else if (mi.sessionId != null && mi.sessionStatus != 'in_progress') {
+          ctaText = mi.sessionStatus == 'reviewed' ? 'View feedback' : 'View answers';
+          cta = () => _launch(context, s);
+        }
+      }
+    } else if (!locked) {
       if (status == StageStatus.readonly) {
         ctaText = 'View feedback';
         cta = _openGdFeedback;
@@ -435,8 +477,9 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
                   Wrap(spacing: 6, runSpacing: 6, children: [
                     StatusChip(label, tone: tone, dense: true),
                     if (s.kind == 'ai') const StatusChip('AI interview', icon: Icons.mic_none_rounded, dense: true),
+                    if (s.kind == 'mock') const StatusChip('Communication', icon: Icons.record_voice_over_outlined, dense: true),
                   ]),
-                  if (reason != null) ...[
+                  if ((mockReason ?? reason) != null) ...[
                     const SizedBox(height: 8),
                     Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       Padding(
@@ -444,7 +487,7 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
                         child: Icon(retake ? Icons.replay_rounded : Icons.info_outline_rounded, size: 14, color: pr.ink3),
                       ),
                       const SizedBox(width: 6),
-                      Expanded(child: Text(reason, style: TextStyle(fontSize: 13.5, height: 1.4, color: pr.ink2))),
+                      Expanded(child: Text((mockReason ?? reason)!, style: TextStyle(fontSize: 13.5, height: 1.4, color: pr.ink2))),
                     ]),
                   ],
                   if (webOnlyHere) ...[
@@ -520,6 +563,23 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
         ),
       );
       await _load(); // refresh the funnel after an attempt
+      _maybeCelebrate(before);
+      return;
+    }
+    if (s.kind == 'mock') {
+      final mi = s.mockInterview;
+      if (mi == null) return;
+      final before = _snapshot();
+      final recording = mi.sessionId == null || mi.sessionStatus == 'in_progress';
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => recording
+              ? MockInterviewScreen(interviewId: mi.id, interviewName: mi.name)
+              : MockReviewScreen(sessionId: mi.sessionId!, interviewName: mi.name),
+        ),
+      );
+      await _load(); // refresh the funnel after recording / reading feedback
       _maybeCelebrate(before);
       return;
     }

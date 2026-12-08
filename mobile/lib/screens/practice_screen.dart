@@ -106,7 +106,7 @@ class _PracticeScreenState extends State<PracticeScreen> {
       setState(() {
         _tests = tests;
         _history = history;
-        _interviews = interviews;
+        _interviews = interviews.where((i) => i.type == 'practice').toList(); // SR 54: communication tests live on their drive
         _loading = false;
       });
     } catch (e) {
