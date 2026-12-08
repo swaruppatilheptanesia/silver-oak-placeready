@@ -39,6 +39,35 @@ export async function deleteCategory(req: Request, res: Response, next: NextFunc
   }
 }
 
+export async function listCompanies(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json(await service.listCompanies(tid(req)));
+  } catch (err) {
+    next(err);
+  }
+}
+export async function createCompany(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.status(201).json(await service.createCompany(tid(req), req.validated!.body as any));
+  } catch (err) {
+    next(err);
+  }
+}
+export async function updateCompany(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json(await service.updateCompany(param(req, 'companyId')!, tid(req), req.validated!.body as any));
+  } catch (err) {
+    next(err);
+  }
+}
+export async function deleteCompany(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json(await service.deleteCompany(param(req, 'companyId')!, tid(req)));
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function createSubCategory(req: Request, res: Response, next: NextFunction) {
   try {
     res.status(201).json(await service.createSubCategory(tid(req), req.validated!.body as any));

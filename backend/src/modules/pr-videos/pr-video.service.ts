@@ -6,6 +6,8 @@ import type {
   UpdateCategoryInput,
   CreateSubCategoryInput,
   UpdateSubCategoryInput,
+  CreateCompanyInput,
+  UpdateCompanyInput,
   CreateVideoInput,
   UpdateVideoInput,
   QueryVideosInput,
@@ -114,12 +116,67 @@ export async function deleteSubCategory(id: string, tenantId: string) {
   return { success: true };
 }
 
+// ---- Companies (SR 46) ----
+
+export async function listCompanies(tenantId: string) {
+  const rows = await prisma.prVideoCompany.findMany({
+    where: { tenant_id: tenantId },
+    include: { _count: { select: { videos: true } } },
+    orderBy: [{ sort_order: 'asc' }, { name: 'asc' }],
+  });
+  return { data: rows };
+}
+
+export async function createCompany(tenantId: string, data: CreateCompanyInput) {
+  try {
+    return await prisma.prVideoCompany.create({
+      data: { tenant_id: tenantId, name: data.name, sort_order: data.sort_order ?? 0 },
+    });
+  } catch (err) {
+    uniqueGuard(err, 'A company with this name already exists.', 'PR_VIDEO_COMPANY_EXISTS');
+  }
+}
+
+async function requireCompany(id: string, tenantId: string) {
+  const company = await prisma.prVideoCompany.findFirst({ where: { id, tenant_id: tenantId } });
+  if (!company) throw new NotFoundError('Video company', 'PR_VIDEO_COMPANY_NOT_FOUND');
+  return company;
+}
+
+export async function updateCompany(id: string, tenantId: string, data: UpdateCompanyInput) {
+  await requireCompany(id, tenantId);
+  try {
+    return await prisma.prVideoCompany.update({
+      where: { id },
+      data: {
+        ...(data.name !== undefined ? { name: data.name } : {}),
+        ...(data.sort_order !== undefined ? { sort_order: data.sort_order } : {}),
+      },
+    });
+  } catch (err) {
+    uniqueGuard(err, 'A company with this name already exists.', 'PR_VIDEO_COMPANY_EXISTS');
+  }
+}
+
+export async function deleteCompany(id: string, tenantId: string) {
+  await requireCompany(id, tenantId);
+  await prisma.prVideoCompany.delete({ where: { id } }); // videos keep playing; their company_id is set null
+  return { success: true };
+}
+
 // ---- Videos ----
+
+const VIDEO_INCLUDE = {
+  category: { select: { id: true, name: true } },
+  sub_category: { select: { id: true, name: true } },
+  company: { select: { id: true, name: true } },
+} as const;
 
 export async function listVideos(tenantId: string, query: QueryVideosInput) {
   const where: Prisma.PrPracticeVideoWhereInput = { tenant_id: tenantId };
   if (query.category_id) where.category_id = query.category_id;
   if (query.sub_category_id) where.sub_category_id = query.sub_category_id;
+  if (query.company_id) where.company_id = query.company_id;
   if (query.active === 'true') where.is_active = true;
   if (query.active === 'false') where.is_active = false;
   if (query.search) where.title = { contains: query.search, mode: 'insensitive' };
@@ -128,10 +185,7 @@ export async function listVideos(tenantId: string, query: QueryVideosInput) {
   const limit = query.limit; // undefined → return all rows (web-console behaviour)
   const paginate = typeof limit === 'number';
 
-  const include = {
-    category: { select: { id: true, name: true } },
-    sub_category: { select: { id: true, name: true } },
-  } as const;
+  const include = VIDEO_INCLUDE;
 
   const [total, rows] = await Promise.all([
     prisma.prPracticeVideo.count({ where }),
@@ -158,7 +212,13 @@ export async function listVideos(tenantId: string, query: QueryVideosInput) {
   };
 }
 
-async function validateVideoRefs(tenantId: string, categoryId?: string | null, subCategoryId?: string | null) {
+async function validateVideoRefs(
+  tenantId: string,
+  categoryId?: string | null,
+  subCategoryId?: string | null,
+  companyId?: string | null,
+) {
+  if (companyId) await requireCompany(companyId, tenantId);
   if (categoryId) await requireCategory(categoryId, tenantId);
   if (subCategoryId) {
     const sub = await requireSubCategory(subCategoryId, tenantId);
@@ -169,7 +229,7 @@ async function validateVideoRefs(tenantId: string, categoryId?: string | null, s
 }
 
 export async function createVideo(tenantId: string, userId: string, data: CreateVideoInput) {
-  await validateVideoRefs(tenantId, data.category_id, data.sub_category_id);
+  await validateVideoRefs(tenantId, data.category_id, data.sub_category_id, data.company_id);
   return prisma.prPracticeVideo.create({
     data: {
       tenant_id: tenantId,
@@ -179,14 +239,12 @@ export async function createVideo(tenantId: string, userId: string, data: Create
       duration: data.duration ?? null,
       category_id: data.category_id ?? null,
       sub_category_id: data.sub_category_id ?? null,
+      company_id: data.company_id ?? null,
       note: data.note ?? null,
       is_active: data.is_active ?? true,
       created_by: userId,
     },
-    include: {
-      category: { select: { id: true, name: true } },
-      sub_category: { select: { id: true, name: true } },
-    },
+    include: VIDEO_INCLUDE,
   });
 }
 
@@ -198,7 +256,7 @@ async function requireVideo(id: string, tenantId: string) {
 
 export async function updateVideo(id: string, tenantId: string, data: UpdateVideoInput) {
   await requireVideo(id, tenantId);
-  await validateVideoRefs(tenantId, data.category_id, data.sub_category_id);
+  await validateVideoRefs(tenantId, data.category_id, data.sub_category_id, data.company_id);
   return prisma.prPracticeVideo.update({
     where: { id },
     data: {
@@ -208,13 +266,11 @@ export async function updateVideo(id: string, tenantId: string, data: UpdateVide
       ...(data.duration !== undefined ? { duration: data.duration } : {}),
       ...(data.category_id !== undefined ? { category_id: data.category_id } : {}),
       ...(data.sub_category_id !== undefined ? { sub_category_id: data.sub_category_id } : {}),
+      ...(data.company_id !== undefined ? { company_id: data.company_id } : {}),
       ...(data.note !== undefined ? { note: data.note } : {}),
       ...(data.is_active !== undefined ? { is_active: data.is_active } : {}),
     },
-    include: {
-      category: { select: { id: true, name: true } },
-      sub_category: { select: { id: true, name: true } },
-    },
+    include: VIDEO_INCLUDE,
   });
 }
 

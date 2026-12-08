@@ -8,6 +8,9 @@ import {
   updateCategorySchema,
   createSubCategorySchema,
   updateSubCategorySchema,
+  createCompanySchema,
+  updateCompanySchema,
+  companyIdParamSchema,
   createVideoSchema,
   updateVideoSchema,
   queryVideosSchema,
@@ -51,6 +54,23 @@ router.delete(
   requirePermission(M, 'delete'),
   validate(subCategoryIdParamSchema, 'params'),
   ctrl.deleteSubCategory,
+);
+
+// Companies (SR 46) — registered before /:videoId so "companies" isn't read as a video id
+router.get('/companies', requirePermission(M, 'view'), ctrl.listCompanies);
+router.post('/companies', requirePermission(M, 'create'), validate(createCompanySchema), ctrl.createCompany);
+router.put(
+  '/companies/:companyId',
+  requirePermission(M, 'edit'),
+  validate(companyIdParamSchema, 'params'),
+  validate(updateCompanySchema),
+  ctrl.updateCompany,
+);
+router.delete(
+  '/companies/:companyId',
+  requirePermission(M, 'delete'),
+  validate(companyIdParamSchema, 'params'),
+  ctrl.deleteCompany,
 );
 
 // Videos

@@ -229,12 +229,19 @@ final videoCategories = {
   ],
 };
 
+final videoCompanies = {
+  'data': [
+    {'id': 'vc1', 'name': 'Infosys', '_count': {'videos': 3}},
+    {'id': 'vc2', 'name': 'TCS', '_count': {'videos': 2}},
+  ],
+};
+
 final videosPage = {
   'data': [
-    {'id': 'v1', 'title': 'Cracking the GD round', 'url': 'https://youtu.be/x', 'source': 'YouTube', 'duration': '8:12', 'category': {'name': 'GD'}},
+    {'id': 'v1', 'title': 'Cracking the GD round', 'url': 'https://youtu.be/x', 'source': 'YouTube', 'duration': '8:12', 'category': {'name': 'GD'}, 'company': {'id': 'vc2', 'name': 'TCS'}},
     {'id': 'v2', 'title': 'Percentages in 10 minutes', 'url': 'https://youtu.be/x', 'source': 'YouTube', 'duration': '10:04', 'category': {'name': 'Aptitude'}, 'sub_category': {'name': 'Quant'}},
     {'id': 'v3', 'title': 'STAR answers for HR rounds', 'url': 'https://youtu.be/x', 'source': 'YouTube', 'duration': '6:40', 'category': {'name': 'Interview'}, 'note': 'Watch before your HR mock.'},
-    {'id': 'v4', 'title': 'Two-pointer patterns', 'url': 'https://youtu.be/x', 'source': 'YouTube', 'duration': '12:30', 'category': {'name': 'Coding'}},
+    {'id': 'v4', 'title': 'Two-pointer patterns', 'url': 'https://youtu.be/x', 'source': 'YouTube', 'duration': '12:30', 'category': {'name': 'Coding'}, 'company': {'id': 'vc1', 'name': 'Infosys'}},
   ],
   'pagination': {'page': 1, 'limit': 8, 'total': 12, 'total_pages': 2, 'has_next': true, 'has_prev': false},
 };
@@ -250,6 +257,7 @@ Fixtures baseFixtures() => {
       '/pr/assessments/attempts/mine': practiceHistory,
       '/pr/mock-interviews/mine': mockInterviews,
       '/pr/videos/categories': videoCategories,
+      '/pr/videos/companies': videoCompanies,
       '/pr/videos': videosPage,
       '/pr/notifications/mine': notifications,
       '/pr/students/me': {

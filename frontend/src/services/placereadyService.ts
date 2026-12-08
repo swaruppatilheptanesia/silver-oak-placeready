@@ -113,6 +113,14 @@ export interface VideoSubCategory {
   sort_order: number;
 }
 
+/** SR 46: a company the TPO groups training videos under (flat, like a category). */
+export interface VideoCompany {
+  id: string;
+  name: string;
+  sort_order: number;
+  _count: { videos: number };
+}
+
 export interface PracticeVideo {
   id: string;
   title: string;
@@ -121,10 +129,12 @@ export interface PracticeVideo {
   duration: string | null;
   category_id: string | null;
   sub_category_id: string | null;
+  company_id: string | null;
   note: string | null;
   is_active: boolean;
   category: { id: string; name: string } | null;
   sub_category: { id: string; name: string } | null;
+  company: { id: string; name: string } | null;
   created_at: string;
 }
 
@@ -290,7 +300,17 @@ export const videoService = {
     apiClient.put<VideoSubCategory>(`/pr/videos/subcategories/${id}`, body).then((r) => unwrap(r, "Failed to update sub-category")),
   deleteSubCategory: (id: string) =>
     apiClient.delete<{ success: boolean }>(`/pr/videos/subcategories/${id}`).then((r) => unwrap(r, "Failed to delete sub-category")),
-  listVideos: (params: { category_id?: string; sub_category_id?: string; search?: string; active?: string } = {}) =>
+  listCompanies: () =>
+    apiClient.get<{ data: VideoCompany[] }>("/pr/videos/companies").then((r) => unwrap(r, "Failed to load companies").data),
+  createCompany: (body: { name: string; sort_order?: number }) =>
+    apiClient.post<VideoCompany>("/pr/videos/companies", body).then((r) => unwrap(r, "Failed to create company")),
+  updateCompany: (id: string, body: { name?: string; sort_order?: number }) =>
+    apiClient.put<VideoCompany>(`/pr/videos/companies/${id}`, body).then((r) => unwrap(r, "Failed to update company")),
+  deleteCompany: (id: string) =>
+    apiClient.delete<{ success: boolean }>(`/pr/videos/companies/${id}`).then((r) => unwrap(r, "Failed to delete company")),
+  listVideos: (
+    params: { category_id?: string; sub_category_id?: string; company_id?: string; search?: string; active?: string } = {},
+  ) =>
     apiClient.get<{ data: PracticeVideo[] }>(`/pr/videos${toQuery(params)}`).then((r) => unwrap(r, "Failed to load videos").data),
   createVideo: (body: Partial<PracticeVideo>) =>
     apiClient.post<PracticeVideo>("/pr/videos", body).then((r) => unwrap(r, "Failed to add video")),

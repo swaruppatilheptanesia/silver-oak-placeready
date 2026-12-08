@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Plus, Pencil, Trash2, ExternalLink } from "lucide-react";
+import { Plus, Pencil, Trash2, ExternalLink, Building2, Check, X } from "lucide-react";
 import {
   videoService,
   type PracticeVideo,
+  type VideoCompany,
 } from "@/services/placereadyService";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -31,6 +32,7 @@ interface VideoForm {
   duration: string;
   category_id: string;
   sub_category_id: string;
+  company_id: string;
   note: string;
 }
 const VIDEO_SOURCES = ["YouTube", "Vimeo", "Uploaded file", "Other source"];
@@ -41,12 +43,19 @@ const EMPTY_VIDEO: VideoForm = {
   duration: "",
   category_id: "",
   sub_category_id: "",
+  company_id: "",
   note: "",
 };
 
 export default function VideosPage() {
   const qc = useQueryClient();
   const [categoryFilter, setCategoryFilter] = useState("all");
+  const [companyFilter, setCompanyFilter] = useState("all");
+  // SR 46: manage-companies dialog (add, rename inline, delete).
+  const [companiesOpen, setCompaniesOpen] = useState(false);
+  const [newCompany, setNewCompany] = useState("");
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  const [companyToDelete, setCompanyToDelete] = useState<VideoCompany | null>(null);
   const [videoDialog, setVideoDialog] = useState(false);
   const [form, setForm] = useState<VideoForm>(EMPTY_VIDEO);
   const [toDelete, setToDelete] = useState<PracticeVideo | null>(null);
@@ -55,9 +64,14 @@ export default function VideosPage() {
   });
 
   const { data: categories = [] } = useQuery({ queryKey: ["pr", "video-categories"], queryFn: () => videoService.listCategories() });
+  const { data: companies = [] } = useQuery({ queryKey: ["pr", "video-companies"], queryFn: () => videoService.listCompanies() });
   const { data: videos = [], isLoading } = useQuery({
-    queryKey: ["pr", "videos", { categoryFilter }],
-    queryFn: () => videoService.listVideos({ category_id: categoryFilter === "all" ? undefined : categoryFilter }),
+    queryKey: ["pr", "videos", { categoryFilter, companyFilter }],
+    queryFn: () =>
+      videoService.listVideos({
+        category_id: categoryFilter === "all" ? undefined : categoryFilter,
+        company_id: companyFilter === "all" ? undefined : companyFilter,
+      }),
   });
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ["pr", "videos"] });
@@ -72,6 +86,7 @@ export default function VideosPage() {
         duration: f.duration.trim() || null,
         category_id: f.category_id || null,
         sub_category_id: f.sub_category_id || null,
+        company_id: f.company_id || null,
         note: f.note.trim() || null,
       };
       return f.id ? videoService.updateVideo(f.id, body) : videoService.createVideo(body);
@@ -119,6 +134,29 @@ export default function VideosPage() {
       createCategory.mutate(name);
     }
   }
+  const invalidateCompanies = () => qc.invalidateQueries({ queryKey: ["pr", "video-companies"] });
+  const createCompany = useMutation({
+    mutationFn: (name: string) => videoService.createCompany({ name }),
+    onSuccess: () => { toast.success("Company added"); setNewCompany(""); invalidateCompanies(); },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  const renameCompany = useMutation({
+    mutationFn: (v: { id: string; name: string }) => videoService.updateCompany(v.id, { name: v.name }),
+    onSuccess: () => { toast.success("Company renamed"); setRenaming(null); invalidateCompanies(); invalidate(); },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  const deleteCompany = useMutation({
+    mutationFn: (id: string) => videoService.deleteCompany(id),
+    onSuccess: (_r, id) => {
+      toast.success("Company deleted");
+      setCompanyToDelete(null);
+      if (companyFilter === id) setCompanyFilter("all");
+      invalidateCompanies();
+      invalidate();
+    },
+    onError: (e: Error) => { toast.error(e.message); setCompanyToDelete(null); },
+  });
+
   const catDraftSaving = createCategory.isPending || createSubCategory.isPending;
 
   function openCreate() {
@@ -134,6 +172,7 @@ export default function VideosPage() {
       duration: v.duration ?? "",
       category_id: v.category_id ?? "",
       sub_category_id: v.sub_category_id ?? "",
+      company_id: v.company_id ?? "",
       note: v.note ?? "",
     });
     setVideoDialog(true);
@@ -145,7 +184,7 @@ export default function VideosPage() {
         <div>
           <h1 className="font-serif text-[27px] font-semibold leading-tight text-foreground">Training Resources Library</h1>
           <p className="mt-[7px] max-w-[600px] text-sm leading-relaxed text-muted-foreground">
-            Curate learning videos by category and sub-category for self-practice, and recommend them to specific drives.
+            Curate learning videos by category, sub-category and company for self-practice, and recommend them to specific drives.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -155,20 +194,36 @@ export default function VideosPage() {
           <Button variant="outline" onClick={() => setCatDraft({ open: true, isSub: true, parentId: categories[0]?.id ?? "", name: "" })}>
             <Plus size={16} /> New sub-category
           </Button>
+          <Button variant="outline" onClick={() => setCompaniesOpen(true)}>
+            <Building2 size={16} /> Companies
+          </Button>
           <Button onClick={openCreate}>
             <Plus size={16} /> Add video
           </Button>
         </div>
       </div>
 
-      <div className="mb-4">
+      <div className="mb-4 flex flex-wrap gap-3">
         <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-          <SelectTrigger className="w-64">
+          <SelectTrigger className="w-64" aria-label="Filter by category">
             <SelectValue placeholder="All categories" />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All categories</SelectItem>
             {categories.map((c) => (
+              <SelectItem key={c.id} value={c.id}>
+                {c.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select value={companyFilter} onValueChange={setCompanyFilter}>
+          <SelectTrigger className="w-64" aria-label="Filter by company">
+            <SelectValue placeholder="All companies" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All companies</SelectItem>
+            {companies.map((c) => (
               <SelectItem key={c.id} value={c.id}>
                 {c.name}
               </SelectItem>
@@ -182,7 +237,7 @@ export default function VideosPage() {
       )}
       {!isLoading && videos.length === 0 && (
         <div className="rounded-[14px] border border-dashed border-border bg-card p-10 text-center text-[13px] text-muted-foreground">
-          No videos in this sub-category yet. Add one from YouTube or another source.
+          No videos match these filters yet. Add one from YouTube or another source.
         </div>
       )}
       <div className="flex flex-col gap-[11px]">
@@ -196,6 +251,11 @@ export default function VideosPage() {
                 <span className="text-sm font-semibold text-foreground">{v.title}</span>
                 {v.category && (
                   <Badge variant="secondary">{v.category.name}{v.sub_category ? ` / ${v.sub_category.name}` : ""}</Badge>
+                )}
+                {v.company && (
+                  <Badge variant="outline" className="gap-1">
+                    <Building2 size={11} /> {v.company.name}
+                  </Badge>
                 )}
                 {v.source && <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{v.source}</span>}
                 <span className="font-mono text-[11.5px] text-muted-foreground">{v.duration || "—"}</span>
@@ -295,6 +355,25 @@ export default function VideosPage() {
               </div>
             </div>
             <div className="space-y-1.5">
+              <Label>Company</Label>
+              <Select value={form.company_id || "none"} onValueChange={(v) => setForm({ ...form, company_id: v === "none" ? "" : v })}>
+                <SelectTrigger>
+                  <SelectValue placeholder="None" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">None</SelectItem>
+                  {companies.map((c) => (
+                    <SelectItem key={c.id} value={c.id}>
+                      {c.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {companies.length === 0 && (
+                <p className="text-[11.5px] text-muted-foreground">Add companies from the Companies button to group videos by recruiter.</p>
+              )}
+            </div>
+            <div className="space-y-1.5">
               <Label>Note for students</Label>
               <Textarea value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} rows={2} />
             </div>
@@ -320,7 +399,7 @@ export default function VideosPage() {
             <p className="text-[12.5px] text-muted-foreground">
               {catDraft.isSub
                 ? "Group related videos under a parent category."
-                : "Top-level grouping for practice videos (e.g. Aptitude, Technical, Interview). A General sub-category is created with it."}
+                : "Top-level grouping for practice videos (e.g. Aptitude, Technical, Interview). Add sub-categories to it afterwards if needed."}
             </p>
             {catDraft.isSub && (
               <div className="space-y-1.5">
@@ -359,6 +438,103 @@ export default function VideosPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* SR 46: Companies — add, rename, delete */}
+      <Dialog open={companiesOpen} onOpenChange={(o) => { setCompaniesOpen(o); if (!o) setRenaming(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Companies</DialogTitle>
+          </DialogHeader>
+          <p className="text-[12.5px] text-muted-foreground">
+            Group videos by recruiter (e.g. TCS, Infosys) so students can find company-specific preparation.
+          </p>
+          <div className="flex gap-2">
+            <Input
+              value={newCompany}
+              onChange={(e) => setNewCompany(e.target.value)}
+              placeholder="Company name"
+              aria-label="New company name"
+              onKeyDown={(e) => { if (e.key === "Enter" && newCompany.trim()) createCompany.mutate(newCompany.trim()); }}
+            />
+            <Button onClick={() => createCompany.mutate(newCompany.trim())} disabled={!newCompany.trim() || createCompany.isPending}>
+              <Plus size={16} /> Add
+            </Button>
+          </div>
+          <div className="max-h-[320px] divide-y divide-border overflow-y-auto rounded-[11px] border border-border">
+            {companies.length === 0 && <div className="p-4 text-center text-[12.5px] text-muted-foreground">No companies yet.</div>}
+            {companies.map((c) => (
+              <div key={c.id} className="flex items-center gap-2 px-3 py-2">
+                {renaming?.id === c.id ? (
+                  <>
+                    <Input
+                      autoFocus
+                      value={renaming.name}
+                      onChange={(e) => setRenaming({ id: c.id, name: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && renaming.name.trim()) renameCompany.mutate({ id: c.id, name: renaming.name.trim() });
+                        if (e.key === "Escape") setRenaming(null);
+                      }}
+                      className="h-8"
+                    />
+                    <button
+                      aria-label="Save name"
+                      onClick={() => renaming.name.trim() && renameCompany.mutate({ id: c.id, name: renaming.name.trim() })}
+                      className="flex h-8 w-8 flex-none items-center justify-center rounded-[8px] border border-border text-foreground"
+                    >
+                      <Check size={14} />
+                    </button>
+                    <button
+                      aria-label="Cancel rename"
+                      onClick={() => setRenaming(null)}
+                      className="flex h-8 w-8 flex-none items-center justify-center rounded-[8px] border border-border text-muted-foreground"
+                    >
+                      <X size={14} />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span className="flex-1 truncate text-sm text-foreground">{c.name}</span>
+                    <span className="text-[11.5px] text-muted-foreground">
+                      {c._count.videos} video{c._count.videos === 1 ? "" : "s"}
+                    </span>
+                    <button
+                      aria-label={`Rename ${c.name}`}
+                      onClick={() => setRenaming({ id: c.id, name: c.name })}
+                      className="flex h-8 w-8 flex-none items-center justify-center rounded-[8px] border border-border text-foreground"
+                    >
+                      <Pencil size={13} />
+                    </button>
+                    <button
+                      aria-label={`Delete ${c.name}`}
+                      onClick={() => setCompanyToDelete(c)}
+                      className="flex h-8 w-8 flex-none items-center justify-center rounded-[8px] border border-border text-destructive"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCompaniesOpen(false)}>Done</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={!!companyToDelete}
+        onOpenChange={(o) => !o && setCompanyToDelete(null)}
+        title={`Delete company "${companyToDelete?.name}"?`}
+        description={
+          companyToDelete && companyToDelete._count.videos > 0
+            ? `Its ${companyToDelete._count.videos} video${companyToDelete._count.videos === 1 ? "" : "s"} stay in the library without a company.`
+            : undefined
+        }
+        confirmLabel="Delete"
+        loading={deleteCompany.isPending}
+        onConfirm={() => companyToDelete && deleteCompany.mutate(companyToDelete.id)}
+      />
 
       <ConfirmDialog
         open={!!toDelete}

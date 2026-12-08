@@ -563,21 +563,38 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
   const [vpQuery, setVpQuery] = useState("");
   const [vpCategory, setVpCategory] = useState("");
   const [vpSubCategory, setVpSubCategory] = useState("");
+  // SR 46: company filter, pre-selected from the drive's company when the library has a matching company.
+  const [vpCompany, setVpCompany] = useState("");
+  const vpCompanyTouched = useRef(false);
   const [vpDuration, setVpDuration] = useState<VideoDurationBucket>("any");
   const [vpSort, setVpSort] = useState<"newest" | "title">("newest");
   const videoCategoriesQuery = useQuery({ queryKey: ["pr", "video-categories"], queryFn: () => videoService.listCategories() });
   const videoCategories = videoCategoriesQuery.data ?? [];
   const vpSubCategories = videoCategories.find((c) => c.id === vpCategory)?.subcategories ?? [];
+  const videoCompaniesQuery = useQuery({ queryKey: ["pr", "video-companies"], queryFn: () => videoService.listCompanies() });
+  const videoCompanies = videoCompaniesQuery.data ?? [];
+  useEffect(() => {
+    if (vpCompanyTouched.current) return;
+    const key = company.trim().toLowerCase();
+    const match = key ? videoCompanies.find((c) => c.name.trim().toLowerCase() === key) : undefined;
+    setVpCompany(match?.id ?? "");
+  }, [company, videoCompanies]);
   const videosQuery = useQuery({
-    queryKey: ["pr", "videos", { vpQuery, vpCategory, vpSubCategory }],
-    queryFn: () => videoService.listVideos({ search: vpQuery.trim() || undefined, category_id: vpCategory || undefined, sub_category_id: vpSubCategory || undefined }),
+    queryKey: ["pr", "videos", { vpQuery, vpCategory, vpSubCategory, vpCompany }],
+    queryFn: () =>
+      videoService.listVideos({
+        search: vpQuery.trim() || undefined,
+        category_id: vpCategory || undefined,
+        sub_category_id: vpSubCategory || undefined,
+        company_id: vpCompany || undefined,
+      }),
   });
   // Duration bucket + sort are client-side (duration is a free "mm:ss" string on the video).
   const videoLib = useMemo(() => {
     const rows = (videosQuery.data ?? []).filter((v) => matchesDurationBucket(v.duration, vpDuration));
     return [...rows].sort((a, b) => (vpSort === "title" ? a.title.localeCompare(b.title) : b.created_at.localeCompare(a.created_at)));
   }, [videosQuery.data, vpDuration, vpSort]);
-  const vpFiltered = !!(vpQuery.trim() || vpCategory || vpSubCategory || vpDuration !== "any");
+  const vpFiltered = !!(vpQuery.trim() || vpCategory || vpSubCategory || vpCompany || vpDuration !== "any");
 
   // seed state from the loaded drive (edit)
   useEffect(() => {
@@ -1235,6 +1252,17 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
                   <option value="">All sub-categories</option>
                   {vpSubCategories.map((sc) => <option key={sc.id} value={sc.id}>{sc.name}</option>)}
                 </select>
+                {videoCompanies.length > 0 && (
+                  <select
+                    aria-label="Filter videos by company"
+                    value={vpCompany}
+                    onChange={(e) => { vpCompanyTouched.current = true; setVpCompany(e.target.value); }}
+                    className="h-10 rounded-[11px] border-[1.5px] border-input bg-card px-3 text-[13px] text-foreground outline-none"
+                  >
+                    <option value="">All companies</option>
+                    {videoCompanies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </select>
+                )}
                 <select value={vpDuration} onChange={(e) => setVpDuration(e.target.value as VideoDurationBucket)} className="h-10 rounded-[11px] border-[1.5px] border-input bg-card px-3 text-[13px] text-foreground outline-none">
                   <option value="any">Any duration</option>
                   <option value="short">Under 5 min</option>
@@ -1259,7 +1287,7 @@ function DriveBuilder({ baseId, onExit, onDone }: { baseId?: string; onExit: () 
                       className={cn("flex items-center justify-between gap-3 rounded-[12px] border-[1.5px] p-3.5 text-left", picked ? "border-primary bg-[hsl(var(--primary)/0.06)]" : "border-border bg-card")}>
                       <span className="min-w-0">
                         <span className="block text-[13px] font-semibold text-foreground">{v.title}</span>
-                        <span className="mt-0.5 block text-[11.5px] text-muted-foreground">{[v.category?.name, v.sub_category?.name, v.source, v.duration].filter(Boolean).join(" · ")}</span>
+                        <span className="mt-0.5 block text-[11.5px] text-muted-foreground">{[v.company?.name, v.category?.name, v.sub_category?.name, v.source, v.duration].filter(Boolean).join(" · ")}</span>
                       </span>
                       <span className={cn("flex h-5 w-5 flex-none items-center justify-center rounded-[6px] border", picked ? "border-primary bg-primary text-primary-foreground" : "border-border")}>{picked && <Check size={13} />}</span>
                     </button>

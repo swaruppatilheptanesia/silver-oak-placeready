@@ -14,6 +14,17 @@ class PrService {
   final Dio _dio;
   PrService(this._dio);
 
+  /// Companies the TPO groups practice videos under (SR 46). `GET /pr/videos/companies`.
+  Future<List<PrVideoCompanyDto>> videoCompanies() async {
+    final res = await _dio.get('/pr/videos/companies');
+    _ensureOk(res);
+    final list = (res.data['data'] as List?) ?? const [];
+    return list
+        .map((e) => PrVideoCompanyDto.fromJson(Map<String, dynamic>.from(e as Map)))
+        .where((c) => c.id.isNotEmpty && c.name.isNotEmpty)
+        .toList();
+  }
+
   // -------------------------------------------------------------------------
   // Drives (student-scoped)
   // -------------------------------------------------------------------------
@@ -185,12 +196,13 @@ class PrService {
     return list.map((e) => PrVideoDto.fromJson(Map<String, dynamic>.from(e as Map))).toList();
   }
 
-  /// One page of active practice videos, filtered by category/subcategory/search.
-  /// `GET /pr/videos?active=true&page&limit&category_id&sub_category_id&search`.
+  /// One page of active practice videos, filtered by category/subcategory/company/search.
+  /// `GET /pr/videos?active=true&page&limit&category_id&sub_category_id&company_id&search`.
   Future<PrVideoPage> videosPaged({
     String? search,
     String? categoryId,
     String? subCategoryId,
+    String? companyId,
     int page = 1,
     int limit = 10,
   }) async {
@@ -201,6 +213,7 @@ class PrService {
       if (search != null && search.isNotEmpty) 'search': search,
       if (categoryId != null && categoryId.isNotEmpty) 'category_id': categoryId,
       if (subCategoryId != null && subCategoryId.isNotEmpty) 'sub_category_id': subCategoryId,
+      if (companyId != null && companyId.isNotEmpty) 'company_id': companyId,
     });
     _ensureOk(res);
     return PrVideoPage.fromJson(Map<String, dynamic>.from(res.data as Map));
@@ -948,6 +961,7 @@ class PrVideoDto {
   final String? note;
   final String? categoryName;
   final String? subCategoryName;
+  final String? companyName;
 
   PrVideoDto({
     required this.id,
@@ -958,11 +972,13 @@ class PrVideoDto {
     this.note,
     this.categoryName,
     this.subCategoryName,
+    this.companyName,
   });
 
   factory PrVideoDto.fromJson(Map<String, dynamic> j) {
     final cat = j['category'] as Map?;
     final sub = j['sub_category'] as Map?;
+    final company = j['company'] as Map?;
     return PrVideoDto(
       id: (j['id'] as String?) ?? '',
       title: (j['title'] as String?) ?? 'Video',
@@ -972,6 +988,7 @@ class PrVideoDto {
       note: j['note'] as String?,
       categoryName: cat?['name'] as String?,
       subCategoryName: sub?['name'] as String?,
+      companyName: company?['name'] as String?,
     );
   }
 }
@@ -1307,6 +1324,21 @@ class PrVideoCategoryDto {
             .map((s) => PrVideoSubCategoryDto.fromJson(Map<String, dynamic>.from(s as Map)))
             .where((s) => s.id.isNotEmpty && s.name.isNotEmpty)
             .toList(),
+      );
+}
+
+/// A company practice videos are grouped under (SR 46).
+class PrVideoCompanyDto {
+  final String id;
+  final String name;
+  final int videoCount;
+
+  PrVideoCompanyDto({required this.id, required this.name, required this.videoCount});
+
+  factory PrVideoCompanyDto.fromJson(Map<String, dynamic> j) => PrVideoCompanyDto(
+        id: (j['id'] as String?) ?? '',
+        name: (j['name'] as String?) ?? '',
+        videoCount: ((j['_count'] as Map?)?['videos'] as num?)?.toInt() ?? 0,
       );
 }
 

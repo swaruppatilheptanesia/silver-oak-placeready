@@ -45,9 +45,11 @@ class _PracticeScreenState extends State<PracticeScreen> {
   bool _vLoading = true;
   String? _vError;
   List<PrVideoCategoryDto> _cats = const [];
+  List<PrVideoCompanyDto> _companies = const [];
   PrVideoPage? _vPage;
   String? _categoryId;
   String? _subCategoryId;
+  String? _companyId;
   String _query = '';
   int _page = 1;
 
@@ -119,10 +121,15 @@ class _PracticeScreenState extends State<PracticeScreen> {
   // ---- Videos ----
 
   Future<void> _bootstrapVideos() async {
-    try {
-      final cats = await _pr.videoCategories();
-      if (mounted) setState(() => _cats = cats);
-    } catch (_) {/* categories are optional; videos can still load */}
+    // Categories and companies are optional filters; videos still load if either fails.
+    await Future.wait([
+      _pr.videoCategories().then((cats) {
+        if (mounted) setState(() => _cats = cats);
+      }).catchError((_) {}),
+      _pr.videoCompanies().then((companies) {
+        if (mounted) setState(() => _companies = companies);
+      }).catchError((_) {}),
+    ]);
     await _loadVideos();
   }
 
@@ -136,6 +143,7 @@ class _PracticeScreenState extends State<PracticeScreen> {
         search: _query.trim().isEmpty ? null : _query.trim(),
         categoryId: _categoryId,
         subCategoryId: _subCategoryId,
+        companyId: _companyId,
         page: _page,
         limit: _pageSize,
       );
@@ -172,6 +180,14 @@ class _PracticeScreenState extends State<PracticeScreen> {
   void _onSubCategory(String? id) {
     setState(() {
       _subCategoryId = id;
+      _page = 1;
+    });
+    _loadVideos();
+  }
+
+  void _onCompany(String? id) {
+    setState(() {
+      _companyId = id;
       _page = 1;
     });
     _loadVideos();
@@ -470,6 +486,15 @@ class _PracticeScreenState extends State<PracticeScreen> {
           selected: _subCategoryId,
           onSelect: _onSubCategory,
         ),
+      // SR 46: group by company, shown only once the TPO has added companies.
+      if (_companies.isNotEmpty)
+        _ChipRow(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          small: true,
+          items: [(null, 'All companies'), for (final c in _companies) (c.id, c.name)],
+          selected: _companyId,
+          onSelect: _onCompany,
+        ),
       if (p != null && _vError == null && !_vLoading)
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
@@ -731,7 +756,7 @@ class _VideoCard extends StatelessWidget {
     final v = video;
     final key = v.categoryName ?? v.title;
     final hue = _hues[key.codeUnits.fold<int>(0, (a, b) => a + b) % _hues.length];
-    final meta = [v.categoryName, v.subCategoryName, v.source].where((s) => s != null && s.isNotEmpty).join(' · ');
+    final meta = [v.companyName, v.categoryName, v.subCategoryName, v.source].where((s) => s != null && s.isNotEmpty).join(' · ');
     return Pressable(
       onTap: onTap,
       scale: 0.97,

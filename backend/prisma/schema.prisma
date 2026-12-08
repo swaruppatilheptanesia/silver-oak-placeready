@@ -138,7 +138,23 @@ model PrSkill {
   @@map("pr_skills")
 }
 
-// General Practice Videos taxonomy: Category → Sub-category → Video.
+// Training Resources Library taxonomy: Category → Sub-category → Video, plus an independent Company
+// grouping (SR 46) that works like Category (filter + badge).
+model PrVideoCompany {
+  id         String   @id @default(uuid())
+  tenant_id  String
+  name       String   @db.VarChar(120)
+  sort_order Int      @default(0)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  videos PrPracticeVideo[]
+
+  @@unique([tenant_id, name])
+  @@index([tenant_id])
+  @@map("pr_video_companies")
+}
+
 model PrVideoCategory {
   id         String   @id @default(uuid())
   tenant_id  String
@@ -182,6 +198,7 @@ model PrPracticeVideo {
   duration        String?  @db.VarChar(40)
   category_id     String?
   sub_category_id String?
+  company_id      String?
   note            String?  @db.Text
   is_active       Boolean  @default(true)
   created_by      String?
@@ -190,9 +207,11 @@ model PrPracticeVideo {
 
   category     PrVideoCategory?    @relation(fields: [category_id], references: [id], onDelete: SetNull)
   sub_category PrVideoSubCategory? @relation(fields: [sub_category_id], references: [id], onDelete: SetNull)
+  company      PrVideoCompany?     @relation(fields: [company_id], references: [id], onDelete: SetNull)
 
   @@index([tenant_id, is_active])
   @@index([category_id])
+  @@index([company_id])
   @@map("pr_practice_videos")
 }
 
