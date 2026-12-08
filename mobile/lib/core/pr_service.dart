@@ -305,9 +305,10 @@ class PrService {
   }
 
   /// Start (or resume) a session; returns the ordered questions + the per-question time limit.
-  /// `POST /pr/mock-interviews/:id/sessions`.
-  Future<MockSessionStartDto> startMockSession(String interviewId) async {
-    final res = await _dio.post('/pr/mock-interviews/$interviewId/sessions');
+  /// `POST /pr/mock-interviews/:id/sessions`. SR 54: [retake] starts a new attempt of a drive-stage
+  /// communication test (within the stage's attempts; an in-progress attempt is still resumed).
+  Future<MockSessionStartDto> startMockSession(String interviewId, {bool retake = false}) async {
+    final res = await _dio.post('/pr/mock-interviews/$interviewId/sessions', data: retake ? {'retake': true} : null);
     _ensureOk(res);
     return MockSessionStartDto.fromJson(Map<String, dynamic>.from(res.data as Map));
   }
@@ -1051,6 +1052,11 @@ class MockInterviewDto {
   final String? sessionId;
   final String? sessionStatus; // in_progress | submitted | reviewed (null = not started)
   final int? overallScore;
+  /// SR 54 — drive-stage communication tests: the latest attempt's number and the stage's attempt budget.
+  final int attemptNo;
+  final int? attemptsAllowed; // null = unlimited
+  final int attemptsUsed;
+  final bool canRetake;
 
   MockInterviewDto({
     required this.id,
@@ -1063,7 +1069,14 @@ class MockInterviewDto {
     this.sessionId,
     this.sessionStatus,
     this.overallScore,
+    this.attemptNo = 1,
+    this.attemptsAllowed = 1,
+    this.attemptsUsed = 0,
+    this.canRetake = false,
   });
+
+  /// Attempts still available on the stage (null = unlimited).
+  int? get attemptsLeft => attemptsAllowed == null ? null : (attemptsAllowed! - attemptsUsed).clamp(0, 99);
 
   factory MockInterviewDto.fromJson(Map<String, dynamic> j) {
     final s = j['session'] as Map?;
@@ -1078,6 +1091,10 @@ class MockInterviewDto {
       sessionId: s?['id'] as String?,
       sessionStatus: s?['status'] as String?,
       overallScore: (s?['overall_score'] as num?)?.toInt(),
+      attemptNo: (s?['attempt_no'] as num?)?.toInt() ?? 1,
+      attemptsAllowed: j.containsKey('attempts_allowed') ? (j['attempts_allowed'] as num?)?.toInt() : 1,
+      attemptsUsed: (j['attempts_used'] as num?)?.toInt() ?? 0,
+      canRetake: j['can_retake'] == true,
     );
   }
 }

@@ -29,7 +29,7 @@ Map<String, Object?> stage(String key,
     };
 
 /// SR 54 — the TPO Communication Practice test behind a `mock` stage (+ the student's session).
-Map<String, Object?> commTest(String id, String name, {Map<String, Object?>? session}) => {
+Map<String, Object?> commTest(String id, String name, {Map<String, Object?>? session, int? attemptsAllowed = 1, int attemptsUsed = 0, bool canRetake = false}) => {
       'id': id,
       'name': name,
       'type': 'communication',
@@ -37,6 +37,9 @@ Map<String, Object?> commTest(String id, String name, {Map<String, Object?>? ses
       'question_count': 3,
       'time_limit_sec': 120,
       'session': session,
+      'attempts_allowed': attemptsAllowed,
+      'attempts_used': attemptsUsed,
+      'can_retake': canRetake,
     };
 
 final infosys = {
@@ -54,8 +57,10 @@ final infosys = {
   'stages': [
     stage('Aptitude test', status: 'passed', gate: true, gateThreshold: 60, score: 78),
     stage('Technical round', attempts: {'attempts_allowed': 2, 'attempts_used': 0}),
-    stage('Communication · HR round', kind: 'mock', status: 'pending_review', gate: true, gateThreshold: 60, assessmentId: null,
-        mockInterview: commTest('c1', 'HR round', session: {'id': 's2', 'status': 'submitted'})),
+    // SR 54 — reviewed below the gate, 1 of 2 attempts used → Retake + View feedback.
+    stage('Communication · HR round', kind: 'mock', status: 'failed', gate: true, gateThreshold: 60, score: 52, assessmentId: null,
+        mockInterview: commTest('c1', 'HR round',
+            session: {'id': 's2', 'status': 'reviewed', 'attempt_no': 1, 'overall_score': 52}, attemptsAllowed: 2, attemptsUsed: 1, canRetake: true)),
     stage('AI interview', kind: 'ai', status: 'locked', locked: true, lockReason: 'manual', assessmentId: null),
     stage('Group discussion', kind: 'manual', status: 'locked', locked: true, lockReason: 'gate', assessmentId: null),
   ],

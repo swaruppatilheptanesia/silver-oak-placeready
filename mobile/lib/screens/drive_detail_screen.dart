@@ -312,7 +312,9 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
         !s.locked &&
         !iv.exhausted &&
         (status == StageStatus.completed || status == StageStatus.passed || status == StageStatus.failed);
-    final locked = (status == StageStatus.locked || status == StageStatus.failed) && !retake;
+    // SR 54 — a reviewed communication test with attempts left can be re-recorded.
+    final mockRetake = s.kind == 'mock' && !s.locked && (s.mockInterview?.canRetake ?? false);
+    final locked = (status == StageStatus.locked || status == StageStatus.failed) && !retake && !mockRetake;
 
     final (String label, PrTone tone) = switch (status) {
       StageStatus.passed => ('Passed · ${s.score ?? 0}', PrTone.pri),
@@ -357,12 +359,16 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
         mockReason = 'You have started recording — continue where you left off.';
       } else if (mi.sessionStatus == null) {
         mockReason = '${mi.questionCount} question${mi.questionCount == 1 ? '' : 's'} · ${(mi.timeLimitSec / 60).round().clamp(1, 99)} min each. Record one answer per question; a reviewer scores it.';
+      } else if (mockRetake) {
+        final left = mi.attemptsLeft;
+        mockReason = '${status == StageStatus.failed ? 'Below the ${s.gateThreshold}% needed. ' : ''}'
+            '${left == null ? 'You can record it again' : '$left of ${mi.attemptsAllowed} attempt${mi.attemptsAllowed == 1 ? '' : 's'} left'} — $counts.';
       } else if (status == StageStatus.pendingReview) {
         mockReason = s.isGate
             ? 'Submitted — a reviewer will score your answers. The next stages unlock once you pass.'
             : 'Submitted — a reviewer will score your answers.';
       } else if (status == StageStatus.failed) {
-        mockReason = 'Reviewed — your score is below the ${s.gateThreshold}% needed. Open it to read the feedback.';
+        mockReason = 'Reviewed — your score is below the ${s.gateThreshold}% needed and all attempts are used. Open it to read the feedback.';
       } else if (mi.sessionStatus == 'reviewed') {
         mockReason = 'Reviewed — open it to read the feedback.';
       }
@@ -372,6 +378,9 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
     // player; AI stages the voice interview. Passed/completed graded stages are terminal.
     String? ctaText;
     VoidCallback? cta;
+    // SR 54 — a second, lighter action (a communication test that can be retaken still links its feedback).
+    String? cta2Text;
+    VoidCallback? cta2;
     // SR 17 — a stage with coding / SQL questions is taken in the web app; the phone only links there.
     final webOnlyHere = s.webOnly && !kIsWeb && s.kind != 'ai';
     if (s.kind == 'mock') {
@@ -379,6 +388,12 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
         if (_mockStartable(s)) {
           ctaText = mi.sessionStatus == 'in_progress' ? 'Continue' : 'Start round';
           cta = () => _launch(context, s);
+        } else if (mockRetake) {
+          final left = mi.attemptsLeft;
+          ctaText = left == null ? 'Retake' : 'Retake ($left left)';
+          cta = () => _launch(context, s, retake: true);
+          cta2Text = 'View feedback';
+          cta2 = () => _launch(context, s);
         } else if (mi.sessionId != null && mi.sessionStatus != 'in_progress') {
           ctaText = mi.sessionStatus == 'reviewed' ? 'View feedback' : 'View answers';
           cta = () => _launch(context, s);
@@ -409,7 +424,7 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
         decoration: BoxDecoration(color: pr.pri, shape: BoxShape.circle),
         child: Icon(Icons.check_rounded, size: 18, color: pr.priInk),
       );
-    } else if (status == StageStatus.failed && !retake) {
+    } else if (status == StageStatus.failed && !retake && !mockRetake) {
       node = Container(
         width: 32,
         height: 32,
@@ -431,7 +446,7 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
         child: Icon(Icons.lock_outline_rounded, size: 15, color: pr.ink3),
       );
     } else {
-      final current = upNext || retake;
+      final current = upNext || retake || mockRetake;
       node = _CurrentNode(number: index + 1, active: current);
     }
 
@@ -500,14 +515,18 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
                   ],
                   if (cta != null) ...[
                     const SizedBox(height: 12),
-                    PrimaryButton(
-                      label: ctaText!,
-                      onPressed: cta,
-                      expand: false,
-                      height: 42,
-                      variant: upNext || retake || webOnlyHere ? ButtonVariant.primary : ButtonVariant.secondary,
-                      trailingIcon: webOnlyHere ? Icons.open_in_new_rounded : Icons.arrow_forward_rounded,
-                    ),
+                    Wrap(spacing: 10, runSpacing: 8, children: [
+                      PrimaryButton(
+                        label: ctaText!,
+                        onPressed: cta,
+                        expand: false,
+                        height: 42,
+                        variant: upNext || retake || mockRetake || webOnlyHere ? ButtonVariant.primary : ButtonVariant.secondary,
+                        trailingIcon: webOnlyHere ? Icons.open_in_new_rounded : Icons.arrow_forward_rounded,
+                      ),
+                      if (cta2 != null)
+                        PrimaryButton(label: cta2Text!, onPressed: cta2, expand: false, height: 42, variant: ButtonVariant.secondary),
+                    ]),
                   ],
                 ]),
               ),
@@ -549,7 +568,7 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
   /// Launch a stage: a live assessment when linked. Stages without a backing assessment (manual/GD or
   /// a not-yet-configured stage) can't be self-taken in the app — show an honest message rather than a
   /// fake test.
-  Future<void> _launch(BuildContext context, PrStageDto s) async {
+  Future<void> _launch(BuildContext context, PrStageDto s, {bool retake = false}) async {
     if (s.webOnly && !kIsWeb && s.kind != 'ai') {
       await openStudentWeb(context, s.webUrl); // SR 17 — never open a coding paper on the phone
       return;
@@ -570,12 +589,12 @@ class _DriveDetailScreenState extends State<DriveDetailScreen> {
       final mi = s.mockInterview;
       if (mi == null) return;
       final before = _snapshot();
-      final recording = mi.sessionId == null || mi.sessionStatus == 'in_progress';
+      final recording = retake || mi.sessionId == null || mi.sessionStatus == 'in_progress';
       await Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => recording
-              ? MockInterviewScreen(interviewId: mi.id, interviewName: mi.name)
+              ? MockInterviewScreen(interviewId: mi.id, interviewName: mi.name, retake: retake)
               : MockReviewScreen(sessionId: mi.sessionId!, interviewName: mi.name),
         ),
       );

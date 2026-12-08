@@ -18,7 +18,9 @@ import 'mock_review_screen.dart';
 class MockInterviewScreen extends StatefulWidget {
   final String interviewId;
   final String interviewName;
-  const MockInterviewScreen({super.key, required this.interviewId, required this.interviewName});
+  /// SR 54 — start a new attempt of a drive-stage communication test.
+  final bool retake;
+  const MockInterviewScreen({super.key, required this.interviewId, required this.interviewName, this.retake = false});
   @override
   State<MockInterviewScreen> createState() => _MockInterviewScreenState();
 }
@@ -81,7 +83,7 @@ class _MockInterviewScreenState extends State<MockInterviewScreen> {
       await controller.initialize();
 
       // Camera works — only now open (or resume) the session, so a camera problem never leaves an empty one.
-      final session = await _pr.startMockSession(widget.interviewId);
+      final session = await _pr.startMockSession(widget.interviewId, retake: widget.retake);
       if (!mounted) {
         await controller.dispose();
         return;
