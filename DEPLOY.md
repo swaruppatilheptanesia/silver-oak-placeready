@@ -39,7 +39,7 @@ Agent worker (systemd) ──▶ http://localhost:9709/api/pr/agent/*  +  LiveKi
 |---|---|---|
 | 1 | Point DNS: create an `A` record `placeready.heptanesia.com` → server public IP | DNS provider. Check with `dig +short placeready.heptanesia.com` |
 | 2 | Open firewall for HTTP/HTTPS (only if ufw is used). Do **not** open 9709 | `ufw allow 'Nginx Full'` |
-| 3 | Confirm the nvm Node version used in the systemd units (`v22.21.0` in this doc) | `ls /root/.nvm/versions/node/` |
+| 3 | Confirm the Node path used in the systemd units (`/root/.nvm/versions/node/v26.15.1/bin` in this doc). If it differs, use your path in both units | `which node` / `ls /root/.nvm/versions/node/` |
 | 4 | Give the server read access to GitHub (private repo): add root's SSH public key as a **Deploy key** on `swaruppatilheptanesia/silver-oak-placeready` | `ssh-keygen -t ed25519 -C placeready-deploy` → `cat /root/.ssh/id_ed25519.pub` → GitHub → Settings → Deploy keys |
 | 5 | Clone the repo | `git clone git@github.com:swaruppatilheptanesia/silver-oak-placeready.git /mnt/disks/mounts/nodeapps/placeready` |
 | 6 | Create the web root | `mkdir -p /var/www/placeready/web` |
@@ -140,7 +140,12 @@ gitignored, so it survives `git pull`. Include it in your backups. To keep uploa
 #### 1.3.2 `/etc/systemd/system/placeready-api.service`
 
 Based on the existing Kaiwa unit on this server (nvm Node in `/root/.nvm`). Check the Node version folder
-first with `ls /root/.nvm/versions/node/` and replace `v22.21.0` if it differs.
+first with `which node` (or `ls /root/.nvm/versions/node/`) and replace `v26.15.1` if it differs.
+
+> **Node 26:** the project was first run on Node 22. Before you enable the unit, start the backend once by hand
+> (`node dist/server.js`, then `curl -s http://localhost:9709/health`), and start the agent the same way (**1.7**).
+> If Prisma, Puppeteer or the LiveKit / onnxruntime native modules fail, install Node 22 next to it
+> (`nvm install 22`) and point both units at that folder.
 
 ```ini
 [Unit]
@@ -161,10 +166,10 @@ WorkingDirectory=/mnt/disks/mounts/nodeapps/placeready/backend
 # No EnvironmentFile: the app loads backend/.env itself (dotenv). Variables set here take precedence
 # over .env, so NODE_ENV is always production.
 Environment="NODE_ENV=production"
-Environment="PATH=/root/.nvm/versions/node/v22.21.0/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="PATH=/root/.nvm/versions/node/v26.15.1/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # Compiled build (npm run build). Direct path to nvm-installed Node.js
-ExecStart=/root/.nvm/versions/node/v22.21.0/bin/node dist/server.js
+ExecStart=/root/.nvm/versions/node/v26.15.1/bin/node dist/server.js
 
 Restart=on-failure
 RestartSec=5
@@ -237,8 +242,9 @@ server {
     listen [::]:80;
     server_name placeready.heptanesia.com;
 
-    # Mock-interview recordings are up to 200 MB, AI reference PDFs up to 20 MB
-    client_max_body_size 210m;
+    # The whole mock interview is uploaded as one video of up to 600 MB (single answer clips up to 200 MB),
+    # AI reference PDFs up to 20 MB
+    client_max_body_size 610m;
 
     root /var/www/placeready/web;
     index index.html;
@@ -253,8 +259,11 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Connection "";
         proxy_buffering off;
-        proxy_read_timeout 180s;   # AI scoring / CV parsing can be slow
-        proxy_send_timeout 180s;
+        # Stream large uploads (mock-interview videos) to the backend instead of buffering them to disk first
+        proxy_request_buffering off;
+        # AI scoring / CV parsing can be slow, and a 600 MB video upload on a slow link takes minutes
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
     }
 
     # Student web app (Flutter build, coding tests). The backend serves it and sets its own CSP.
@@ -344,10 +353,10 @@ Group=root
 WorkingDirectory=/mnt/disks/mounts/nodeapps/placeready/agent
 # No EnvironmentFile: the agent loads agent/.env itself (dotenv)
 Environment="NODE_ENV=production"
-Environment="PATH=/root/.nvm/versions/node/v22.21.0/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="PATH=/root/.nvm/versions/node/v26.15.1/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # Same as `npm start` (tsx src/main.ts start), without npm as a wrapper process
-ExecStart=/root/.nvm/versions/node/v22.21.0/bin/node --import tsx src/main.ts start
+ExecStart=/root/.nvm/versions/node/v26.15.1/bin/node --import tsx src/main.ts start
 
 Restart=on-failure
 RestartSec=5
@@ -612,7 +621,7 @@ Restore the backup only if the new schema actually breaks the old code.
 | Service fails at boot but works when started by hand | The `/mnt/disks` mount wasn't ready. Keep `RequiresMountsFor=` in the unit |
 | Writes fail with a CORS error / `Origin not allowed by CORS` in the logs | `CORS_ORIGIN` must contain `https://placeready.heptanesia.com` exactly (no trailing slash). Then `systemctl restart placeready-api` |
 | Many `429 Too Many Requests` | `RATE_LIMIT_MAX_REQUESTS` too low |
-| `413 Request Entity Too Large` on upload | Raise `client_max_body_size` in nginx (the backend allows up to 200 MB) |
+| `413 Request Entity Too Large` on upload | Raise `client_max_body_size` in nginx (the backend allows up to 600 MB for the one-video mock interview, so use `610m`). If big uploads stop partway, check `proxy_request_buffering off` and the 600 s timeouts in `location /api/` |
 | Coding questions can't run, or `PR_CODE_RUNNER_UNAVAILABLE` | Check `docker ps`, then `curl -s http://127.0.0.1:2000/api/v2/runtimes`, and `PR_CODE_RUNNER_URL` in `backend/.env`. Re-run `npm run piston:install` if runtimes are missing |
 | Java, Go or C# fail in Piston with memory errors while Python works | These runtimes can need more memory than the question's limit. Raise the question's `memory_mb` (maximum 512) and retest with the `curl` in **1.8** |
 | `/app/` shows the web console instead of the student app | The `/app/` location is missing from the `listen 443` server block in nginx |
