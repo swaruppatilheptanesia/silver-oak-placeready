@@ -1,6 +1,8 @@
 /**
- * PlaceReady seed — standard Test Types + a couple of demo Drives + a demo Assessment, so every
- * console screen has data on first load. Idempotent: re-running skips anything already present.
+ * PlaceReady seed — default tenant + staff logins + standard Test Types, plus (outside production) a
+ * couple of demo Drives and demo Assessments so every console screen has data on first load.
+ * With NODE_ENV=production the demo content is skipped unless PR_SEED_DEMO=true.
+ * Idempotent: re-running skips anything already present.
  *
  * Tenant resolution: PlaceReady stores `tenant_id` as an opaque scalar taken from the SOU JWT, so the
  * seed must target the SAME tenant id the logged-in TPO carries. It is resolved in this order:
@@ -85,6 +87,8 @@ async function seedTestTypes(tenantId: string): Promise<void> {
       label: t.label,
       is_standard: true,
       is_ai: t.is_ai ?? false,
+      // Without this the column default ("auto") would make Group Discussion and the AI types auto-graded.
+      evaluation: t.evaluation ?? (t.is_ai ? 'ai' : 'auto'),
     })),
     skipDuplicates: true,
   });
@@ -224,9 +228,18 @@ async function main(): Promise<void> {
   // Pr* demo data targets PR_SEED_TENANT_ID / a pr-row-discovered tenant if present, else the
   // just-seeded identity tenant so the content screens have data out of the box.
   const tenantId = (await resolveTenantId()) ?? identityTenant.id;
-  console.log(`Seeding PlaceReady demo data for tenant ${tenantId}…`);
+  console.log(`Seeding PlaceReady data for tenant ${tenantId}…`);
 
   await seedTestTypes(tenantId);
+
+  // Demo drives / assessments are for development only. A production install (NODE_ENV=production) gets just
+  // the tenant, staff logins and standard test types, unless PR_SEED_DEMO=true asks for the demo content.
+  const seedDemo = process.env.NODE_ENV !== 'production' || process.env.PR_SEED_DEMO === 'true';
+  if (!seedDemo) {
+    console.log('  Demo drives and assessments skipped (NODE_ENV=production; set PR_SEED_DEMO=true to add them).');
+    console.log('Done.');
+    return;
+  }
 
   const tcsId = await seedDrive(tenantId, {
     name: 'TCS Digital — Demo',
