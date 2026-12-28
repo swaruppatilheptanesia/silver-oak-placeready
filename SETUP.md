@@ -141,9 +141,9 @@ PlaceReady reads students, events and postings from the SOU portal using a servi
 
 | Variable | Required | Production value |
 |---|---|---|
-| `PR_CODE_RUNNER_KIND` | Yes | `onlinecompiler` (**change it**: the example says `piston`) |
+| `PR_CODE_RUNNER_KIND` | Yes | `onlinecompiler` (already the example value) |
 | `PR_CODE_RUNNER_KEY` | Yes | API key from https://onlinecompiler.io |
-| `PR_CODE_RUNNER_URL` | No | Leave **empty** (it then uses `https://api.onlinecompiler.io`). Remove the example's `http://127.0.0.1:2000` |
+| `PR_CODE_RUNNER_URL` | No | Leave **empty** (it then uses `https://api.onlinecompiler.io`) |
 | `PR_CODE_RUNNER_BATCH` | No | Tests per request for your plan: Free `8`, Starter `20`, Pro `40` |
 | `PR_CODE_RUNNER_COMPILERS`, `PR_CODE_RUNNER_TIMEOUT_MS`, `PR_CODE_RUN_PER_MIN`, `PR_CODE_GRADE_BUDGET_MS` | No | Keep the defaults |
 | `PR_STUDENT_WEB_URL` | Yes | `https://<your-domain>/app` (the mobile app shows this link for coding tests) |
