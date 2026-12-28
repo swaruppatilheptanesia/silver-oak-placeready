@@ -319,8 +319,9 @@ server {
     listen [::]:80;
     server_name <your-domain>;
 
-    # Mock-interview recordings are up to 200 MB, AI reference PDFs up to 20 MB
-    client_max_body_size 210m;
+    # A whole mock interview is uploaded as one video of up to 600 MB (single answers up to 200 MB,
+    # AI reference PDFs up to 20 MB)
+    client_max_body_size 610m;
 
     root /var/www/placeready/web;
     index index.html;
@@ -335,8 +336,10 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Connection "";
         proxy_buffering off;
-        proxy_read_timeout 180s;   # AI scoring and CV parsing can be slow
-        proxy_send_timeout 180s;
+        proxy_request_buffering off;
+        # AI scoring and CV parsing can be slow, and a 600 MB upload on a slow link takes minutes
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
     }
 
     # Student web app (coding tests). The backend serves it with its own security headers.
@@ -492,7 +495,7 @@ database changes actually break the old version, because it overwrites all data 
 | Backend exits with `Missing required environment variables` | `DATABASE_URL` or `JWT_SECRET` is not set in `backend/.env` |
 | Saving anything in the console fails with a CORS error | `CORS_ORIGIN` must be exactly `https://<your-domain>` (no trailing slash). Then `pm2 restart placeready-api` |
 | Many `429 Too Many Requests` | Raise `RATE_LIMIT_MAX_REQUESTS` |
-| `413 Request Entity Too Large` on upload | `client_max_body_size` is missing from the `listen 443` block in nginx |
+| `413 Request Entity Too Large` on upload | `client_max_body_size 610m` is missing from the `listen 443` block in nginx (mock-interview videos are up to 600 MB) |
 | Refreshing a page such as `/drives` gives `404` | `try_files $uri $uri/ /index.html;` is missing from `location /` |
 | The console calls `localhost:4100` | `frontend/.env.production` is missing or wrong. Rebuild and re-publish (section 7) |
 | Drives show no students/events, or SOU errors in the logs | Check `SOU_API_BASE_URL`, and that the `SOU_SERVICE_*` user exists on SOU, is active, and is a **TPO Admin** |
